@@ -50,7 +50,11 @@ impl Bobby {
     }
 
     /// Opens what the home page chose: a PR by link (`arg`) or a local branch, as `POST /api/open` takes it.
-    pub fn open(&mut self, body: Value, title: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, mut body: Value, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        // A screenshot run must never set Claude to work on someone's PR: it opens reviews without it.
+        if self.launch.shot.is_some() {
+            body["noLlm"] = Value::Bool(true);
+        }
         self.turn += 1;
         let (turn, client) = (self.turn, self.client.clone());
         self.screen = Screen::Opening { id: None, title: title.clone(), building: Building::default(), error: None };
@@ -146,6 +150,12 @@ impl Bobby {
                     }
                     Ok(Asked::Closed) if !asked_to_open => {
                         asked_to_open = true;
+                        // Asking the server to open a review by id builds it with Claude: not from a screenshot run.
+                        let shot = this.read_with(cx, |this, _| this.launch.shot.is_some()).unwrap_or(false);
+                        if shot {
+                            this.update(cx, |this, cx| this.fail("A screenshot run doesn't open reviews the server isn't holding: open it first, without Claude.".into(), cx)).ok();
+                            return;
+                        }
                         let (client, id) = (client.clone(), id.clone());
                         if let Err(error) = cx.background_spawn(async move { client.open_review(&id) }).await {
                             this.update(cx, |this, cx| if this.turn == turn { this.fail(error, cx) }).ok();
