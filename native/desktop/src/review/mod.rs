@@ -80,6 +80,8 @@ pub struct ReviewView {
     tracing: bool,
     /// Folders of the file tree you've closed.
     closed: std::collections::HashSet<String>,
+    /// The file tree, kept between frames: it's drawn again when this view changes, not when the canvas moves.
+    tree: Entity<crate::ui::Island<Self>>,
     /// The cores wholly reviewed when last looked: one more is news.
     done_cores: std::collections::HashSet<usize>,
     /// Minutes of this sitting, the minute a break was last suggested, and how long you've been on this page.
@@ -249,7 +251,12 @@ impl ReviewView {
                 .detach();
             }
         }
-        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        // Whatever changes this view may change the tree; the canvas's own frames don't.
+        let owner = cx.weak_entity();
+        let tree = cx.new(|_| crate::ui::Island::new(owner, |this: &mut Self, cx| this.file_tree(cx).into_any_element()));
+        let me = cx.entity();
+        subscriptions.push(cx.observe(&me, |this: &mut Self, _, cx| this.tree.update(cx, |_, cx| cx.notify())));
+        Self { tree, review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -1088,9 +1095,9 @@ impl Render for ReviewView {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .when(tree && !right, |row| row.child(self.file_tree(cx)))
+                    .when(tree && !right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full())))
                     .child(div().flex_1().min_w_0().h_full().child(view))
-                    .when(tree && right, |row| row.child(self.file_tree(cx))),
+                    .when(tree && right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full()))),
             )
             .child(self.key_hints(cx))
             .children(self.toast.clone().map(|(_, title, text, undo)| {

@@ -135,3 +135,23 @@ pub fn open_url(url: &str, cx: &mut App) {
 pub fn copy(text: &str, cx: &mut App) {
     if shot() { eprintln!("copy: {text}") } else { cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())) }
 }
+
+/// A part of a view drawn as a view of its own, so it can be kept from one frame to the next: `draw` is asked for
+/// it only when the island is told something changed, not each time its owner's surroundings redraw.
+pub struct Island<V: 'static> {
+    owner: WeakEntity<V>,
+    draw: fn(&mut V, &mut Context<V>) -> AnyElement,
+}
+
+impl<V: 'static> Island<V> {
+    pub fn new(owner: WeakEntity<V>, draw: fn(&mut V, &mut Context<V>) -> AnyElement) -> Self {
+        Self { owner, draw }
+    }
+}
+
+impl<V: 'static> Render for Island<V> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draw = self.draw;
+        self.owner.update(cx, |owner, cx| draw(owner, cx)).unwrap_or_else(|_| div().into_any_element())
+    }
+}
