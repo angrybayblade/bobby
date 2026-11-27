@@ -77,6 +77,10 @@ pub struct Review {
     saving_position: usize,
     /// What was last deleted, for undoing it.
     deleted: Option<Value>,
+    /// Where you were when you last left this review, if it's still in the walk.
+    pub resume: Option<String>,
+    /// Whether the review opened at an entry point (rather than where you left off, or the first page).
+    pub at_entry: bool,
 }
 
 impl EventEmitter<Changed> for Review {}
@@ -123,6 +127,8 @@ impl Review {
             discussion_at: 0.,
             saving_position: 0,
             deleted: None,
+            resume: None,
+            at_entry: false,
         };
         review.ix = review.index();
         review.view = review.setting("view", "diff").to_string();
@@ -133,6 +139,8 @@ impl Review {
         // page you haven't reviewed.
         let resume = review.state.last_node_id.clone().and_then(|node| review.ix.walk.iter().find(|pid| review.get(pid).is_some_and(|p| p.pl.node == node)).cloned());
         let entry = review.entry_point();
+        review.resume = resume.clone();
+        review.at_entry = entry.is_some();
         review.level = if entry.is_some() { 1 } else if resume.is_some() { review.state.last_level.unwrap_or(2).min(2) } else { 0 };
         review.focus = entry.or(resume).or_else(|| review.ix.walk.iter().find(|p| p.as_str() != DONE && !review.is_reviewed(p)).cloned()).unwrap_or_else(|| review.ix.walk[0].clone());
         review.poll(cx);

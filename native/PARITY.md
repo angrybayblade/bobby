@@ -46,11 +46,11 @@ something this list missed; a line is never reworded to pass.
 - [ ] Hints fade once learned (settings.hints, hintUses)
 - [x] File tree: folders merged, glyphs, level tags, counts, current file
 - [~] File tree: filter, viewed box, side switch, click to focus
-- [ ] File tree: folders fold; comment counts; double-click fits the file
+- [~] File tree: folders fold; comment counts; double-click fits the file
 - [x] Toast: core intro on entering a core
-- [ ] Toast: core done recap; new comments; release; undo
+- [~] Toast: core done recap; new comments; release; undo
 - [ ] Attention aids: break reminder, rabbit hole, drift, welcome back
-- [ ] Welcome-back dialog on load; start-here note
+- [~] Welcome-back dialog on load; start-here note
 - [x] Status poll keeps the review held and rereads the discussion
 - [x] Start position: entry point, else resume, else first unreviewed
 - [x] Position saved to the server
@@ -61,7 +61,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Submit: post comment / approve / request changes; errors; posted
 - [~] Submit: delete a draft from the list
 - [x] Settings dialog
-- [ ] Settings: every row of the web dialog (style, font, size, spacing, motion, hints, edges, timebox, rabbit, drift, updates)
+- [~] Settings: every row of the web dialog (style, font, size, spacing, motion, hints, edges, timebox, rabbit, drift, updates)
 - [x] Help sheet with every key
 - [ ] Keys editor (rebind, reset)
 - [~] Notes dialog: PR notes, add, delete, jump to code notes

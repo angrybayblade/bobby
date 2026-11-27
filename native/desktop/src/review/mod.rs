@@ -145,6 +145,10 @@ pub struct ReviewView {
     /// The focus the trail last saw, and whether the move to it was a step along the trail.
     seen: String,
     tracing: bool,
+    /// Folders of the file tree you've closed.
+    closed: std::collections::HashSet<String>,
+    /// The cores wholly reviewed when last looked: one more is news.
+    done_cores: std::collections::HashSet<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,12 +172,32 @@ impl ReviewView {
                             toast.3 = true;
                         }
                     }
+                    Changed::Marks => {
+                        // A core you've just finished: say so, and what's next.
+                        let r = review.read(cx);
+                        let done = Self::cores_done(r);
+                        let fresh: Vec<usize> = done.difference(&this.done_cores).copied().collect();
+                        if let [ci] = fresh[..] {
+                            let pages: Vec<&String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| x.ci == ci)).collect();
+                            let flagged = pages.iter().filter(|p| r.is_flagged(p)).count();
+                            let next = (0..r.graph.cores.len()).find(|c| !done.contains(c) && r.core_progress(*c).1 > 0);
+                            let mut text = format!("{} page{} · {flagged} flagged · {} of {} cores done. ", pages.len(), if pages.len() == 1 { "" } else { "s" }, done.len(), r.graph.cores.len());
+                            match next {
+                                Some(c) => text.push_str(&format!("Next: core {} · {}", c + 1, r.graph.cores[c].title)),
+                                None => text.push_str("That was the last core. s to submit."),
+                            }
+                            let title = format!("✓ Core {} of {} done · {}", ci + 1, r.graph.cores.len(), r.graph.cores[ci].title);
+                            this.say(title, text, 12, cx);
+                        }
+                        this.done_cores = done;
+                    }
                     Changed::Focus => {
                         let r = review.read(cx);
                         let (focus, before) = (r.focus.clone(), this.seen.clone());
                         // Entering another core: say which, and what to look for in it.
                         let (core, was) = (r.get(&focus).map(|p| p.ci), r.get(&before).map(|p| p.ci));
-                        if let (Some(ci), true) = (core, core != was) {
+                        let recap = this.toast.as_ref().is_some_and(|t| t.1.starts_with('✓'));
+                        if let (Some(ci), true, false) = (core, core != was, recap) {
                             let c = &r.graph.cores[ci];
                             this.say(format!("Core {} of {} · {}", ci + 1, r.graph.cores.len(), c.title), c.hook.clone().unwrap_or_default(), 9, cx);
                         }
@@ -197,7 +221,7 @@ impl ReviewView {
                 }
             }),
         ];
-        if let Some(act) = act {
+        if let Some(act) = act.clone() {
             let (review, bobby) = (review.clone(), bobby.clone());
             window.defer(cx, move |window, cx| match act.as_str() {
                 "submit" => dialogs::Submit::open(review, window, cx),
@@ -210,7 +234,32 @@ impl ReviewView {
             });
         }
         let seen = review.read(cx).focus.clone();
-        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back: Vec::new(), forth: Vec::new(), seen, tracing: false, _subscriptions: subscriptions }
+        let done_cores = Self::cores_done(review.read(cx));
+        // How a review greets you: back where you'd started one, or at the entry point of a new one.
+        {
+            let r = review.read(cx);
+            let returning = r.resume.as_ref().is_some_and(|pid| *pid != r.focus) && (r.progress().done > 0 || r.state.note.as_ref().is_some_and(|n| !n.trim().is_empty()));
+            let entry = r.get(&r.focus).filter(|_| r.at_entry).map(|placed| {
+                let core = &r.graph.cores[placed.ci];
+                let deps: usize = crate::api::BANDS.iter().filter(|b| **b != Band::Core).map(|b| core.bands.get(b).map_or(0, Vec::len)).sum();
+                (format!("Core {} of {} · {}", placed.ci + 1, r.graph.cores.len(), core.title), format!("Start here: the core with the least around it ({deps} thing{} it relies on or affects). esc for the overview. {}", if deps == 1 { "" } else { "s" }, core.hook.clone().unwrap_or_default()))
+            });
+            if returning && act.is_none() {
+                let review = review.clone();
+                window.defer(cx, move |window, cx| dialogs::open_welcome_back(review, window, cx));
+            } else if let Some((title, text)) = entry {
+                cx.spawn(async move |this, cx| {
+                    this.update(cx, |this: &mut Self, cx| this.say(title, text, 9, cx)).ok();
+                })
+                .detach();
+            }
+        }
+        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back: Vec::new(), forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, _subscriptions: subscriptions }
+    }
+
+    /// The cores every page of which is reviewed.
+    fn cores_done(r: &Review) -> std::collections::HashSet<usize> {
+        (0..r.graph.cores.len()).filter(|ci| matches!(r.core_progress(*ci), (done, total) if total > 0 && done == total)).collect()
     }
 
     /// Shows a note in the corner for some seconds: a bold line, and more under it.
@@ -627,8 +676,36 @@ impl ReviewView {
                 label = format!("{label}/{next}");
                 at = inner;
             }
-            rows.push(h_flex().h(px(24.)).pl(indent).pr(px(10.)).gap(px(8.)).text_color(l.muted).child(div().text_size(px(9.)).child("▾")).child(div().truncate().child(label)).into_any_element());
-            self.folder_rows(at, depth + 1, rows, l, cx);
+            let key = format!("{depth}:{label}");
+            let shut = self.closed.contains(&key);
+            fn count(f: &Folder) -> usize {
+                f.files.len() + f.folders.values().map(count).sum::<usize>()
+            }
+            let toggle = key.clone();
+            rows.push(
+                h_flex()
+                    .id(SharedString::from(format!("dir:{key}")))
+                    .h(px(24.))
+                    .pl(indent)
+                    .pr(px(10.))
+                    .gap(px(8.))
+                    .text_color(l.muted)
+                    .cursor_pointer()
+                    .hover(|row| row.text_color(l.text))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.closed.remove(&toggle) {
+                            this.closed.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().text_size(px(9.)).child(if shut { "▸" } else { "▾" }))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .when(shut, |row| row.child(div().flex_none().text_size(px(11.)).text_color(l.faint).child(count(at).to_string())))
+                    .into_any_element(),
+            );
+            if !shut {
+                self.folder_rows(at, depth + 1, rows, l, cx);
+            }
         }
         let review = self.review.read(cx);
         let current = review.node_of(&review.focus).map(|n| n.path().to_string());
@@ -646,6 +723,8 @@ impl ReviewView {
                 removed += d;
             }
             let read = review.is_file_read(path);
+            // What's been said on it: GitHub's comments, your drafts, your notes.
+            let talk = review.graph.discussion.iter().filter(|c| &c.path == path).count() + review.state.comments.iter().filter(|c| &c.path == path).count() + review.state.notes.iter().filter(|n| n.path.as_ref() == Some(path)).count();
             let here = current.as_deref() == Some(path.as_str());
             let (open_path, mark_path) = (path.clone(), path.clone());
             let group = SharedString::from(format!("file:{path}"));
@@ -660,7 +739,12 @@ impl ReviewView {
                     .cursor_pointer()
                     .when(here, |row| row.bg(l.signal_soft).border_l_2().border_color(l.signal))
                     .hover(|row| row.bg(l.raised))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        // A double click fits the file to the stage, in Diff; elsewhere it opens its page.
+                        if event.click_count() >= 2 {
+                            let diff = this.review.read(cx).view == "diff" && this.review.read(cx).level < 2;
+                            return if diff { this.diff.update(cx, |diff, cx| diff.fit(cx)) } else { this.review.update(cx, |r, cx| r.set_level(2, cx)) };
+                        }
                         this.review.update(cx, |r, cx| {
                             let pages = r.file_pages(&open_path);
                             let page = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first()).cloned();
@@ -673,6 +757,7 @@ impl ReviewView {
                     .child(glyph(if core { Band::Core } else { Band::UpChanged }, change, l))
                     .child(div().flex_1().min_w_0().truncate().when(read, |n| n.text_color(l.faint)).child(name.clone()))
                     .child(div().flex_none().px(px(3.)).rounded(px(2.)).border_1().border_color(l.line).text_size(px(10.)).text_color(l.muted).child(format!("L{level}")))
+                    .when(talk > 0, |row| row.child(div().flex_none().text_size(px(11.)).text_color(l.muted).child(format!("◂ {talk}"))))
                     .when(change, |row| row.child(h_flex().flex_none().gap(px(5.)).child(div().text_color(l.ok).child(format!("+{added}"))).child(div().text_color(l.risk).child(format!("−{removed}")))))
                     .child(
                         div()

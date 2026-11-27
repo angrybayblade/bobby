@@ -338,16 +338,27 @@ impl Render for Park {
 // ── Settings ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// The settings this app draws from: key, label, and each value with its name; the first is the default.
-const SETTINGS: [(&str, &str, &[(&str, &str)]); 9] = [
+const SETTINGS: [(&str, &str, &[(&str, &str)]); 20] = [
+    ("palette", "Style", &[("github", "GitHub"), ("warm", "Warm"), ("silverpoint", "Silverpoint")]),
     ("theme", "Theme", &[("system", "System"), ("dark", "Dark"), ("light", "Light")]),
+    ("font", "Reading font", &[("sans", "Sans"), ("hyper", "Hyperlegible"), ("serif", "Serif"), ("mono", "Mono")]),
+    ("size", "Text size", &[("15", "15"), ("14", "14"), ("16", "16"), ("18", "18")]),
+    ("spacing", "Word spacing", &[("normal", "Normal"), ("wide", "Wide"), ("wider", "Wider")]),
+    ("motion", "Motion", &[("system", "System"), ("on", "On"), ("off", "Off")]),
+    ("hints", "Key hints", &[("fade", "Fade when learned"), ("always", "Always"), ("never", "Hidden")]),
     ("diffLayout", "Diff layout", &[("split", "Split"), ("inline", "Inline")]),
+    ("edges", "Diff edges", &[("all", "All, faint"), ("focus", "Focused only")]),
+    ("timebox", "Break reminder", &[("0", "Off"), ("15", "15m"), ("25", "25m"), ("45", "45m")]),
+    ("rabbit", "Rabbit-hole nudge", &[("12", "12m"), ("0", "Off"), ("8", "8m"), ("20", "20m")]),
+    ("drift", "Drift prompt", &[("on", "On"), ("off", "Off")]),
     ("comments", "Comments", &[("open", "Open"), ("collapsed", "Collapsed")]),
     ("resolved", "Resolved threads", &[("collapsed", "Collapsed"), ("hidden", "Hidden")]),
+    ("updates", "Tell me about new versions", &[("on", "On"), ("off", "Off")]),
     ("untouched", "Unchanged code", &[("hide", "Hidden"), ("show", "Shown")]),
-    ("tests", "Test files", &[("hide", "Hidden"), ("show", "Shown")]),
-    ("generated", "Generated files", &[("hide", "Hidden"), ("show", "Shown")]),
     ("fileTree", "File tree", &[("show", "Shown"), ("hide", "Hidden")]),
     ("fileTreeSide", "File tree side", &[("right", "Right"), ("left", "Left")]),
+    ("tests", "Test files", &[("hide", "Hidden"), ("show", "Shown")]),
+    ("generated", "Generated files", &[("hide", "Hidden"), ("show", "Shown")]),
 ];
 
 pub struct Settings {
@@ -358,7 +369,7 @@ pub struct Settings {
 impl Settings {
     pub fn open(review: Entity<Review>, window: &mut Window, cx: &mut App) {
         let view = cx.new(|cx| Self { _subscription: cx.observe(&review, |_, _, cx| cx.notify()), review });
-        open("Settings", 520., view, None, window, cx);
+        open("Settings", 600., view, None, window, cx);
     }
 }
 
@@ -367,14 +378,19 @@ impl Render for Settings {
         let review = self.review.read(cx);
         let muted = cx.theme().muted_foreground;
         v_flex()
+            .id("settings")
+            .max_h(px(600.))
+            .overflow_y_scrollbar()
             .gap_2()
             .child(div().text_sm().text_color(muted).child("Changes apply immediately and are remembered."))
             .children(SETTINGS.iter().map(|(key, label, values)| {
-                let current = review.setting(key, values[0].0).to_string();
+                let current = review.settings.get(*key).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| values[0].0.to_string());
                 h_flex().gap_3().child(div().flex_1().text_sm().child(*label)).child(ButtonGroup::new(*key).small().children(values.iter().map(|(value, name)| {
                     let model = self.review.clone();
                     Button::new(SharedString::from(format!("{key}:{value}"))).label(*name).selected(current == *value).on_click(move |_, window, cx| {
-                        model.update(cx, |r, cx| r.save_settings(json!({ *key: *value }), cx));
+                        // All-digit values are numbers in the settings file, as the web app saves them.
+                        let saved = value.parse::<u32>().map(|n| json!(n)).unwrap_or_else(|_| json!(*value));
+                        model.update(cx, |r, cx| r.save_settings(json!({ *key: saved }), cx));
                         if *key == "theme" {
                             crate::theme::apply(value, Some(window), cx);
                         }
@@ -727,4 +743,47 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
 pub fn open_since(review: &Entity<Review>, bobby: &WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
     let Some(since) = review.read(cx).since.clone() else { return };
     bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": since.arg }), format!("Opening the {} commit{} since your review…", since.commits, if since.commits == 1 { "" } else { "s" }), window, cx)).ok();
+}
+
+/// On coming back to a review you'd started: how far you got, and where to go from here.
+pub fn open_welcome_back(review: Entity<Review>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let l = crate::ui::look(cx);
+        let r = review.read(cx);
+        let p = r.progress();
+        let flagged = r.ix.walk.iter().filter(|pid| r.is_flagged(pid)).count();
+        let drafts = r.ready_drafts().len();
+        let mut facts = format!("{} of {} reviewed · {flagged} flagged · {}", p.done, p.total, plural(drafts, "draft comment"));
+        if let Some(at) = &r.state.last_seen_at {
+            facts.push_str(&format!(" · last here {}", ago(at)));
+        }
+        let was = r.resume.as_ref().and_then(|pid| r.get(pid)).map(|placed| (format!("You were in core {}, {}, on {}:", placed.ci + 1, r.graph.cores[placed.ci].title, placed.pl.band.text().to_lowercase()), placed.pl.title.clone()));
+        let (back, overview) = (review.clone(), review.clone());
+        dialog.title("Welcome back").w(px(560.)).child(
+            v_flex()
+                .gap_3()
+                .child(div().text_sm().text_color(l.muted).child(facts))
+                .children(was.map(|(place, title)| v_flex().gap_1().child(div().text_sm().child(place)).child(div().font_weight(FontWeight::SEMIBOLD).child(title))))
+                .children(r.state.note.clone().filter(|n| !n.trim().is_empty()).map(|note| div().text_sm().child(format!("📌 {note}"))))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(Button::new("entry").primary().label("Start at the entry point").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("back").label("Back to where you were").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            back.update(cx, |r, cx| {
+                                if let Some(pid) = r.resume.clone() {
+                                    let level = r.state.last_level.unwrap_or(2);
+                                    r.set_focus(&pid, Some(level), cx);
+                                }
+                            })
+                        }))
+                        .child(Button::new("overview").ghost().label("See the overview first").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            overview.update(cx, |r, cx| r.set_level(0, cx))
+                        })),
+                ),
+        )
+    });
 }
