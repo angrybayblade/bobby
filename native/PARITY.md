@@ -89,7 +89,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Coloured bar beside changed, selected and current rows
 - [x] Context expansion (whole file, folded) — the web's is 12 lines per click
 - [x] Folding of long blocks
-- [~] Low-signal page collapsed with reasons
+- [x] Low-signal page collapsed with reasons
 - [x] Why a page is here (outside file viewers)
 - [x] Line selection by click, shift-click, drag; the + on a line
 - [x] Selection popover (comment, note)

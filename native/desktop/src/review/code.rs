@@ -286,10 +286,7 @@ impl CodePane {
     fn fold_label(review: &Review, section: &Section) -> Option<String> {
         if section.pid == LOW {
             // Skim, don't read: each low-signal file starts folded, under why it's low-signal.
-            let hunks: Vec<_> = review.hunks_of(LOW).into_iter().filter(|h| h.file == section.path).collect();
-            let count = |t: &str| hunks.iter().flat_map(|h| &h.lines).filter(|l| l.t == t).count();
-            let reason = hunks.iter().find_map(|h| h.low_signal.clone()).unwrap_or_else(|| "low-signal".into());
-            return Some(format!("{reason} · +{} −{}", count("+"), count("-")));
+                        return Some(String::new());
         }
         if let Some(GNode::Context { snippet, .. }) = review.node_of(&section.pid) {
             return Some(format!("untouched · {} lines", snippet.lines.len()));
@@ -1143,7 +1140,34 @@ impl CodePane {
 }
 
 impl Render for CodePane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let diff = self.render_diff(window, cx).into_any_element();
+        // The low-signal page says what it is, over its files.
+        if self.in_file || self.sections.is_empty() || !self.sections.values().all(|s| s.pid == LOW) {
+            return diff;
+        }
+        let (l, review) = (crate::ui::look(cx), self.review.read(cx));
+        let key = super::keys::ACTIONS.iter().find(|a| a.id == "reviewed").and_then(|a| super::keys::keys_of(&review.settings, a).into_iter().next()).map(|k| super::keys::key_name(&k)).unwrap_or_else(|| "a".into());
+        v_flex()
+            .size_full()
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap(px(6.))
+                    .px(px(24.))
+                    .pt(px(20.))
+                    .pb(px(14.))
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(l.muted).child("LOW-SIGNAL CHANGES"))
+                    .child(h_flex().gap(px(10.)).child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Skim, don't read")).when(review.is_reviewed(LOW), |row| row.child(div().text_sm().text_color(l.ok).child("✓ reviewed"))))
+                    .child(div().max_w(px(720.)).text_color(l.muted).font_family(l.prose.clone()).child(format!("Lockfiles, generated output, whitespace-only edits, binary files and moves without changes. Open anything that looks surprising, then press {key}."))),
+            )
+            .child(div().flex_1().min_h_0().child(diff))
+            .into_any_element()
+    }
+}
+
+impl CodePane {
+    fn render_diff(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (review, sections) = (self.review.clone(), self.sections.clone());
         let (mut annotations, cards) = self.cards(cx);
         // A folded section is its header alone: what sits under its lines waits until it's opened.
@@ -1252,7 +1276,7 @@ impl Render for CodePane {
                     None if section.pid == LOW => {
                         // Why it's low-signal: what the extraction said of this file's hunks.
                         let reason = model.graph.hunks.iter().find(|h| h.file == section.path && h.low_signal.is_some()).and_then(|h| h.low_signal.clone());
-                        (format!("Low-signal changes{}", reason.map(|r| format!(" · {r}")).unwrap_or_default()), None, true)
+                        (reason.unwrap_or_else(|| "low-signal".into()), None, true)
                     }
                     None => (String::new(), None, true),
                 };
@@ -1285,7 +1309,7 @@ impl Render for CodePane {
                     .when(file.additions() + file.deletions() > 0, |row| {
                         row.child(h_flex().flex_none().gap(rems(0.3)).font_family(l.mono.clone()).text_size(rems(0.72)).child(div().text_color(l.ok).child(format!("+{}", file.additions()))).child(div().text_color(l.risk).child(format!("−{}", file.deletions()))))
                     })
-                    .children(folded.get(&section.key).cloned().map(|label| div().flex_none().text_size(rems(0.72)).text_color(l.faint).child(format!("{label} · show"))))
+                    .children(folded.get(&section.key).cloned().map(|label| div().flex_none().text_size(rems(0.72)).text_color(l.faint).child(if label.is_empty() { "show".to_string() } else { format!("{label} · show") })))
                     .when(flagged, |row| row.child(div().flex_none().text_color(l.warn).child("⚑")))
                     .when(can_unfold, |row| {
                         let (pane, path) = (header_pane.clone(), section.path.clone());
