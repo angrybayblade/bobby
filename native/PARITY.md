@@ -151,7 +151,7 @@ something this list missed; a line is never reworded to pass.
 - [x] PR card, core cards, low-signal card; edges
 - [x] A core's tree with focus and code
 - [~] Concerns (cores grouped by module); folding with +N more
-- [~] Card sizes by nearness; pan and zoom; camera per level
+- [x] Card sizes by nearness; pan and zoom; camera per level
 
 ## Outline (§4.4)
 - [x] Rail: cores with progress dots; the open core's tree with via and band

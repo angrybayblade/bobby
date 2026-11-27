@@ -5,7 +5,6 @@ use super::code::{glyph, CodePane};
 use super::outline::tree_of;
 use crate::api::{Band, GNode};
 use crate::model::{Changed, Review, LOW};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,6 +20,13 @@ pub struct FlowView {
     /// Cards whose folded children you've opened.
     expanded: std::collections::HashSet<String>,
     _subscription: Subscription,
+    /// Where the cards are on the stage: offset and scale. Once you pan or zoom (`mine`), it stays until the focus,
+    /// the graph or the level changes.
+    camera: (f32, f32, f32),
+    mine: bool,
+    stage: Option<Bounds<Pixels>>,
+    /// A drag of the stage: where it started, and the offset then.
+    drag: Option<(Point<Pixels>, (f32, f32))>,
 }
 
 /// A card's place on the canvas, and what it stands for.
@@ -57,9 +63,13 @@ impl FlowView {
                 let focus = review.read(cx).focus.clone();
                 this.page.update(cx, |page, cx| page.set_pages(vec![focus], cx));
             }
+            // The camera frames what's shown again, unless you've moved it and nothing has changed since.
+            if matches!(change, Changed::Focus | Changed::Graph | Changed::Level) {
+                this.mine = false;
+            }
             cx.notify();
         });
-        Self { review, page, expanded: Default::default(), _subscription: subscription }
+        Self { review, page, expanded: Default::default(), camera: (0., 0., 1.), mine: false, stage: None, drag: None, _subscription: subscription }
     }
 
     /// The cards, and the edges between them as pairs of cells (from the left one to the right one).
@@ -179,14 +189,14 @@ impl FlowView {
         let theme = cx.theme();
         let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.blue, theme.list_hover, theme.green);
         let model = self.review.clone();
-        let base = v_flex().id(("cell", i)).absolute().left(px(cell.x)).top(px(cell.y)).w(px(cell.w)).h(px(cell.h)).px_3().py_2().gap_0p5().justify_center().rounded_md().border_1().border_color(border).bg(theme.background).overflow_hidden().cursor_pointer().hover(|card| card.bg(hover));
+        let base = v_flex().id(("cell", i)).absolute().left(r(cell.x)).top(r(cell.y)).w(r(cell.w)).h(r(cell.h)).px_3().py_2().gap_0p5().justify_center().rounded_md().border_1().border_color(border).bg(theme.background).overflow_hidden().cursor_pointer().hover(|card| card.bg(hover));
         match &cell.kind {
             CellKind::Pr => {
                 let progress = review.progress();
                 let cores = (0..review.graph.cores.len()).filter(|ci| review.core_progress(*ci).1 > 0).count();
                 base.border_color(accent)
                     .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_level(0, cx)))
-                    .child(div().h(px(44.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(review.graph.intent.clone()))
+                    .child(div().h(r(44.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(review.graph.intent.clone()))
                     .child(div().text_xs().text_color(muted).child(format!("{}/{} reviewed · {cores} core change{}", progress.done, progress.total, if cores == 1 { "" } else { "s" })))
                     .into_any_element()
             }
@@ -292,7 +302,8 @@ impl Render for FlowView {
         let width = cells.iter().map(|c| c.x + c.w).fold(400., f32::max) + PAD;
         let height = cells.iter().map(|c| c.y + c.h).fold(120., f32::max) + PAD;
         // Each edge leaves the middle of its left card's right side for the middle of its right card's left side.
-        let curves: Vec<(Point<Pixels>, Point<Pixels>, bool)> = edges.iter().map(|(a, b, hot)| (point(px(cells[*a].x + cells[*a].w), px(cells[*a].y + cells[*a].h / 2.)), point(px(cells[*b].x), px(cells[*b].y + cells[*b].h / 2.)), *hot)).collect();
+        let k = self.camera.2;
+        let curves: Vec<(Point<Pixels>, Point<Pixels>, bool)> = edges.iter().map(|(a, b, hot)| (point(px((cells[*a].x + cells[*a].w) * k), px((cells[*a].y + cells[*a].h / 2.) * k)), point(px(cells[*b].x * k), px((cells[*b].y + cells[*b].h / 2.) * k)), *hot)).collect();
         let wires = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -310,9 +321,96 @@ impl Render for FlowView {
         )
         .absolute()
         .size_full();
-        let world = div().relative().w(px(width)).h(px(height)).flex_none().child(wires).children(cells.iter().enumerate().map(|(i, cell)| self.card(i, cell, cx.weak_entity(), cx)));
-        let stage = div().id("flow").size_full().overflow_scrollbar().child(world);
         let paged = level > 0 && review.focus != crate::model::DONE;
+        // The camera, unless you've placed it: the overview fits the stage's width; a core fits its tree; a page
+        // frames its card and those an edge away, left-aligned.
+        let (sw, sh) = self.stage.map_or((1200., 500.), |b| (f32::from(b.size.width), f32::from(b.size.height)));
+        if !self.mine {
+            let focus = cells.iter().position(|c| match &c.kind {
+                CellKind::Page(pid) => review.canonical(pid) == review.focus,
+                _ => false,
+            });
+            self.camera = match (level, focus) {
+                (2, Some(f)) => {
+                    let near: Vec<usize> = std::iter::once(f).chain(edges.iter().filter(|e| e.0 == f || e.1 == f).map(|e| if e.0 == f { e.1 } else { e.0 })).collect();
+                    let (x0, y0) = near.iter().fold((f32::MAX, f32::MAX), |(x, y), i| (x.min(cells[*i].x - 20.), y.min(cells[*i].y - 16.)));
+                    let (x1, y1) = near.iter().fold((f32::MIN, f32::MIN), |(x, y), i| (x.max(cells[*i].x + cells[*i].w + 20.), y.max(cells[*i].y + cells[*i].h + 16.)));
+                    let s = ((sw - 2. * PAD) / (x1 - x0)).min((sh - 16.) / (y1 - y0)).clamp(0.3, 0.9);
+                    (PAD - x0 * s, (sh - (y1 - y0) * s) / 2. - y0 * s, s)
+                }
+                (1, focus) => {
+                    let s = ((sw - 40.) / width).min((sh - 40.) / height).clamp(0.45, 1.);
+                    let mut ty = 0.;
+                    // The card you're on, in sight.
+                    if let Some(f) = focus {
+                        let bottom = (cells[f].y + cells[f].h) * s;
+                        if bottom > sh - 20. {
+                            ty = sh / 2. - (cells[f].y + cells[f].h / 2.) * s;
+                        }
+                    }
+                    (0., ty, s)
+                }
+                _ => (0., 0., ((sw - 80.) / width).clamp(0.4, 1.5)),
+            };
+        }
+        let (tx, ty, s) = self.camera;
+        let world = super::canvas::Scaled {
+            rem: px(16. * s),
+            child: div().relative().w(px(width * s)).h(px(height * s)).flex_none().child(wires).children(cells.iter().enumerate().map(|(i, cell)| self.card(i, cell, cx.weak_entity(), cx))).into_any_element(),
+        };
+        let this = cx.entity();
+        let pannable = level < 2;
+        let stage = div()
+            .id("flow")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(canvas(move |bounds, _, cx| this.update(cx, |this, cx| if this.stage != Some(bounds) { this.stage = Some(bounds); cx.notify(); }), |_, _, _, _| {}).absolute().size_full())
+            .child(div().absolute().left(px(tx)).top(px(ty)).child(world))
+            .when(pannable, |stage| {
+                stage
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                        let d = event.delta.pixel_delta(window.line_height());
+                        let (tx, ty, s) = this.camera;
+                        if event.modifiers.platform || event.modifiers.control {
+                            // Zoom about the pointer.
+                            let Some(stage) = this.stage else { return };
+                            let k = (f32::from(d.y) * 0.01).exp();
+                            let s2 = (s * k).clamp(0.15, s.max(2.));
+                            let (px_, py) = (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y));
+                            this.camera = (px_ - (px_ - tx) * s2 / s, py - (py - ty) * s2 / s, s2);
+                        } else {
+                            this.camera = (tx + f32::from(d.x), ty + f32::from(d.y), s);
+                        }
+                        this.mine = true;
+                        cx.notify();
+                    }))
+                    .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                        let Some(stage) = this.stage else { return };
+                        let (tx, ty, s) = this.camera;
+                        let s2 = (s * (1. + event.delta)).clamp(0.15, s.max(2.));
+                        let (px_, py) = (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y));
+                        this.camera = (px_ - (px_ - tx) * s2 / s, py - (py - ty) * s2 / s, s2);
+                        this.mine = true;
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| this.drag = Some((event.position, (this.camera.0, this.camera.1)))))
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        let Some((start, (x, y))) = this.drag else { return };
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            this.drag = None;
+                            return;
+                        }
+                        let (dx, dy) = (f32::from(event.position.x - start.x), f32::from(event.position.y - start.y));
+                        // A drag starts once the pointer has moved a little: less is a click.
+                        if this.mine || dx.abs() > 4. || dy.abs() > 4. {
+                            this.camera = (x + dx, y + dy, this.camera.2);
+                            this.mine = true;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
+            });
         v_flex()
             .size_full()
             .child(div().w_full().when(!paged, |s| s.flex_1().min_h_0()).when(paged && level == 1, |s| s.h(relative(0.42)).flex_none()).when(paged && level == 2, |s| s.h(px(200.)).flex_none()).child(stage))
@@ -358,4 +456,9 @@ fn concerns(review: &Review, cores: &[usize]) -> Vec<(String, Vec<usize>)> {
         }
     }
     groups
+}
+
+/// A length the camera's zoom scales: `x` pixels at a zoom of one.
+fn r(x: f32) -> Rems {
+    rems(x / 16.)
 }

@@ -28,9 +28,9 @@ const GLIDE: f32 = 0.32;
 
 /// Draws its child with the rem that many pixels wide: everything the child sizes in rems, the diff viewer's
 /// code included, scales with it. This is how the canvas zooms.
-struct Scaled {
-    rem: Pixels,
-    child: AnyElement,
+pub(super) struct Scaled {
+    pub rem: Pixels,
+    pub child: AnyElement,
 }
 
 impl Element for Scaled {
