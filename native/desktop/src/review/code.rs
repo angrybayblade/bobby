@@ -298,7 +298,12 @@ impl CodePane {
     fn compose_with(&mut self, range: &DiffLineRange, note: bool, text: String, editing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_draft(cx);
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder(if note { "A private note: only you see it, and it's never posted to GitHub" } else { "Leave a comment: saved as a draft for your review" }).default_value(text));
-        input.update(cx, |state, cx| state.focus(window, cx));
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            // Continuing a draft: the caret goes after what's written.
+            let end = state.value().len();
+            state.set_selected_range(end..end, cx);
+        });
         let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
                 this.save(false, cx);
@@ -624,7 +629,11 @@ impl CodePane {
                     edit_pane
                         .update(cx, |this, cx| {
                             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).default_value(body.clone()));
-                            input.update(cx, |state, cx| state.focus(window, cx));
+                            input.update(cx, |state, cx| {
+                                state.focus(window, cx);
+                                let end = state.value().len();
+                                state.set_selected_range(end..end, cx);
+                            });
                             this.editing = Some((id.clone(), input));
                             cx.notify();
                         })

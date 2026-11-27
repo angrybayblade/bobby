@@ -35,7 +35,7 @@ something this list missed; a line is never reworded to pass.
 - [x] View switcher, segmented
 - [~] Drafts pill opens submit; unresolved pill goes to the next thread
 - [x] Switches for tests, generated, unchanged, with tooltips
-- [~] Notes button (with count), file-tree button, settings button
+- [x] Notes button (with count), file-tree button, settings button
 - [~] Refresh pill for new commits, branch switched, restacked
 - [~] "Since your review" pill
 - [~] Language-server chips and their card
@@ -45,7 +45,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Key-hint footer per level and view
 - [~] Hints fade once learned (settings.hints, hintUses)
 - [x] File tree: folders merged, glyphs, level tags, counts, current file
-- [~] File tree: filter, viewed box, side switch, click to focus
+- [x] File tree: filter, viewed box, side switch, click to focus
 - [~] File tree: folders fold; comment counts; double-click fits the file
 - [x] Toast: core intro on entering a core
 - [~] Toast: core done recap; new comments; release; undo
@@ -101,14 +101,14 @@ something this list missed; a line is never reworded to pass.
 ## Comments (§6)
 - [x] GitHub threads under their lines, Markdown, avatars, time
 - [x] Reply, resolve / unresolve
-- [~] Reactions: chips toggle
-- [~] Reactions: picker for all eight
+- [x] Reactions: chips toggle
+- [x] Reactions: picker for all eight
 - [x] Drafts under their lines; delete
 - [x] Private notes under their lines; delete
 - [x] Composer: comment or note, range label, ⌘↵ saves, cancel
 - [~] Composer: suggest change
 - [x] Unfinished drafts (kept on esc or moving on), Continue
-- [~] Edit and delete your posted comments
+- [x] Edit and delete your posted comments
 - [ ] Suggestion blocks rendered before/after
 - [x] Resolved threads collapsed; C collapses all
 - [~] Per-file comment toggle; "Show more" on long bodies
@@ -125,7 +125,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Viewer header: path, band chip, stat, mark viewed, details
 - [~] Viewer header: layout toggle, comments toggle, file note
 - [x] Active viewer, related viewers, dimming
-- [~] Click a viewer to enter it; click the background to leave
+- [x] Click a viewer to enter it; click the background to leave
 - [x] Edges from the active file with labels; faint background edges
 - [ ] Edges anchored at sections, pinned when scrolled out, merged
 - [ ] Current section bar; reviewed sections dimmed
@@ -135,7 +135,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] Drag a viewer by its header
 - [x] Group headings (core names, not linked)
 - [ ] History trail persisted per PR
-- [~] Camera glides
+- [x] Camera glides
 
 ## Conversation (§4.2)
 - [x] Title, state badge, meta
