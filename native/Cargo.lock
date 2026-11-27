@@ -705,6 +705,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "image",
+ "regex",
  "serde",
  "serde_json",
  "ureq",
