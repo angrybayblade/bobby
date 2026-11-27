@@ -269,7 +269,7 @@ impl ConversationView {
 
     fn status(&self, data: &Conversation, cx: &App) -> Div {
         let theme = cx.theme();
-        let (muted, border, ok, danger, accent) = (theme.muted_foreground, theme.border, theme.green, theme.red, theme.link);
+        let (muted, border, ok, danger, accent) = (theme.muted_foreground, theme.border, theme.green, theme.red, theme.blue);
         let section = |glyph: &'static str, colour: Hsla, title: String, sub: String| {
             v_flex().gap_0p5().px_3().py_2().child(h_flex().gap_2().child(div().w(px(16.)).text_color(colour).child(glyph)).child(div().font_weight(FontWeight::SEMIBOLD).child(title))).when(!sub.is_empty(), |s| s.child(div().pl(px(24.)).text_sm().text_color(muted).child(sub)))
         };
@@ -345,7 +345,7 @@ impl Render for ConversationView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, ok, danger, accent, background, mono) = (theme.muted_foreground, theme.border, theme.green, theme.red, theme.link, theme.background, theme.mono_font_family.clone());
+        let (muted, border, ok, danger, accent, background, mono) = (theme.muted_foreground, theme.border, theme.green, theme.red, theme.blue, theme.background, theme.mono_font_family.clone());
         let pr = review.graph.pr.clone();
         let me = review.me.clone();
         let mut column = v_flex().w_full().max_w(px(880.)).mx_auto().px_4().pt_6().pb_24().gap_4().child(h_flex().gap_2().items_baseline().child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(pr.title.clone())).child(div().text_2xl().text_color(muted).child(format!("#{}", pr.number))));

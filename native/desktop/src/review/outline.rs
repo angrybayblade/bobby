@@ -66,7 +66,7 @@ impl OutlineView {
     fn rail(&self, cx: &App) -> impl IntoElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, hover, active, ok, accent) = (theme.muted_foreground, theme.border, theme.list_hover, theme.list_active, theme.green, theme.link);
+        let (muted, border, hover, active, ok, accent) = (theme.muted_foreground, theme.border, theme.list_hover, theme.list_active, theme.green, theme.blue);
         let here = review.get(&review.focus).map(|p| p.ci);
         let mut rail = v_flex().w_full().p_2().gap_0p5();
         for (ci, core) in review.graph.cores.iter().enumerate() {
@@ -176,7 +176,7 @@ impl OutlineView {
     fn overview(&self, cx: &App) -> AnyElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, accent, hover) = (theme.muted_foreground, theme.border, theme.link, theme.list_hover);
+        let (muted, border, accent, hover) = (theme.muted_foreground, theme.border, theme.blue, theme.list_hover);
         let progress = review.progress();
         let cores: Vec<usize> = (0..review.graph.cores.len()).filter(|ci| review.core_progress(*ci).1 > 0).collect();
         let here = review.get(&review.focus).map(|p| p.ci);
@@ -223,7 +223,7 @@ impl OutlineView {
     fn story(&self, ci: usize, cx: &App) -> AnyElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.link, theme.list_hover, theme.green);
+        let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.blue, theme.list_hover, theme.green);
         let core = &review.graph.cores[ci];
         let mut story = v_flex()
             .p_6()

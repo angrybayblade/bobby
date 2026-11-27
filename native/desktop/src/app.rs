@@ -103,6 +103,9 @@ impl Bobby {
                                         if let Some(view) = launch.view {
                                             review.view = view;
                                         }
+                                        if let Some(focus) = launch.focus.filter(|f| review.walk_pos(f).is_some()) {
+                                            review.focus = focus;
+                                        }
                                         if let Some(level) = launch.level {
                                             review.level = level.min(2);
                                         }

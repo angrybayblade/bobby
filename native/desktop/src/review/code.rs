@@ -539,7 +539,7 @@ impl Render for CodePane {
                 let Some(section) = sections.get(file.path()).cloned() else { return div().into_any_element() };
                 let model = review.read(cx);
                 let theme = cx.theme();
-                let (muted, ok, danger, focus) = (theme.muted_foreground, theme.green, theme.red, theme.link);
+                let (muted, ok, danger, focus) = (theme.muted_foreground, theme.green, theme.red, theme.blue);
                 let placed = model.get(&section.pid);
                 let (title, band, change) = match placed {
                     Some(p) => (p.pl.title.clone(), Some(p.pl.band), model.node_of(&section.pid).is_some_and(GNode::is_change)),

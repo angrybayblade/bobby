@@ -31,6 +31,8 @@ pub struct Launch {
     pub wait: u64,
     /// A dialog to open once the review is up (submit, notes, park, settings, help): for --shot.
     pub act: Option<String>,
+    /// A placement to start on: for --shot.
+    pub focus: Option<String>,
 }
 
 fn launch() -> Launch {
@@ -45,6 +47,7 @@ fn launch() -> Launch {
             "--view" => launch.view = Some(value()),
             "--level" => launch.level = value().parse().ok(),
             "--do" => launch.act = Some(value()),
+            "--focus" => launch.focus = Some(value()),
             "--wait" => launch.wait = value().parse().unwrap_or(1500),
             "--size" => {
                 let v = value();

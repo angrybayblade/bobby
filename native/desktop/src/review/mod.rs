@@ -3,6 +3,7 @@ pub mod code;
 mod conversation;
 mod dialogs;
 mod diff_view;
+mod flow;
 mod lens;
 mod outline;
 
@@ -12,6 +13,7 @@ use crate::model::{Changed, Review, DONE, LEVELS, LOW};
 use code::glyph;
 use conversation::ConversationView;
 use diff_view::DiffView;
+use flow::FlowView;
 use lens::LensView;
 use outline::OutlineView;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
@@ -86,6 +88,7 @@ pub struct ReviewView {
     outline: Entity<OutlineView>,
     lens: Entity<LensView>,
     conversation: Entity<ConversationView>,
+    flow: Entity<FlowView>,
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
     toast: Option<(usize, String)>,
@@ -99,6 +102,7 @@ impl ReviewView {
         let outline = cx.new(|cx| OutlineView::new(review.clone(), cx));
         let lens = cx.new(|cx| LensView::new(review.clone(), cx));
         let conversation = cx.new(|cx| ConversationView::new(review.clone(), window, cx));
+        let flow = cx.new(|cx| FlowView::new(review.clone(), cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -125,7 +129,7 @@ impl ReviewView {
                 _ => dialogs::open_help(window, cx),
             });
         }
-        Self { review, bobby, diff, outline, lens, conversation, filter, focus_handle, toast: None, toasts: 0, _subscriptions: subscriptions }
+        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, _subscriptions: subscriptions }
     }
 
     /// Shows a line of text in the corner for a few seconds.
@@ -235,7 +239,7 @@ impl ReviewView {
     fn crumb_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, fg, accent) = (theme.muted_foreground, theme.border, theme.foreground, theme.link);
+        let (muted, border, fg, accent) = (theme.muted_foreground, theme.border, theme.foreground, theme.blue);
         let pr = &review.graph.pr;
         let mut crumbs: Vec<(u8, String)> = vec![(0, if pr.local() { format!("{} ⎇ {}", pr.repo, pr.branch.clone().unwrap_or_default()) } else { format!("{} #{}", pr.repo, pr.number) })];
         match review.get(&review.focus) {
@@ -423,6 +427,7 @@ impl Render for ReviewView {
             "outline" => self.outline.clone().into_any_element(),
             "lens" => self.lens.clone().into_any_element(),
             "conversation" => self.conversation.clone().into_any_element(),
+            "flow" => self.flow.clone().into_any_element(),
             other => code::empty(format!("The {other} view isn't built yet."), cx).into_any_element(),
         };
         let review = self.review.clone();

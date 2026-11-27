@@ -32,7 +32,7 @@ impl LensView {
     fn planets(&self, cx: &App) -> AnyElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.link, theme.list_hover, theme.green);
+        let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.blue, theme.list_hover, theme.green);
         let here = review.get(&review.focus).map(|p| p.ci);
         let cards = (0..review.graph.cores.len()).filter(|ci| review.core_progress(*ci).1 > 0).map(|ci| {
             let core = &review.graph.cores[ci];
@@ -102,7 +102,7 @@ impl LensView {
                         .when(placed.pl.repeat_of.is_some(), |row| row.child(div().text_color(muted).child("↺"))),
                 )
                 .when(review.level < 2, |card| card.child(div().h(px(34.)).overflow_hidden().text_xs().text_color(muted).child(placed.pl.why.clone())))
-                .children(edge.label.clone().filter(|l| !l.is_empty() && review.level < 2).map(|l| div().text_xs().text_color(theme.link).child(l)))
+                .children(edge.label.clone().filter(|l| !l.is_empty() && review.level < 2).map(|l| div().text_xs().text_color(theme.blue).child(l)))
                 .into_any_element(),
         )
     }
@@ -124,7 +124,7 @@ impl LensView {
     fn orbit(&self, ci: usize, cx: &App) -> Div {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, accent) = (theme.muted_foreground, theme.link);
+        let (muted, accent) = (theme.muted_foreground, theme.blue);
         let core = &review.graph.cores[ci];
         let mut orbit = h_flex().gap_1p5().justify_center().child(div().max_w(px(320.)).truncate().text_xs().text_color(muted).child(core.title.clone()));
         for pl in review.core_placements(core) {
@@ -153,7 +153,7 @@ impl Render for LensView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.link);
+        let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.blue);
         let Some(placed) = review.get(&review.focus).filter(|_| review.level > 0) else {
             return if review.level == 2 { div().size_full().child(self.page.clone()).into_any_element() } else { div().id("planets").size_full().overflow_y_scrollbar().child(self.planets(cx)).into_any_element() };
         };
