@@ -206,7 +206,7 @@ impl ReviewView {
                 window.defer(cx, |window, cx| dialogs::Tour::open(window, cx));
                 let review = review.clone();
                 cx.defer(move |cx| review.update(cx, |r, cx| r.save_settings(json!({ "tour": "seen" }), cx)));
-            } else if returning && act.is_none() {
+            } else if returning && act.is_none() && std::env::args().all(|a| a != "--focus") {
                 let review = review.clone();
                 window.defer(cx, move |window, cx| dialogs::open_welcome_back(review, window, cx));
             } else if let Some((title, text)) = entry {

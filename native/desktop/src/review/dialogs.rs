@@ -300,7 +300,17 @@ impl Park {
         let note = review.read(cx).state.note.clone().unwrap_or_default();
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8).placeholder("e.g. check whether normalizeRetryOptions copies the array before mutating").default_value(note));
         let focus = input.read(cx).focus_handle(cx);
-        let view = cx.new(|_| Self { review, input });
+        let view = cx.new(|cx| {
+            // ⌘↵ parks it, as it saves everywhere else you write.
+            cx.subscribe_in(&input, window, |this: &mut Self, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                    let note = input.read(cx).value().trim().to_string();
+                    this.park(note, window, cx);
+                }
+            })
+            .detach();
+            Self { review, input }
+        });
         open("Park a thought", 520., view, Some(focus), window, cx);
     }
 

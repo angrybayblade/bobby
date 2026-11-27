@@ -38,10 +38,10 @@ something this list missed; a line is never reworded to pass.
 - [x] Notes button (with count), file-tree button, settings button
 - [~] Refresh pill for new commits, branch switched, restacked
 - [~] "Since your review" pill
-- [~] Language-server chips and their card
+- [x] Language-server chips and their card
 - [x] Crumbs: PR, commit range, core, page; click sets the level
 - [x] Layout switch and level meter
-- [~] Parked thought in the crumb bar
+- [x] Parked thought in the crumb bar
 - [x] Key-hint footer per level and view
 - [~] Hints fade once learned (settings.hints, hintUses)
 - [x] File tree: folders merged, glyphs, level tags, counts, current file
@@ -50,7 +50,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Toast: core intro on entering a core
 - [~] Toast: core done recap; new comments; release; undo
 - [~] Attention aids: break reminder, rabbit hole, drift, welcome back
-- [~] Welcome-back dialog on load; start-here note
+- [x] Welcome-back dialog on load; start-here note
 - [x] Status poll keeps the review held and rereads the discussion
 - [x] Start position: entry point, else resume, else first unreviewed
 - [x] Position saved to the server
@@ -61,11 +61,11 @@ something this list missed; a line is never reworded to pass.
 - [x] Submit: post comment / approve / request changes; errors; posted
 - [~] Submit: delete a draft from the list
 - [x] Settings dialog
-- [~] Settings: every row of the web dialog (style, font, size, spacing, motion, hints, edges, timebox, rabbit, drift, updates)
+- [x] Settings: every row of the web dialog (style, font, size, spacing, motion, hints, edges, timebox, rabbit, drift, updates)
 - [x] Help sheet with every key
 - [x] Keys editor (rebind, reset)
 - [~] Notes dialog: PR notes, add, delete, jump to code notes
-- [~] Park a thought
+- [x] Park a thought
 - [x] Command palette: commands, cores, files, pages
 - [~] Command palette: other PRs, recent items first, typed PR links
 
