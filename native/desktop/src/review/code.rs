@@ -414,8 +414,15 @@ impl CodePane {
                 this.save(false, cx);
             }
         });
-        let start = (range.start() != range.end() || range.side() != range.end_side()).then(|| (range.side(), range.start()));
-        self.composer = Some(Composer { key: range.path().clone(), side: range.end_side(), line: range.end(), start, note, editing, input, _subscription: subscription });
+        // A line that didn't change is the same line on both sides: it's commented on as the new one, as GitHub has it.
+        let (review, path) = (self.review.read(cx), self.sections.get(range.path()).map(|s| s.path.clone()).unwrap_or_default());
+        let now = |side: DiffSide, line: usize| match side {
+            DiffSide::Original => review.graph.hunks.iter().filter(|h| h.file == path).flat_map(|h| &h.lines).find(|l| l.t == " " && l.o == Some(line as u32)).and_then(|l| l.n).map_or((side, line), |n| (DiffSide::Modified, n as usize)),
+            _ => (side, line),
+        };
+        let ((start_side, start_line), (side, line)) = (now(range.side(), range.start()), now(range.end_side(), range.end()));
+        let start = (start_line != line || start_side != side).then_some((start_side, start_line));
+        self.composer = Some(Composer { key: range.path().clone(), side, line, start, note, editing, input, _subscription: subscription });
         cx.notify();
     }
 

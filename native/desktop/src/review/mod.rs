@@ -925,6 +925,9 @@ impl ReviewView {
         h_flex().min_h(px(36.)).flex_none().px(px(20.)).gap(px(18.)).border_t_1().border_color(l.line_soft).text_size(px(12.)).text_color(l.faint).overflow_hidden().children(hints.into_iter().map(|(keys, what)| {
             h_flex().flex_none().gap(px(4.)).children(keys.iter().map(|key| kbd(*key, &l))).child(div().pl(px(2.)).child(what))
         }))
+        .children(dialogs::unseen_news(review).map(|news| {
+            div().id("news").flex_none().cursor_pointer().child(pill(format!("New · {}", news.1), true, &l)).on_click(cx.listener(move |this, _, window, cx| dialogs::open_news(this.review.clone(), news, window, cx)))
+        }))
     }
 }
 

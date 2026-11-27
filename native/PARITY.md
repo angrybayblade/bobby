@@ -46,15 +46,15 @@ something this list missed; a line is never reworded to pass.
 - [x] Hints fade once learned (settings.hints, hintUses)
 - [x] File tree: folders merged, glyphs, level tags, counts, current file
 - [x] File tree: filter, viewed box, side switch, click to focus
-- [~] File tree: folders fold; comment counts; double-click fits the file
+- [x] File tree: folders fold; comment counts; double-click fits the file
 - [x] Toast: core intro on entering a core
 - [~] Toast: core done recap; new comments; release; undo
-- [~] Attention aids: break reminder, rabbit hole, drift, welcome back
+- [x] Attention aids: break reminder, rabbit hole, drift, welcome back
 - [x] Welcome-back dialog on load; start-here note
 - [x] Status poll keeps the review held and rereads the discussion
 - [x] Start position: entry point, else resume, else first unreviewed
 - [x] Position saved to the server
-- [~] Tour and what's new
+- [x] Tour and what's new
 
 ## Dialogs (§3.7, §3.10)
 - [x] Submit: counts, summary, drafts with where each lands
@@ -67,7 +67,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Notes dialog: PR notes, add, delete, jump to code notes
 - [x] Park a thought
 - [x] Command palette: commands, cores, files, pages
-- [~] Command palette: other PRs, recent items first, typed PR links
+- [x] Command palette: other PRs, recent items first, typed PR links
 
 ## Keys (§7)
 - [x] Walk: j k J K n ! F, space
@@ -86,12 +86,12 @@ something this list missed; a line is never reworded to pass.
 - [x] Sections per page with title, stat, reviewed box
 - [x] Inline and split layouts; syntax colours; word-level emphasis
 - [x] Hunk header reads `L<n> · <context>` with its own +a −d
-- [~] Coloured bar beside changed, selected and current rows
+- [x] Coloured bar beside changed, selected and current rows
 - [x] Context expansion (whole file, folded) — the web's is 12 lines per click
 - [x] Folding of long blocks
 - [~] Low-signal page collapsed with reasons
 - [x] Why a page is here (outside file viewers)
-- [~] Line selection by click, shift-click, drag; the + on a line
+- [x] Line selection by click, shift-click, drag; the + on a line
 - [x] Selection popover (comment, note)
 - [x] Per-file layout override
 - [x] Inspector: ⌘-click a name (definition, hover, code)
@@ -106,7 +106,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Drafts under their lines; delete
 - [x] Private notes under their lines; delete
 - [x] Composer: comment or note, range label, ⌘↵ saves, cancel
-- [~] Composer: suggest change
+- [x] Composer: suggest change
 - [x] Unfinished drafts (kept on esc or moving on), Continue
 - [x] Edit and delete your posted comments
 - [x] Suggestion blocks rendered before/after
@@ -127,7 +127,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Active viewer, related viewers, dimming
 - [x] Click a viewer to enter it; click the background to leave
 - [x] Edges from the active file with labels; faint background edges
-- [ ] Edges anchored at sections, pinned when scrolled out, merged
+- [~] Edges anchored at sections, pinned when scrolled out, merged
 - [x] Current section bar; reviewed sections dimmed
 - [~] Scroll → focus; follow scrolls related viewers
 - [x] Arrow keys move along the graph
@@ -142,7 +142,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Description, comments, commits grouped, reviews with threads
 - [x] Status: reviews, checks, merge
 - [~] Comment, reply, resolve, reactions
-- [~] Edit and delete own comments; Review changes button
+- [x] Edit and delete own comments; Review changes button
 - [x] Threads fold; code excerpt; View code →
 - [x] j / k step between items
 - [x] Refreshes every 30 s

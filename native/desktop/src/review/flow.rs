@@ -102,6 +102,7 @@ impl FlowView {
                 let mut next_row: std::collections::HashMap<i32, usize> = Default::default();
                 // The cell of the last card seen at each depth: a card's parent is the last one a level up.
                 let mut parents: Vec<usize> = Vec::new();
+                let mut cell_of: std::collections::HashMap<usize, usize> = Default::default();
                 // A card with more than six children shows five and a "+N more", unless you're among the rest.
                 let mut parent_of: Vec<Option<usize>> = Vec::new();
                 let mut stack: Vec<usize> = Vec::new();
@@ -139,6 +140,16 @@ impl FlowView {
                 let near: std::collections::HashSet<String> = near_up.iter().map(|e| review.canonical(&e.from)).chain(near_down.iter().map(|e| review.canonical(&e.to))).collect();
                 for (row_ix, (pid, depth, _)) in tree.iter().enumerate() {
                     if hidden.contains(&row_ix) {
+                        // The first of a card's folded children stands for them all, where it would have been.
+                        if let Some((parent, n)) = parent_of[row_ix].and_then(|p| more.remove(&p).map(|n| (p, n))).filter(|(_, n)| *n > 0) {
+                            let col = column(pid, *depth);
+                            let row = next_row.get(&col).copied().unwrap_or(0);
+                            next_row.insert(col, row + 1);
+                            if let Some(from) = cell_of.get(&parent) {
+                                edges.push((*from, cells.len(), false));
+                            }
+                            cells.push(Cell { x: PAD + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: 230., h: 34., kind: CellKind::More(n, tree[parent].0.clone()) });
+                        }
                         continue;
                     }
                     let col = column(pid, *depth);
@@ -156,13 +167,7 @@ impl FlowView {
                         edges.push(if cells[parent].x < cells[cell].x { (parent, cell, hot) } else { (cell, parent, hot) });
                     }
                     parents.push(cell);
-                    if let Some(n) = more.get(&row_ix).filter(|n| **n > 0) {
-                        let kid_col = col + if col < 0 { -1 } else { 1 };
-                        let row = next_row.get(&kid_col).copied().unwrap_or(0).max(row) + 5;
-                        next_row.insert(kid_col, row + 1);
-                        edges.push((cell, cells.len(), false));
-                        cells.push(Cell { x: PAD + (kid_col - min).max(0) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: 230., h: 34., kind: CellKind::More(*n, pid.clone()) });
-                    }
+                    cell_of.insert(row_ix, cell);
                 }
             }
         }

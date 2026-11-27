@@ -142,6 +142,8 @@ fn steps(script: &'static str) -> Vec<Step> {
                 Some(Step::RightClick(at(xy).0))
             } else if let Some(xy) = word.strip_prefix("dblclick:") {
                 Some(Step::DoubleClick(at(xy).0))
+            } else if let Some(xy) = word.strip_prefix("shiftclick:") {
+                Some(Step::Click(at(xy).0, false, true))
             } else if let Some(xy) = word.strip_prefix("cmdclick:") {
                 Some(Step::Click(at(xy).0, true, false))
             } else if let Some(xy) = word.strip_prefix("cmdshiftclick:") {

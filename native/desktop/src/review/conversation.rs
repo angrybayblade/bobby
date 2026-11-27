@@ -182,6 +182,19 @@ impl ConversationView {
                         let end = state.value().len();
                         state.set_selected_range(end..end, cx);
                     });
+                    // ⌘↵ saves.
+                    let id = edit_id.clone();
+                    cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::PressEnter { secondary: true, .. }) && this.editing.as_ref().is_some_and(|e| e.0 == id) {
+                            let body = input.read(cx).value().trim().to_string();
+                            if !body.is_empty() {
+                                this.review.update(cx, |r, cx| r.edit_posted(kind, &id, body, cx));
+                            }
+                            this.editing = None;
+                            cx.notify();
+                        }
+                    })
+                    .detach();
                     this.editing = Some((edit_id.clone(), input));
                     cx.notify();
                 })))
@@ -334,6 +347,13 @@ impl ConversationView {
                     .child(Button::new(SharedString::from(format!("reply:{first}"))).small().outline().label("Reply…").on_click(cx.listener(move |this, _, window, cx| {
                         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10).placeholder("Reply…"));
                         input.update(cx, |state, cx| state.focus(window, cx));
+                        // ⌘↵ posts.
+                        cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+                            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                                this.post_reply(cx);
+                            }
+                        })
+                        .detach();
                         this.reply = Some((first.clone(), input));
                         cx.notify();
                     })))

@@ -608,6 +608,23 @@ enum Run {
     Other(Option<String>, Value, String),
 }
 
+thread_local! {
+    /// What the palette last ran, newest first: offered first the next time it opens.
+    static RAN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The PR a typed query names: a link, `owner/repo#12`, or `#12` in this review's repository.
+fn typed_pr(query: &str, owner: &str, repo: &str) -> Option<(String, String, u64)> {
+    let q = query.trim();
+    let link = regex::Regex::new(r"github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)").ok()?;
+    let short = regex::Regex::new(r"^([\w.-]+)/([\w.-]+)#(\d+)$").ok()?;
+    if let Some(c) = link.captures(q).or_else(|| short.captures(q)) {
+        return Some((c[1].to_string(), c[2].to_string(), c[3].parse().ok()?));
+    }
+    let n = q.strip_prefix('#')?.parse().ok()?;
+    (!owner.is_empty()).then(|| (owner.to_string(), repo.to_string(), n))
+}
+
 /// ⌘K: every command, core, file and page, searched as you type.
 pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
     use crate::api::GNode;
@@ -709,6 +726,15 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                 .collect(),
         ));
     }
+    // What you ran last comes first.
+    let ran: Vec<(String, String, Run)> = RAN.with(|ran| ran.borrow().iter().filter_map(|title| groups.iter().flat_map(|g| &g.1).find(|item| &item.0 == title).cloned()).collect());
+    if !ran.is_empty() {
+        groups.insert(0, ("Recent", ran));
+    }
+    let here = {
+        let pr = &review.read(cx).graph.pr;
+        if pr.local() { (String::new(), String::new(), 0) } else { (pr.owner.clone(), pr.repo.clone(), pr.number) }
+    };
     let runs: std::rc::Rc<Vec<Vec<Run>>> = std::rc::Rc::new(groups.iter().map(|g| g.1.iter().map(|x| x.2.clone()).collect()).collect());
     let groups = std::rc::Rc::new(groups);
     let first = Cell::new(true);
@@ -717,8 +743,14 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             state.update(cx, |state, cx| state.focus(window, cx));
         }
         let (state, groups, runs, review, bobby) = (state.clone(), groups.clone(), runs.clone(), review.clone(), bobby.clone());
-        dialog.close_button(false).w(px(680.)).p_0().content(move |content, _, _| {
+        let here = here.clone();
+        dialog.close_button(false).w(px(680.)).p_0().content(move |content, _, cx| {
             let (runs, review, bobby) = (runs.clone(), review.clone(), bobby.clone());
+            // A PR named by what's typed, that isn't this one or already listed: offered first.
+            let query = state.read(cx).query(cx).to_string();
+            let typed = typed_pr(&query, &here.0, &here.1).filter(|t| *t != here).filter(|t| !groups.iter().flat_map(|g| &g.1).any(|item| matches!(&item.2, Run::Other(Some(id), ..) if *id == format!("{}/{}/{}", t.0, t.1, t.2))));
+            let typed_at = groups.len();
+            let (titles, typed_run) = (groups.clone(), typed.clone());
             let mut command = Command::new(&state).bordered(false).placeholder("Search commands, cores, files, pages, PRs…").max_h(px(520.));
             for (name, items) in groups.iter() {
                 command = command.group(CommandGroup::new().label(*name).items(items.iter().map(|(title, sub, _)| {
@@ -726,8 +758,26 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                     CommandItem::new().label(title.clone()).keywords([sub.clone()]).child(move |_, cx| h_flex().w_full().gap_3().child(div().flex_none().max_w(relative(0.6)).truncate().child(title.clone())).child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(sub.clone())))
                 })));
             }
+            if let Some((owner, repo, n)) = &typed {
+                let title = format!("Open {owner}/{repo}#{n}");
+                command = command.group(CommandGroup::new().label("Open").items([CommandItem::new().label(title.clone()).keywords([query.clone()]).child(move |_, cx| h_flex().w_full().gap_3().child(title.clone()).child(div().flex_1().text_xs().text_color(crate::ui::look(cx).muted).child("review this PR in Bobby")))]));
+            }
             content.child(command.on_confirm(move |index, window, cx| {
+                if let (true, Some((owner, repo, n))) = (index.section == typed_at, &typed_run) {
+                    window.close_dialog(cx);
+                    let what = format!("{owner}/{repo}#{n}");
+                    bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": what }), format!("Opening {what}…"), window, cx)).ok();
+                    return;
+                }
                 let Some(run) = runs.get(index.section).and_then(|g| g.get(index.row)).cloned() else { return };
+                if let Some(title) = titles.get(index.section).and_then(|g| g.1.get(index.row)).map(|item| item.0.clone()) {
+                    RAN.with(|ran| {
+                        let mut ran = ran.borrow_mut();
+                        ran.retain(|t| *t != title);
+                        ran.insert(0, title);
+                        ran.truncate(8);
+                    });
+                }
                 window.close_dialog(cx);
                 match run {
                     Run::Focus(pid, level) => review.update(cx, |r, cx| {
@@ -1071,4 +1121,33 @@ impl Render for Tour {
                     .child(Button::new("next").primary().label(if last { "Start reviewing" } else { "Next" }).on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx)))),
             )
     }
+}
+
+// ── What's new ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// What's been added, oldest first: each offered once, as a chip at the end of the key hints.
+pub const NEWS: [(&str, &str, &str); 7] = [
+    ("palette", "Command palette", "⌘K searches every command, core, file and page, and runs what you pick."),
+    ("tour", "A quick tour", "Let me show you how the walk, the views and the keys fit together, in four quick tips. You'll find it in the command palette whenever you want it again."),
+    ("inspect", "Inspect a name", "⌘-click a function, class or variable in the code to see where it's declared, its type and its code, in a window over the review."),
+    ("uses", "Where it's used", "⌘⇧-click a name to list everywhere it's used. Click a use to go there."),
+    ("keys", "Your own keys", "Bind any action to the keys you like: search \"keyboard shortcuts\" with ⌘K."),
+    ("commits", "Review some of a PR's commits", "The commits under review sit in the bar under the top, as 4a16...c2dd. Click them to pick one commit, or everything between two, as a review of its own."),
+    ("motion", "Motion: Off, all of it", "Prefer nothing moving? Set Motion to Off in Settings, or search \"motion\" with ⌘K."),
+];
+
+/// The oldest piece of news you haven't seen.
+pub fn unseen_news(review: &Review) -> Option<(&'static str, &'static str, &'static str)> {
+    let seen: Vec<&str> = review.settings.get("news").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    NEWS.iter().find(|n| !seen.contains(&n.0)).copied()
+}
+
+/// Shows a piece of news, and remembers that you've seen it.
+pub fn open_news(review: Entity<Review>, news: (&'static str, &'static str, &'static str), window: &mut Window, cx: &mut App) {
+    review.update(cx, |r, cx| {
+        let mut seen: Vec<Value> = r.settings.get("news").and_then(Value::as_array).cloned().unwrap_or_default();
+        seen.push(json!(news.0));
+        r.save_settings(json!({ "news": seen }), cx);
+    });
+    window.open_dialog(cx, move |dialog, _, cx| dialog.title(news.1).w(px(480.)).child(div().text_sm().text_color(crate::ui::look(cx).muted).child(news.2)));
 }
