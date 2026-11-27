@@ -31,6 +31,8 @@ pub struct ConversationView {
     /// A comment of yours being edited (its id), and one a second click deletes.
     editing: Option<(String, Entity<TextareaState>)>,
     confirm: Option<String>,
+    /// The comment you're choosing a reaction for.
+    picking: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -49,7 +51,7 @@ impl ConversationView {
                 }
             }),
         ];
-        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), scroll: ScrollHandle::new(), item: 0, editing: None, confirm: None, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), scroll: ScrollHandle::new(), item: 0, editing: None, confirm: None, picking: None, _subscriptions: subscriptions };
         view.load(false, cx);
         // GitHub moves on while you read: ask again every half minute.
         cx.spawn(async move |this, cx| loop {
@@ -142,22 +144,36 @@ impl ConversationView {
         cx.notify();
     }
 
-    fn reactions(&self, key: &str, node: &Option<String>, list: &[Reaction]) -> Div {
+    fn reactions(&self, key: &str, node: &Option<String>, list: &[Reaction], cx: &mut Context<Self>) -> Div {
         let mut row = h_flex().gap_1().flex_wrap();
         let Some(node) = node else { return row };
+        let picking = self.picking.as_deref() == Some(key);
         for (kind, emoji) in REACTIONS {
-            let Some(r) = list.iter().find(|r| r.content == kind) else { continue };
-            let (review, node, mine) = (self.review.clone(), node.clone(), r.mine);
+            let found = list.iter().find(|r| r.content == kind);
+            // While you're choosing, every reaction is offered; else the ones given.
+            if found.is_none() && !picking {
+                continue;
+            }
+            let (review, node, mine, count) = (self.review.clone(), node.clone(), found.is_some_and(|r| r.mine), found.map_or(0, |r| r.count));
             row = row.child(
                 Button::new(SharedString::from(format!("react:{key}:{kind}")))
                     .xsmall()
-                    .label(format!("{emoji} {}", r.count))
+                    .label(if count > 0 { format!("{emoji} {count}") } else { emoji.to_string() })
                     .when(mine, |b| b.primary())
                     .when(!mine, |b| b.outline())
-                    .on_click(move |_, _, cx| review.update(cx, |r, cx| r.react(node.clone(), kind.to_string(), !mine, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.picking = None;
+                        this.review.update(cx, |r, cx| r.react(node.clone(), kind.to_string(), !mine, cx));
+                        let _ = &review;
+                        cx.notify();
+                    })),
             );
         }
-        row
+        let key = key.to_string();
+        row.child(Button::new(SharedString::from(format!("pick:{key}"))).xsmall().ghost().label("☺").tooltip("Add a reaction").on_click(cx.listener(move |this, _, _, cx| {
+            this.picking = if this.picking.as_deref() == Some(key.as_str()) { None } else { Some(key.clone()) };
+            cx.notify();
+        })))
     }
 
     fn avatar(&self, login: &str, avatar: &Option<String>, size: f32, cx: &App) -> Img {
@@ -240,7 +256,7 @@ impl ConversationView {
     }
 
     /// A card with a header line and a Markdown body.
-    fn card(&self, key: &str, login: &str, avatar: &Option<String>, verb: &str, at: &str, body: &str, node: &Option<String>, reactions: &[Reaction], cx: &App) -> Div {
+    fn card(&self, key: &str, login: &str, avatar: &Option<String>, verb: &str, at: &str, body: &str, node: &Option<String>, reactions: &[Reaction], cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         h_flex().items_start().gap_3().child(self.avatar(login, avatar, 32., cx)).child(
             v_flex()
@@ -250,7 +266,7 @@ impl ConversationView {
                 .border_1()
                 .border_color(theme.border)
                 .child(h_flex().gap_1p5().px_3().py_2().bg(theme.muted).rounded_t_md().border_b_1().border_color(theme.border).text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(login.to_string())).child(div().text_color(theme.muted_foreground).child(format!("{verb} {}", ago(at)))))
-                .child(v_flex().gap_2().px_3().py_2().child(if body.trim().is_empty() { div().italic().text_color(theme.muted_foreground).child("No description provided.").into_any_element() } else { TextView::markdown(SharedString::from(format!("body:{key}")), body.to_string()).selectable(true).into_any_element() }).child(self.reactions(key, node, reactions))),
+                .child(v_flex().gap_2().px_3().py_2().child(if body.trim().is_empty() { div().italic().text_color(theme.muted_foreground).child("No description provided.").into_any_element() } else { TextView::markdown(SharedString::from(format!("body:{key}")), body.to_string()).selectable(true).into_any_element() }).child(self.reactions(key, node, reactions, cx))),
         )
     }
 
@@ -327,7 +343,7 @@ impl ConversationView {
                     .border_color(border)
                     .child(h_flex().gap_2().text_sm().child(self.avatar(&c.author.login, &c.author.avatar, 20., cx)).child(div().font_weight(FontWeight::SEMIBOLD).child(c.author.login.clone())).child(div().text_xs().text_color(muted).child(ago(&c.created_at))).child(div().flex_1()).children(self.own_actions("review", &c.id, &c.author.login, &c.body, cx)))
                     .child(self.body_of("review", &c.id, &c.body, cx))
-                    .child(self.reactions(&c.id, &c.node, &c.reactions)),
+                    .child(self.reactions(&c.id, &c.node, &c.reactions, cx)),
             );
         }
         let Some(first) = first else { return block.into_any_element() };
@@ -503,7 +519,7 @@ impl Render for ConversationView {
                                 .border_1()
                                 .border_color(line)
                                 .child(h_flex().gap_1p5().px_3().py_2().bg(panel).rounded_t_md().border_b_1().border_color(line).text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(item.author.login.clone())).child(div().text_color(muted).child(format!("commented {}", ago(&item.created_at)))).child(div().flex_1()).children(actions))
-                                .child(v_flex().gap_2().px_3().py_2().child(text).child(self.reactions(&item.id, &item.node, &item.reactions))),
+                                .child(v_flex().gap_2().px_3().py_2().child(text).child(self.reactions(&item.id, &item.node, &item.reactions, cx))),
                         ),
                     )
                 }
@@ -520,7 +536,7 @@ impl Render for ConversationView {
                         };
                         column = column.child(event(glyph, colour, format!("{} {verb} {}", item.author.login, ago(&item.created_at))));
                         if !item.body.trim().is_empty() {
-                            column = column.child(div().pl(px(44.)).child(v_flex().gap_2().px_3().py_2().rounded_md().border_1().border_color(border).child(TextView::markdown(SharedString::from(format!("body:{}", item.id)), item.body.clone()).selectable(true)).child(self.reactions(&item.id, &item.node, &item.reactions))));
+                            column = column.child(div().pl(px(44.)).child(v_flex().gap_2().px_3().py_2().rounded_md().border_1().border_color(border).child(TextView::markdown(SharedString::from(format!("body:{}", item.id)), item.body.clone()).selectable(true)).child(self.reactions(&item.id, &item.node, &item.reactions, cx))));
                         }
                         for thread in threads {
                             shown.push(&thread.id);

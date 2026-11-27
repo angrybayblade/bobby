@@ -111,7 +111,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Edit and delete your posted comments
 - [x] Suggestion blocks rendered before/after
 - [x] Resolved threads collapsed; C collapses all
-- [~] Per-file comment toggle; "Show more" on long bodies
+- [x] Per-file comment toggle; "Show more" on long bodies
 - [x] Whole-file threads section; file notes section and composer
 - [~] Outdated threads button → Conversation
 - [x] Pending-review comments tagged, no footer
@@ -141,7 +141,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Title, state badge, meta
 - [x] Description, comments, commits grouped, reviews with threads
 - [x] Status: reviews, checks, merge
-- [~] Comment, reply, resolve, reactions
+- [x] Comment, reply, resolve, reactions
 - [x] Edit and delete own comments; Review changes button
 - [x] Threads fold; code excerpt; View code →
 - [x] j / k step between items
@@ -161,7 +161,7 @@ something this list missed; a line is never reworded to pass.
 
 ## Lens (§4.5)
 - [x] Overview cards; ring with neighbours, focus card, orbit
-- [~] Connectors and edge labels; slide on focus change
+- [x] Connectors and edge labels; slide on focus change
 - [x] Click neighbour, orbit dot, focus card
 
 ## Other (§8)

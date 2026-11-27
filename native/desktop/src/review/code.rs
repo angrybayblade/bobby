@@ -1280,7 +1280,7 @@ impl Render for CodePane {
                     .on_click(move |_, _, cx| focus_review.update(cx, |r, cx| r.set_focus(&focus_pid, None, cx)))
                     .child(crate::ui::glyph(band.unwrap_or(Band::Core), change, &l))
                     .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else if reviewed { l.faint } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))
-                    .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).into_any_element() })
+                    .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().overflow_hidden().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).into_any_element() })
                     .children(band.filter(|_| !in_file).map(|b| div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.line).text_size(rems(0.62)).text_color(l.muted).child(b.label().to_uppercase())))
                     .when(file.additions() + file.deletions() > 0, |row| {
                         row.child(h_flex().flex_none().gap(rems(0.3)).font_family(l.mono.clone()).text_size(rems(0.72)).child(div().text_color(l.ok).child(format!("+{}", file.additions()))).child(div().text_color(l.risk).child(format!("−{}", file.deletions()))))

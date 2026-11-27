@@ -41,27 +41,19 @@ Goal (user, 2026-11-26): the closest POC to current Bobby as a native app, witho
 
 ## Checked, and not
 
-- Checked by off-screen screenshots: every screen above in light or dark; keys end to end (`--keys "j j a"`
-  moved, marked, and the server saved it).
-- Not exercised (no clicks or typing off-screen): the composer, replying, resolving, reactions, submitting,
-  the conversation composer, the refresh pill, home's filters and keys. They compile against the same model
-  calls the checked paths use.
+`PARITY.md` is the list: each line built and checked by a real run, built but not fully checked, or missing;
+`sh native/parity.sh` scores it. Runs are off-screen (`--shot` with `--keys` scripts of keys, clicks, drags and
+typing), and GitHub writes are made on the sandbox PR and undone.
 
-## Not built
+## Not built, or not all there
 
-- On Diff's canvas (built: graph placement, pan, wheel and pinch zoom, ⌘= ⌘- ⌘0, fit on `d`, labelled edges from
-  the file you're in, dimming, click a file to enter it): dragging a viewer by its header, edges anchored at
-  sections rather than file headers, fill mode (`f`), the history trail, group headings, a camera that glides.
-- Scroll → focus (the page you scroll to becomes the focus). The keys editor (rebinding).
-- The code viewer's own rows: hunk headers read `@@ -1,6 +1,6 @@` (the library's), not Bobby's `L117 · fn`;
-  no coloured bar beside changed lines; "more above / below" is the library's "N unchanged lines".
-- Unfinished ("wip") drafts on esc, editing and deleting posted
-  comments, suggestions, outdated-thread links, comment collapse settings.
-- Inspector (⌘-click a name), references, language-server chips.
-- Commits picker, "since your last review", stacks.
-- Tour, what's new, attention aids (break, rabbit hole, drift), welcome back, core intro toasts, hint fading.
-- Home: gh setup, SSH retry, row menu. Onboarding. The keys editor. Palettes other than GitHub, fonts, text size.
-- Flow: grouping cores by module, folding, zoom. Lens: connectors. Outline: folding long lists.
+- **Look settings:** text size and motion apply; the Warm and Silverpoint styles, the reading fonts and word spacing
+  are saved but change nothing yet (GPUI has no word spacing).
+- **Not checked for want of a case:** the low-signal page (no review at hand has one), the refresh pill, the SSH
+  retry card, gh setup's install and sign-in, new-comment and release toasts, stacks, Flow's +N more.
+- **Approximate:** Diff's edges are anchored by an estimate of where a section sits, not its drawn place; they
+  aren't merged. Scroll → focus is by the viewer, not the row.
+- **Performance** is untouched: every pan and zoom step redraws and re-lays out text.
 - LLM features (out of scope): agent review, asks, map, Claude setup, Claude's tree switch.
 
 ## Running it
