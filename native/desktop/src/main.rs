@@ -63,6 +63,10 @@ fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         theme::install(cx);
+        // Avatars come over HTTP, from the Bobby server's cache of them.
+        if let Ok(http) = reqwest_client::ReqwestClient::user_agent("bobby-desktop") {
+            cx.set_http_client(std::sync::Arc::new(http));
+        }
         theme::apply(launch.theme.as_deref().unwrap_or("system"), None, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);

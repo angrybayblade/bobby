@@ -1,5 +1,6 @@
 //! A review: the bar on top, where you are, the file tree, and the view you've chosen (native/WEBAPP.md §3).
 pub mod code;
+mod conversation;
 mod dialogs;
 mod diff_view;
 mod lens;
@@ -9,6 +10,7 @@ use crate::api::{Band, GNode};
 use crate::app::Bobby;
 use crate::model::{Changed, Review, DONE, LEVELS, LOW};
 use code::glyph;
+use conversation::ConversationView;
 use diff_view::DiffView;
 use lens::LensView;
 use outline::OutlineView;
@@ -83,6 +85,7 @@ pub struct ReviewView {
     diff: Entity<DiffView>,
     outline: Entity<OutlineView>,
     lens: Entity<LensView>,
+    conversation: Entity<ConversationView>,
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
     toast: Option<(usize, String)>,
@@ -95,6 +98,7 @@ impl ReviewView {
         let diff = cx.new(|cx| DiffView::new(review.clone(), cx));
         let outline = cx.new(|cx| OutlineView::new(review.clone(), cx));
         let lens = cx.new(|cx| LensView::new(review.clone(), cx));
+        let conversation = cx.new(|cx| ConversationView::new(review.clone(), window, cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -121,7 +125,7 @@ impl ReviewView {
                 _ => dialogs::open_help(window, cx),
             });
         }
-        Self { review, bobby, diff, outline, lens, filter, focus_handle, toast: None, toasts: 0, _subscriptions: subscriptions }
+        Self { review, bobby, diff, outline, lens, conversation, filter, focus_handle, toast: None, toasts: 0, _subscriptions: subscriptions }
     }
 
     /// Shows a line of text in the corner for a few seconds.
@@ -411,12 +415,14 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
-        let tree = review.setting("fileTree", "show") != "hide";
+        // Conversation is a view apart: the PR's thread, not the walk, so no tree of the walk's files beside it.
+        let tree = review.setting("fileTree", "show") != "hide" && review.view != "conversation";
         let right = review.setting("fileTreeSide", "right") == "right";
         let view = match review.view.as_str() {
             "diff" => self.diff.clone().into_any_element(),
             "outline" => self.outline.clone().into_any_element(),
             "lens" => self.lens.clone().into_any_element(),
+            "conversation" => self.conversation.clone().into_any_element(),
             other => code::empty(format!("The {other} view isn't built yet."), cx).into_any_element(),
         };
         let review = self.review.clone();
