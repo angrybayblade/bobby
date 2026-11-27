@@ -1,0 +1,291 @@
+//! Outline: the change tree on the left, a reading pane on the right (native/WEBAPP.md §4.4).
+use super::code::{glyph, CodePane};
+use crate::api::{Band, GNode, BANDS};
+use crate::model::{Changed, Review, DONE, LOW};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::collections::{HashMap, HashSet};
+
+pub struct OutlineView {
+    review: Entity<Review>,
+    /// The focused page's code.
+    page: Entity<CodePane>,
+    _subscription: Subscription,
+}
+
+/// A core's placements as a tree, depth first: each with its depth and the edge label that ties it to its parent.
+/// Code a change relies on nests under what it feeds, as what it affects nests under what affects it.
+pub fn tree_of(review: &Review, ci: usize) -> Vec<(String, usize, Option<String>)> {
+    let core = &review.graph.cores[ci];
+    let placements: Vec<_> = review.core_placements(core).collect();
+    let ids: HashSet<&str> = placements.iter().map(|p| p.id.as_str()).collect();
+    let edges: Vec<_> = review.edges_of(&core.id).collect();
+    let mut parent: HashMap<&str, (&str, Option<String>)> = HashMap::new();
+    for pl in placements.iter().filter(|p| p.band != Band::Core) {
+        let edge = if pl.band.up() { edges.iter().find(|e| e.from == pl.id).map(|e| (e.to.as_str(), e.label.clone())) } else { edges.iter().find(|e| e.to == pl.id).map(|e| (e.from.as_str(), e.label.clone())) };
+        if let Some((to, label)) = edge.filter(|(to, _)| *to != pl.id && ids.contains(to)) {
+            parent.insert(&pl.id, (to, label));
+        }
+    }
+    let mut rows = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    fn visit<'a>(id: &'a str, depth: usize, placements: &[&'a crate::api::GPlacement], parent: &HashMap<&'a str, (&'a str, Option<String>)>, seen: &mut HashSet<&'a str>, rows: &mut Vec<(String, usize, Option<String>)>) {
+        if !seen.insert(id) {
+            return;
+        }
+        rows.push((id.to_string(), depth, parent.get(id).and_then(|p| p.1.clone())));
+        for child in placements.iter().filter(|p| parent.get(p.id.as_str()).is_some_and(|x| x.0 == id)) {
+            visit(&child.id, depth + 1, placements, parent, seen, rows);
+        }
+    }
+    for pl in placements.iter().filter(|p| !parent.contains_key(p.id.as_str())) {
+        visit(&pl.id, 0, &placements, &parent, &mut seen, &mut rows);
+    }
+    for pl in &placements {
+        visit(&pl.id, 0, &placements, &parent, &mut seen, &mut rows); // what a cycle left out
+    }
+    rows
+}
+
+impl OutlineView {
+    pub fn new(review: Entity<Review>, cx: &mut Context<Self>) -> Self {
+        let focus = review.read(cx).focus.clone();
+        let page = cx.new(|cx| CodePane::new(review.clone(), vec![focus], cx));
+        let subscription = cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
+            if matches!(change, Changed::Focus | Changed::Graph) {
+                let focus = review.read(cx).focus.clone();
+                this.page.update(cx, |page, cx| page.set_pages(vec![focus], cx));
+            }
+            cx.notify();
+        });
+        Self { review, page, _subscription: subscription }
+    }
+
+    fn rail(&self, cx: &App) -> impl IntoElement {
+        let review = self.review.read(cx);
+        let theme = cx.theme();
+        let (muted, border, hover, active, ok, accent) = (theme.muted_foreground, theme.border, theme.list_hover, theme.list_active, theme.green, theme.link);
+        let here = review.get(&review.focus).map(|p| p.ci);
+        let mut rail = v_flex().w_full().p_2().gap_0p5();
+        for (ci, core) in review.graph.cores.iter().enumerate() {
+            let pages: Vec<&String> = review.ix.walk.iter().filter(|p| review.get(p).is_some_and(|x| x.ci == ci)).collect();
+            if pages.is_empty() {
+                continue;
+            }
+            let (done, total) = review.core_progress(ci);
+            let open = here == Some(ci) && review.level > 0;
+            let model = self.review.clone();
+            rail = rail.child(
+                v_flex()
+                    .id(("core", ci))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(hover))
+                    .on_click(move |_, _, cx| {
+                        model.update(cx, |r, cx| {
+                            let pages: Vec<String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| x.ci == ci)).cloned().collect();
+                            if let Some(page) = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first()).cloned() {
+                                r.set_focus(&page, Some(1), cx);
+                            }
+                        })
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .child(div().w(px(22.)).flex_none().text_xs().text_color(muted).child(format!("{:02}", ci + 1)))
+                            .child(div().flex_1().min_w_0().truncate().when(open, |t| t.font_weight(FontWeight::SEMIBOLD)).child(core.title.clone()))
+                            .child(div().flex_none().text_xs().text_color(muted).child(format!("{done}/{total}"))),
+                    )
+                    .when(!open && total > 1, |block| block.child(h_flex().pl(px(30.)).pt_1().gap_1().flex_wrap().children(pages.iter().map(|p| div().size(px(6.)).rounded_full().bg(if review.is_reviewed(p) { ok } else { border }))))),
+            );
+            if !open {
+                continue;
+            }
+            let (mut last_band, mut last_via) = (None, None);
+            for (pid, depth, via) in tree_of(review, ci) {
+                let Some(placed) = review.get(&pid) else { continue };
+                let change = review.node_of(&pid).is_some_and(GNode::is_change);
+                let current = review.focus == review.canonical(&pid);
+                let reviewed = review.is_reviewed(&pid);
+                let (model, target) = (self.review.clone(), pid.clone());
+                let band = (last_band != Some(placed.pl.band)).then_some(placed.pl.band);
+                let label = via.clone().filter(|v| !v.is_empty() && last_via.as_ref() != Some(v));
+                last_band = Some(placed.pl.band);
+                last_via = via;
+                rail = rail.child(
+                    h_flex()
+                        .id(SharedString::from(format!("row:{pid}")))
+                        .h(px(26.))
+                        .pl(px(14. + 18. * depth as f32))
+                        .pr_2()
+                        .gap_1p5()
+                        .rounded_md()
+                        .text_sm()
+                        .cursor_pointer()
+                        .when(current, |row| row.bg(active).border_l_2().border_color(accent))
+                        .hover(|row| row.bg(hover))
+                        .on_click(move |_, _, cx| {
+                            model.update(cx, |r, cx| {
+                                let level = r.level.max(1);
+                                r.set_focus(&target, Some(level), cx)
+                            })
+                        })
+                        .child(div().flex_none().text_xs().text_color(if placed.pl.band == Band::Core { accent } else { muted }).child(glyph(placed.pl.band, change)))
+                        .child(div().flex_1().min_w_0().truncate().when(reviewed, |t| t.text_color(muted)).child(placed.pl.title.clone()))
+                        .children(label.map(|l| div().flex_none().max_w(px(90.)).truncate().text_xs().text_color(muted).child(l)))
+                        .children(band.map(|b| div().flex_none().text_xs().text_color(muted).child(b.label())))
+                        .when(review.is_flagged(&pid), |row| row.child(div().flex_none().text_color(theme.yellow).child("⚑")))
+                        .when(reviewed, |row| row.child(div().flex_none().text_color(ok).child("✓")))
+                        .when(placed.pl.repeat_of.is_some(), |row| row.child(div().flex_none().text_color(muted).child("↺"))),
+                );
+            }
+        }
+        if !review.graph.low_signal.is_empty() {
+            let model = self.review.clone();
+            rail = rail.child(
+                h_flex()
+                    .id("low")
+                    .h(px(26.))
+                    .px_2()
+                    .gap_1p5()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(review.focus == LOW, |row| row.bg(active))
+                    .hover(|row| row.bg(hover))
+                    .on_click(move |_, _, cx| {
+                        model.update(cx, |r, cx| {
+                            let level = r.level.max(1);
+                            r.set_focus(LOW, Some(level), cx)
+                        })
+                    })
+                    .child(div().text_xs().text_color(muted).child("○"))
+                    .child(div().flex_1().child("Low-signal changes"))
+                    .when(review.is_reviewed(LOW), |row| row.child(div().text_color(ok).child("✓"))),
+            );
+        }
+        rail
+    }
+
+    /// The overview: what the PR does, and its cores.
+    fn overview(&self, cx: &App) -> AnyElement {
+        let review = self.review.read(cx);
+        let theme = cx.theme();
+        let (muted, border, accent, hover) = (theme.muted_foreground, theme.border, theme.link, theme.list_hover);
+        let progress = review.progress();
+        let cores: Vec<usize> = (0..review.graph.cores.len()).filter(|ci| review.core_progress(*ci).1 > 0).collect();
+        let here = review.get(&review.focus).map(|p| p.ci);
+        let mut lede = format!("{} core change{} · {}/{} reviewed", cores.len(), if cores.len() == 1 { "" } else { "s" }, progress.done, progress.total);
+        if progress.mins > 0 {
+            lede.push_str(&format!(" · about {} min left", progress.mins));
+        }
+        lede.push_str(". Press enter to open the highlighted one.");
+        v_flex()
+            .max_w(px(760.))
+            .p_6()
+            .gap_3()
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("WHAT THIS PR DOES"))
+            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(review.graph.intent.clone()))
+            .child(div().text_color(muted).child(lede))
+            .children(cores.into_iter().map(|ci| {
+                let core = &review.graph.cores[ci];
+                let (done, total) = review.core_progress(ci);
+                let model = self.review.clone();
+                v_flex()
+                    .id(("card", ci))
+                    .gap_1()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if here == Some(ci) { accent } else { border })
+                    .cursor_pointer()
+                    .hover(|card| card.bg(hover))
+                    .on_click(move |_, _, cx| {
+                        model.update(cx, |r, cx| {
+                            let pages: Vec<String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| x.ci == ci)).cloned().collect();
+                            if let Some(page) = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first()).cloned() {
+                                r.set_focus(&page, Some(1), cx);
+                            }
+                        })
+                    })
+                    .child(h_flex().gap_2().child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(format!("{} · {}", ci + 1, core.title))).child(div().flex_none().text_xs().text_color(muted).child(format!("{done}/{total}"))))
+                    .child(div().text_sm().text_color(muted).child(core.summary.clone()))
+            }))
+            .into_any_element()
+    }
+
+    /// A core's story: its bands and their steps, the focused one with its code.
+    fn story(&self, ci: usize, cx: &App) -> AnyElement {
+        let review = self.review.read(cx);
+        let theme = cx.theme();
+        let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.link, theme.list_hover, theme.green);
+        let core = &review.graph.cores[ci];
+        let mut story = v_flex()
+            .p_6()
+            .gap_2()
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(format!("CORE {} OF {}", ci + 1, review.graph.cores.len())))
+            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(core.title.clone()))
+            .child(div().max_w(px(720.)).text_color(muted).child(core.summary.clone()))
+            .children(core.hook.clone().filter(|h| !h.is_empty()).map(|hook| div().max_w(px(720.)).px_3().py_2().rounded_md().border_l_2().border_color(accent).bg(theme.muted).child(hook)));
+        for band in BANDS {
+            let steps: Vec<_> = review.band(core, band).collect();
+            if steps.is_empty() {
+                continue;
+            }
+            story = story.child(div().pt_4().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(band.text().to_uppercase()));
+            for pl in steps {
+                let current = review.focus == review.canonical(&pl.id);
+                let change = review.node_of(&pl.id).is_some_and(GNode::is_change);
+                let (model, target) = (self.review.clone(), pl.id.clone());
+                story = story.child(
+                    v_flex()
+                        .id(SharedString::from(format!("step:{}", pl.id)))
+                        .gap_0p5()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if current { accent } else { border })
+                        .cursor_pointer()
+                        .hover(|step| step.bg(hover))
+                        .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_focus(&target, Some(2), cx)))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().text_xs().text_color(if band == Band::Core { accent } else { muted }).child(glyph(band, change)))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(pl.title.clone()))
+                                .when(review.is_reviewed(&pl.id), |row| row.child(div().text_color(ok).child("✓")))
+                                .when(pl.repeat_of.is_some(), |row| row.child(div().text_color(muted).child("↺"))),
+                        )
+                        .child(div().text_sm().text_color(muted).child(pl.why.clone())),
+                );
+                if current {
+                    story = story.child(div().h(px(460.)).flex_none().rounded_md().border_1().border_color(border).overflow_hidden().child(self.page.clone()));
+                }
+            }
+        }
+        story.into_any_element()
+    }
+}
+
+impl Render for OutlineView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let review = self.review.read(cx);
+        let theme = cx.theme();
+        let core = review.get(&review.focus).map(|p| p.ci);
+        let pane = match (review.level, core) {
+            (2, _) if review.focus != DONE => div().size_full().child(self.page.clone()).into_any_element(),
+            (1, Some(ci)) => div().id("story").size_full().overflow_y_scrollbar().child(self.story(ci, cx)).into_any_element(),
+            _ => div().id("overview").size_full().overflow_y_scrollbar().child(self.overview(cx)).into_any_element(),
+        };
+        h_flex()
+            .size_full()
+            .items_start()
+            .child(div().w(px(340.)).flex_none().h_full().border_r_1().border_color(theme.border).bg(theme.sidebar).child(div().id("outline-rail").size_full().overflow_y_scrollbar().child(self.rail(cx))))
+            .child(div().flex_1().min_w_0().h_full().child(pane))
+    }
+}
