@@ -13,10 +13,10 @@ something this list missed; a line is never reworded to pass.
 ## Home (§3.1)
 - [x] Recents with progress, drafts, last opened
 - [x] GitHub lists: review requested, mine, all, with counts and empty texts
-- [~] Search box filters, and opens a pasted PR link or owner/repo#n
+- [x] Search box filters, and opens a pasted PR link or owner/repo#n
 - [~] Repo and author filters
 - [x] Stale lists first, then fresh; refresh button
-- [~] Arrow keys move, enter opens
+- [x] Arrow keys move, enter opens
 - [~] `/` focuses the search; `o` opens on GitHub
 - [ ] Row menu (open, open on GitHub, copy links)
 - [x] Tags: approved, open, draft
@@ -58,7 +58,7 @@ something this list missed; a line is never reworded to pass.
 
 ## Dialogs (§3.7, §3.10)
 - [x] Submit: counts, summary, drafts with where each lands
-- [~] Submit: post comment / approve / request changes; errors; posted
+- [x] Submit: post comment / approve / request changes; errors; posted
 - [~] Submit: delete a draft from the list
 - [x] Settings dialog
 - [~] Settings: every row of the web dialog (style, font, size, spacing, motion, hints, edges, timebox, rabbit, drift, updates)

@@ -813,7 +813,12 @@ impl ReviewView {
 }
 
 impl Render for ReviewView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // When what held the keyboard goes away (a composer saved, a reply sent), the review takes it back: its
+        // keys must never go dead.
+        if window.focused(cx).is_none() {
+            self.focus_handle.focus(window, cx);
+        }
         let l = look(cx);
         let review = self.review.read(cx);
         // Conversation is a view apart: the PR's thread, not the walk, so no tree of the walk's files beside it.
