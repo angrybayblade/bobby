@@ -266,8 +266,10 @@ async fn bench(window: AnyWindowHandle, what: &'static str, cx: &mut AsyncApp) {
     let mut times: Vec<f64> = Vec::new();
     if let Some(key) = what.strip_prefix("key:") {
         // A key that moves the camera: frames are drawn as fast as they come until it has been still a while.
-        let Ok(keystroke) = Keystroke::parse(key) else { return };
-        cx.update_window(window, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).ok();
+        // `bench:key:none` presses nothing: what a frame costs when nothing has changed.
+        if let Ok(keystroke) = Keystroke::parse(key).map_err(|_| ()).and_then(|k| if key == "none" { Err(()) } else { Ok(k) }) {
+            cx.update_window(window, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).ok();
+        }
         for _ in 0..40 {
             cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
             let start = std::time::Instant::now();
@@ -279,6 +281,11 @@ async fn bench(window: AnyWindowHandle, what: &'static str, cx: &mut AsyncApp) {
             let zoom = what == "zoom";
             let dy = if zoom { if i < 30 { -4. } else { 4. } } else if i < 30 { -14. } else { 14. };
             let modifiers = Modifiers { platform: zoom, ..Default::default() };
+            // Paced as a 120 Hz display paces them. Frames drawn back to back ($BOBBY_BENCH_HOT) run on a warm
+            // processor: two or three times quicker, and a truer measure of the work alone.
+            if std::env::var_os("BOBBY_BENCH_HOT").is_none() {
+                cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+            }
             let start = std::time::Instant::now();
             cx.update_window(window, |_, window, cx| {
                 window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(if zoom { 0. } else { dy }), px(dy))), modifiers, touch_phase: TouchPhase::Moved, source: Default::default() }), cx);
@@ -287,6 +294,9 @@ async fn bench(window: AnyWindowHandle, what: &'static str, cx: &mut AsyncApp) {
             .ok();
             times.push(start.elapsed().as_secs_f64() * 1000.);
         }
+    }
+    if std::env::var_os("BOBBY_BENCH_FRAMES").is_some() {
+        println!("frames {what}: {}", times.iter().map(|t| format!("{t:.0}")).collect::<Vec<_>>().join(" "));
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let n = times.len();
