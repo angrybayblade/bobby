@@ -18,10 +18,13 @@ const TOP: f32 = 34.;
 const FRAME_PAD: f32 = 40.;
 /// A viewer's own header, in the world's pixels.
 const HEAD: f32 = 36.;
-/// Below this zoom a viewer's code is too small to read: its header and a note of its size are drawn instead.
-const MIN_CODE: f32 = 0.3;
+/// Below this zoom a viewer's code is too small to read (under six pixels): it's drawn in miniature, a bar a line.
+/// Many files fit the stage only at such zooms, and a bar costs next to nothing where a line of text doesn't.
+const MIN_CODE: f32 = 0.5;
 /// The most the text of a viewer is magnified.
 const MAX_TEXT: f32 = 1.1;
+/// How long the camera takes to glide somewhere, in seconds: the web app's --dur.
+const GLIDE: f32 = 0.32;
 
 /// Draws its child with the rem that many pixels wide: everything the child sizes in rems, the diff viewer's
 /// code included, scales with it. This is how the canvas zooms.
@@ -70,6 +73,9 @@ struct FileBox {
     removed: usize,
     /// Where each section starts down the viewer's body, by an estimate of its rows.
     tops: Vec<f32>,
+    /// Its code in miniature: for each line, how far down the body, where its text starts, how long it is, and
+    /// whether it's added (1), removed (2), or a section's heading (3).
+    mini: std::rc::Rc<Vec<(f32, f32, f32, u8)>>,
     x: f32,
     y: f32,
     w: f32,
@@ -105,8 +111,10 @@ pub struct DiffCanvas {
     drag: Option<(Point<Pixels>, Camera)>,
     /// The camera before `fit`, to go back to.
     before_fit: Option<Camera>,
-    /// Counts the camera's moves, so a glide gives way to the next one.
+    /// Counts the camera's moves: none yet means the first frame of a stage, which doesn't glide.
     moves: usize,
+    /// A glide under way: from, to, and when it set off.
+    glide: Option<(Camera, Camera, std::time::Instant)>,
     /// Viewers you've dragged somewhere: where, in the world. Kept while the review is open.
     placed: HashMap<String, (f32, f32)>,
     /// A viewer being dragged by its header: which, where the pointer went down, and where the viewer was.
@@ -157,6 +165,7 @@ impl DiffCanvas {
             drag: None,
             before_fit: None,
             moves: 0,
+            glide: None,
             placed: HashMap::new(),
             moving: None,
             revealed: HashMap::new(),
@@ -195,7 +204,7 @@ impl DiffCanvas {
             first.insert(&placed.pl.node, pid);
             let path = node.path().to_string();
             let f = *at.entry(path.clone()).or_insert_with(|| {
-                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), x: 0., y: 0., w, h: 0. });
+                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), mini: Default::default(), x: 0., y: 0., w, h: 0. });
                 files.len() - 1
             });
             let file = &mut files[f];
@@ -225,18 +234,47 @@ impl DiffCanvas {
             lines.sort_by_key(|l| l.0);
             file.sections = lines.into_iter().map(|l| l.1).collect();
         }
-        // How tall each wants to be: its lines, and a header and a reason per section.
+        // How tall each wants to be: its lines, and a header and a reason per section. And its code in miniature: a
+        // bar per line, for when the letters would be too small to read.
         for file in &mut files {
             let mut rows = 0.;
+            let mut mini: Vec<(f32, f32, f32, u8)> = Vec::new();
+            let mut bar = |rows: f32, text: &str, kind: u8| {
+                let indent = text.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 2. } else { 1. }).sum::<f32>();
+                let len = text.trim().chars().count() as f32;
+                if rows < cap && (len > 0. || kind > 0) {
+                    let x = 96. + indent * 7.2;
+                    mini.push((rows, x, (len * 7.2).min((w - x - 16.).max(0.)), kind));
+                }
+            };
             file.tops.clear();
             for pid in &file.sections {
                 file.tops.push(rows);
+                bar(rows + 30., &"x".repeat(30), 3);
                 rows += 84.;
                 match review.node_of(pid) {
-                    Some(GNode::Context { snippet, .. }) => rows += snippet.lines.len() as f32 * 19.2,
-                    _ => rows += review.hunks_of(pid).iter().map(|h| 24. + h.lines.len() as f32 * 19.2).sum::<f32>(),
+                    Some(GNode::Context { snippet, .. }) => {
+                        for line in &snippet.lines {
+                            bar(rows, line, 0);
+                            rows += 19.2;
+                        }
+                    }
+                    _ => {
+                        for hunk in review.hunks_of(pid) {
+                            rows += 24.;
+                            for line in &hunk.lines {
+                                bar(rows, &line.s, match line.t.as_str() {
+                                    "+" => 1,
+                                    "-" => 2,
+                                    _ => 0,
+                                });
+                                rows += 19.2;
+                            }
+                        }
+                    }
                 }
             }
+            file.mini = std::rc::Rc::new(mini);
             file.h = HEAD + rows.min(cap);
         }
         // Ties between files: every edge whose ends are sections of two different files.
@@ -304,35 +342,32 @@ impl DiffCanvas {
         cx.notify();
     }
 
-    /// Moves the camera: at once, or (`glide`) over a third of a second, unless motion is off.
+    /// Moves the camera: at once, or (`glide`) over a third of a second, unless motion is off. A glide is drawn a
+    /// frame at a time, each placed by the clock: a slow frame makes it coarser, never longer.
     fn go(&mut self, to: Camera, glide: bool, cx: &mut Context<Self>) {
         self.moves += 1;
-        let (from, turn) = (self.camera, self.moves);
+        let from = self.camera;
         if !glide || self.review.read(cx).setting("motion", "system") == "off" || from == to {
             self.camera = to;
-            return cx.notify();
+            self.glide = None;
+        } else {
+            self.glide = Some((from, to, std::time::Instant::now()));
         }
-        cx.spawn(async move |this, cx| {
-            const STEPS: usize = 14;
-            for i in 1..=STEPS {
-                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
-                // Ease out: fast away, slow to rest.
-                let t = 1. - (1. - i as f32 / STEPS as f32).powi(3);
-                let mix = |a: f32, b: f32| a + (b - a) * t;
-                let live = this.update(cx, |this, cx| {
-                    if this.moves != turn {
-                        return false;
-                    }
-                    this.camera = Camera { tx: mix(from.tx, to.tx), ty: mix(from.ty, to.ty), s: mix(from.s, to.s) };
-                    cx.notify();
-                    true
-                });
-                if !live.unwrap_or(false) {
-                    return;
-                }
-            }
-        })
-        .detach();
+        cx.notify();
+    }
+
+    /// Where a glide has got to, if one is under way; and whether it has further to go.
+    fn advance(&mut self) -> bool {
+        let Some((from, to, start)) = self.glide else { return false };
+        let t = (start.elapsed().as_secs_f32() / GLIDE).min(1.);
+        // Ease out: fast away, slow to rest.
+        let e = 1. - (1. - t).powi(3);
+        let mix = |a: f32, b: f32| a + (b - a) * e;
+        self.camera = if t >= 1. { to } else { Camera { tx: mix(from.tx, to.tx), ty: mix(from.ty, to.ty), s: mix(from.s, to.s) } };
+        if t >= 1. {
+            self.glide = None;
+        }
+        t < 1.
     }
 
     /// The file the focus is in.
@@ -414,6 +449,7 @@ impl DiffCanvas {
         let max = self.files.first().map_or(1., |f| self.fit_scale(f.w)).max(self.camera.s);
         let s = (self.camera.s * k).clamp(0.15, max);
         let k = s / self.camera.s;
+        self.glide = None;
         self.camera = Camera { s, tx: px_ - (px_ - self.camera.tx) * k, ty: py - (py - self.camera.ty) * k };
         self.before_fit = None;
         cx.notify();
@@ -574,7 +610,35 @@ impl DiffCanvas {
         let _ = (muted, border, accent, ok, danger, panel);
         let body = match pane {
             Some(pane) => div().flex_1().min_h_0().child(pane).into_any_element(),
-            None => v_flex().flex_1().items_center().justify_center().text_size(r(22.)).text_color(muted).child(format!("{} section{}", file.sections.len(), if file.sections.len() == 1 { "" } else { "s" })).into_any_element(),
+            None => {
+                let (mini, l) = (file.mini.clone(), l.clone());
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let (o, line) = (bounds.origin, (19.2 * s * 0.5).max(1.));
+                        for (top, x, len, kind) in mini.iter() {
+                            let y = o.y + px(top * s + 19.2 * s * 0.25);
+                            if y > bounds.bottom() {
+                                break;
+                            }
+                            let (ink, tint) = match kind {
+                                1 => (l.ok.opacity(0.7), Some(l.ok.opacity(0.12))),
+                                2 => (l.risk.opacity(0.7), Some(l.risk.opacity(0.12))),
+                                3 => (l.muted.opacity(0.7), None),
+                                _ => (l.faint.opacity(0.45), None),
+                            };
+                            if let Some(tint) = tint {
+                                window.paint_quad(fill(Bounds::new(point(o.x, o.y + px(top * s)), size(bounds.size.width, px(19.2 * s))), tint));
+                            }
+                            if *len > 0. {
+                                window.paint_quad(fill(Bounds::new(point(o.x + px(x * s), y), size(px(len * s), px(line))), ink));
+                            }
+                        }
+                    },
+                )
+                .flex_1()
+                .into_any_element()
+            }
         };
         // Past 1.1× the viewer grows and its text doesn't: more of the file, not bigger letters.
         let rem = window_rem() * s.min(MAX_TEXT);
@@ -626,6 +690,7 @@ impl DiffCanvas {
         if event.modifiers.platform || event.modifiers.control {
             return self.zoom_at((f32::from(delta.y) * 0.01).exp(), event.position, cx);
         }
+        self.glide = None;
         self.camera.tx += f32::from(delta.x);
         self.camera.ty += f32::from(delta.y);
         self.before_fit = None;
@@ -639,12 +704,15 @@ fn window_rem() -> f32 {
 }
 
 impl Render for DiffCanvas {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.files.is_empty() {
             return super::code::empty("Nothing to show", cx).into_any_element();
         }
         if !self.framed {
             self.frame(cx);
+        }
+        if self.advance() {
+            window.request_animation_frame();
         }
         let active = self.active(cx);
         let (sw, sh) = self.stage_size();
@@ -680,6 +748,12 @@ impl Render for DiffCanvas {
             };
             if let (true, Some(label)) = (is_hot, label) {
                 labels.push(((f32::from(from.x) + f32::from(to.x)) / 2., (f32::from(from.y) + f32::from(to.y)) / 2., label.replace('`', "")));
+            }
+            // An edge wholly off the stage isn't drawn: a curve is costly to make.
+            let (xs, ys) = ([from.x, to.x, c1.x, c2.x].map(f32::from), [from.y, to.y, c1.y, c2.y].map(f32::from));
+            let (lo, hi) = (|v: &[f32; 4]| v.iter().copied().fold(f32::MAX, f32::min), |v: &[f32; 4]| v.iter().copied().fold(f32::MIN, f32::max));
+            if hi(&xs) < 0. || lo(&xs) > sw || hi(&ys) < 0. || lo(&ys) > sh {
+                continue;
             }
             curves.push((from, to, c1, c2, is_hot));
         }
@@ -722,7 +796,7 @@ impl Render for DiffCanvas {
         let visible: Vec<usize> = (0..self.files.len())
             .filter(|&f| {
                 let (x, y, w, h) = self.on_stage(f);
-                x < sw + 200. && x + w > -200. && y < sh + 200. && y + h > -200.
+                x < sw && x + w > 0. && y < sh && y + h > 0.
             })
             .collect();
         let viewers: Vec<AnyElement> = visible.into_iter().map(|f| self.viewer(f, Some(f) == active && self.engaged, related.contains(&f), cx)).collect();
@@ -753,6 +827,7 @@ impl Render for DiffCanvas {
                         px_ >= x && px_ <= x + w && py >= y && py <= y + h
                     });
                     if !over_file {
+                        this.glide = None;
                         this.drag = Some((event.position, this.camera));
                         cx.notify();
                     }
