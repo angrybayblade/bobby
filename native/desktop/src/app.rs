@@ -1,0 +1,225 @@
+//! The window's root: the home page, a review being built, or a review.
+use crate::api::{Asked, Building, Client, OpenError};
+use crate::home::HomeView;
+use crate::Launch;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::*;
+use serde_json::Value;
+use std::time::Duration;
+
+enum Screen {
+    Home(Entity<HomeView>),
+    /// A review the server is building: what it says of its progress, or why it failed.
+    Opening { id: Option<String>, title: String, building: Building, error: Option<String> },
+}
+
+pub struct Bobby {
+    pub client: Client,
+    pub launch: Launch,
+    screen: Screen,
+    /// Counts the screens shown, so an answer that arrives after you've moved on is dropped.
+    turn: usize,
+}
+
+impl Bobby {
+    pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let client = Client::new(&launch.server);
+        let home = Self::home_view(&client, window, cx);
+        let mut bobby = Self { client, launch, screen: Screen::Home(home), turn: 0 };
+        if let Some(id) = bobby.launch.review.clone() {
+            bobby.open_id(id.clone(), id, window, cx);
+        }
+        bobby
+    }
+
+    fn home_view(client: &Client, window: &mut Window, cx: &mut Context<Self>) -> Entity<HomeView> {
+        let (client, bobby) = (client.clone(), cx.weak_entity());
+        cx.new(|cx| HomeView::new(client, bobby, window, cx))
+    }
+
+    pub fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn += 1;
+        self.screen = Screen::Home(Self::home_view(&self.client, window, cx));
+        cx.notify();
+    }
+
+    /// Opens what the home page chose: a PR by link (`arg`) or a local branch, as `POST /api/open` takes it.
+    pub fn open(&mut self, body: Value, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn += 1;
+        let (turn, client) = (self.turn, self.client.clone());
+        self.screen = Screen::Opening { id: None, title: title.clone(), building: Building::default(), error: None };
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = cx.background_spawn(async move { client.open(body) }).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.turn != turn {
+                    return;
+                }
+                match opened {
+                    Ok(id) => this.open_id(id, title, window, cx),
+                    Err(OpenError { error, .. }) => this.fail(error, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens a review by id: asks the server to hold it if it doesn't, then waits for its graph.
+    pub fn open_id(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn += 1;
+        let (turn, client) = (self.turn, self.client.clone());
+        self.screen = Screen::Opening { id: Some(id.clone()), title, building: Building::default(), error: None };
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut asked_to_open = false;
+            loop {
+                let asked = {
+                    let (client, id) = (client.clone(), id.clone());
+                    cx.background_spawn(async move { client.graph(&id) }).await
+                };
+                match asked {
+                    Ok(Asked::Ready(graph)) => {
+                        // The review screen comes with the review model; until then, say what arrived.
+                        let files = graph.files.len();
+                        this.update(cx, |this, cx| {
+                            if this.turn == turn {
+                                this.fail(format!("Loaded {files} files. The review screen isn't built yet."), cx);
+                            }
+                        })
+                        .ok();
+                        return;
+                    }
+                    Ok(Asked::Building(building)) => {
+                        let failed = building.error.is_some();
+                        let live = this
+                            .update(cx, |this, cx| {
+                                if let (true, Screen::Opening { building: slot, error, title, .. }) = (this.turn == turn, &mut this.screen) {
+                                    if !building.title.is_empty() {
+                                        *title = building.title.clone();
+                                    }
+                                    *error = building.error.clone();
+                                    *slot = building;
+                                    cx.notify();
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if failed || !live {
+                            return;
+                        }
+                        cx.background_executor().timer(Duration::from_millis(1000)).await;
+                    }
+                    Ok(Asked::Closed) if !asked_to_open => {
+                        asked_to_open = true;
+                        let (client, id) = (client.clone(), id.clone());
+                        if let Err(error) = cx.background_spawn(async move { client.open_review(&id) }).await {
+                            this.update(cx, |this, cx| if this.turn == turn { this.fail(error, cx) }).ok();
+                            return;
+                        }
+                    }
+                    Ok(Asked::Closed) => cx.background_executor().timer(Duration::from_millis(500)).await,
+                    Err(error) => {
+                        this.update(cx, |this, cx| if this.turn == turn { this.fail(error, cx) }).ok();
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Screen::Opening { error, .. } = &mut self.screen {
+            *error = Some(message);
+        }
+        cx.notify();
+    }
+
+    fn render_opening(&self, id: &Option<String>, title: &str, building: &Building, error: &Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, danger, border, panel) = (theme.muted_foreground, theme.red, theme.border, theme.muted);
+        let steps = steps_of(&building.steps, title);
+        let heading = match (error, title.is_empty()) {
+            (None, _) => "Building the review",
+            (Some(_), false) => "Couldn't build this review",
+            (Some(_), true) => "Couldn't load the review",
+        };
+        let last = steps.len().saturating_sub(1);
+        let retry = id.clone();
+        let title_again = title.to_string();
+        v_flex().size_full().items_center().justify_center().child(
+            v_flex()
+                .w(px(520.))
+                .gap_3()
+                .p_6()
+                .rounded_lg()
+                .border_1()
+                .border_color(border)
+                .bg(panel)
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(heading))
+                .child(div().text_color(muted).child(title.to_string()))
+                .children(steps.into_iter().enumerate().map(|(i, (step, details))| {
+                    let now = i == last && error.is_none();
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .child(div().w(px(16.)).pt(px(2.)).child(if now { Spinner::new().small().into_any_element() } else { div().text_color(muted).child("✓").into_any_element() }))
+                        .child(v_flex().child(step).children(details.into_iter().map(|d| div().text_xs().text_color(muted).child(d))))
+                }))
+                .child(match error {
+                    Some(error) => div().text_color(danger).child(error.clone()),
+                    None => div().text_xs().text_color(muted).child(format!(
+                        "{}s · It opens by itself when it's ready. The terminal Bobby runs in has the details.",
+                        (building.elapsed / 1000.) as u64
+                    )),
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new("home").label("Back home").small().on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))))
+                        .children(error.as_ref().and(retry).map(|id| {
+                            Button::new("retry").label("Try again").small().primary().on_click(cx.listener(move |this, _, window, cx| this.open_id(id.clone(), title_again.clone(), window, cx)))
+                        })),
+                ),
+        )
+        .into_any_element()
+    }
+}
+
+/// The server's build log as steps: a line starting with ▸ starts one, and the lines after it are its details.
+fn steps_of(lines: &[String], title: &str) -> Vec<(String, Vec<String>)> {
+    let mut steps: Vec<(String, Vec<String>)> = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if let Some(step) = line.strip_prefix('▸') {
+            let step = step.trim().trim_end_matches('…');
+            let mut chars = step.chars();
+            let step = chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default();
+            steps.push((step, Vec::new()));
+        } else if let (false, Some(last)) = (line.is_empty(), steps.last_mut()) {
+            let detail = line.strip_prefix("✓ ").unwrap_or(line);
+            if detail != title {
+                last.1.push(detail.to_string());
+            }
+        }
+    }
+    if steps.is_empty() {
+        steps.push(("Starting".into(), Vec::new()));
+    }
+    steps
+}
+
+impl Render for Bobby {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match &self.screen {
+            Screen::Home(home) => home.clone().into_any_element(),
+            Screen::Opening { id, title, building, error } => self.render_opening(id, title, building, error, cx),
+        };
+        div().size_full().bg(cx.theme().background).text_color(cx.theme().foreground).font_family(cx.theme().font_family.clone()).child(body)
+    }
+}
