@@ -16,6 +16,10 @@ enum Screen {
     Home(Entity<HomeView>),
     /// A review the server is building: what it says of its progress, or why it failed.
     Opening { id: Option<String>, title: String, building: Building, error: Option<String> },
+    /// A review Bobby has never opened: opening it clones its repository, so it asks.
+    Ask { id: String },
+    /// HTTPS couldn't clone it: the error, and what to open again over SSH.
+    Ssh { error: String, body: Value, title: String },
     Review(Entity<ReviewView>),
 }
 
@@ -59,6 +63,7 @@ impl Bobby {
         let (turn, client) = (self.turn, self.client.clone());
         self.screen = Screen::Opening { id: None, title: title.clone(), building: Building::default(), error: None };
         cx.notify();
+        let body_again = body.clone();
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx.background_spawn(async move { client.open(body) }).await;
             this.update_in(cx, |this, window, cx| {
@@ -67,6 +72,10 @@ impl Bobby {
                 }
                 match opened {
                     Ok(id) => this.open_id(id, title, window, cx),
+                    Err(OpenError { error, ask, .. }) if ask.as_deref() == Some("ssh") => {
+                        this.screen = Screen::Ssh { error, body: body_again, title };
+                        cx.notify();
+                    }
                     Err(OpenError { error, .. }) => this.fail(error, cx),
                 }
             })
@@ -77,6 +86,11 @@ impl Bobby {
 
     /// Opens a review by id: asks the server to hold it if it doesn't, then waits for its graph.
     pub fn open_id(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_held(id, title, false, window, cx)
+    }
+
+    /// `confirmed`: you've said yes to opening a review Bobby has never opened.
+    fn open_held(&mut self, id: String, title: String, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.turn += 1;
         let (turn, client) = (self.turn, self.client.clone());
         self.screen = Screen::Opening { id: Some(id.clone()), title, building: Building::default(), error: None };
@@ -100,6 +114,7 @@ impl Bobby {
                             }
                             match session {
                                 Ok(session) => {
+                                    crate::theme::apply_size(&session.settings, cx);
                                     crate::theme::apply(this.launch.theme.as_deref().unwrap_or_else(|| crate::model::setting(&session.settings, "theme", "system")), Some(window), cx);
                                     let (client, launch, id) = (this.client.clone(), this.launch.clone(), id.clone());
                                     let review = cx.new(|cx| {
@@ -148,12 +163,22 @@ impl Bobby {
                         }
                         cx.background_executor().timer(Duration::from_millis(1000)).await;
                     }
-                    Ok(Asked::Closed) if !asked_to_open => {
+                    Ok(Asked::Closed(known)) if !asked_to_open => {
                         asked_to_open = true;
                         // Asking the server to open a review by id builds it with Claude: not from a screenshot run.
                         let shot = this.read_with(cx, |this, _| this.launch.shot.is_some()).unwrap_or(false);
                         if shot {
                             this.update(cx, |this, cx| this.fail("A screenshot run doesn't open reviews the server isn't holding: open it first, without Claude.".into(), cx)).ok();
+                            return;
+                        }
+                        if !known && !confirmed {
+                            this.update(cx, |this, cx| {
+                                if this.turn == turn {
+                                    this.screen = Screen::Ask { id: id.clone() };
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
                             return;
                         }
                         let (client, id) = (client.clone(), id.clone());
@@ -162,7 +187,7 @@ impl Bobby {
                             return;
                         }
                     }
-                    Ok(Asked::Closed) => cx.background_executor().timer(Duration::from_millis(500)).await,
+                    Ok(Asked::Closed(_)) => cx.background_executor().timer(Duration::from_millis(500)).await,
                     Err(error) => {
                         this.update(cx, |this, cx| if this.turn == turn { this.fail(error, cx) }).ok();
                         return;
@@ -260,6 +285,67 @@ impl Render for Bobby {
             Screen::Home(home) => home.clone().into_any_element(),
             Screen::Opening { id, title, building, error } => self.render_opening(id, title, building, error, cx),
             Screen::Review(review) => review.clone().into_any_element(),
+            Screen::Ask { id } => {
+                let id = id.clone();
+                let again = id.clone();
+                let (muted, border, panel) = (cx.theme().muted_foreground, cx.theme().border, cx.theme().muted);
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        v_flex()
+                            .w(px(520.))
+                            .gap_3()
+                            .p_6()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(border)
+                            .bg(panel)
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Open this review?"))
+                            .child(div().child(id))
+                            .child(div().text_xs().text_color(muted).child("Bobby hasn't opened it before. Opening it clones its repository and reads its code."))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(Button::new("open").small().primary().label("Open").on_click(cx.listener(move |this, _, window, cx| this.open_held(again.clone(), again.clone(), true, window, cx))))
+                                    .child(Button::new("home").small().label("Back home").on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx)))),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Screen::Ssh { error, body, title } => {
+                let (muted, border, panel) = (cx.theme().muted_foreground, cx.theme().border, cx.theme().muted);
+                let retry = |key: &'static str, body: &Value, title: &str| {
+                    let (mut body, title) = (body.clone(), title.to_string());
+                    body[key] = Value::Bool(true);
+                    move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| this.open(body.clone(), title.clone(), window, cx)
+                };
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        v_flex()
+                            .w(px(560.))
+                            .gap_3()
+                            .p_6()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(border)
+                            .bg(panel)
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Couldn't clone over HTTPS"))
+                            .child(div().text_sm().text_color(muted).child(error.clone()))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(Button::new("ssh").small().primary().label("Try SSH").on_click(cx.listener(retry("ssh", body, title))))
+                                    .child(Button::new("always").small().label("Always try SSH").tooltip("From now on, try SSH without asking when HTTPS fails").on_click(cx.listener(retry("sshAlways", body, title))))
+                                    .child(Button::new("no").small().ghost().label("Not now").on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx)))),
+                            ),
+                    )
+                    .into_any_element()
+            }
         };
         div().size_full().bg(cx.theme().background).text_color(cx.theme().foreground).font_family(cx.theme().font_family.clone()).child(body)
     }

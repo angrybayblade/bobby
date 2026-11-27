@@ -438,7 +438,7 @@ impl Render for ConversationView {
                         .rounded_md()
                         .border_1()
                         .border_color(border)
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Add a comment"))
+                        .child(h_flex().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Add a comment")).child(Button::new("review").small().outline().label("Review changes…").tooltip("Your drafts on lines, with approve or request changes").on_click(cx.listener(|this, _, window, cx| super::dialogs::Submit::open(this.review.clone(), window, cx)))))
                         .child(Textarea::new(&self.comment))
                         .child(h_flex().gap_2().child(div().flex_1().text_xs().text_color(muted).child("Markdown · ⌘+enter posts")).child(Button::new("comment").small().primary().label(if self.posting { "Posting…" } else { "Comment" }).on_click(cx.listener(|this, _, _, cx| this.post_comment(cx))))),
                 ),

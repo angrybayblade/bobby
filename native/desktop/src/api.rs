@@ -668,8 +668,8 @@ pub struct Building {
 pub enum Asked {
     Ready(Box<Graph>),
     Building(Building),
-    /// The server isn't holding it: ask it to open (`open_review`) first.
-    Closed,
+    /// The server isn't holding it: ask it to open (`open_review`) first. Whether you've opened it before.
+    Closed(bool),
 }
 
 /// Why opening a review failed, and what would help.
@@ -767,7 +767,7 @@ impl Client {
                 serde_json::from_slice(&body).map(Asked::Ready).map_err(|e| format!("Bobby's review graph didn't read: {e}"))
             }
             202 => res.body_mut().read_json().map(Asked::Building).map_err(|e| e.to_string()),
-            404 => Ok(Asked::Closed),
+            404 => Ok(Asked::Closed(res.body_mut().read_json::<Value>().ok().and_then(|v| v.get("known").and_then(Value::as_bool)).unwrap_or(true))),
             _ => {
                 let building: Building = res.body_mut().read_json().unwrap_or_default();
                 Err(building.error.unwrap_or_else(|| "Bobby couldn't build this review.".into()))

@@ -34,3 +34,12 @@ pub fn apply(setting: &str, window: Option<&mut Window>, cx: &mut App) {
         _ => Theme::sync_system_appearance(window, cx),
     }
 }
+
+/// Applies the saved text size: the UI's, and the code's at 0.87 of it less a pixel, as the web app sizes them.
+pub fn apply_size(settings: &serde_json::Value, cx: &mut App) {
+    let size = settings.get("size").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(15.) as f32;
+    Theme::update(cx, |theme| {
+        theme.font_size = px(size);
+        theme.mono_font_size = px((size * 0.87).round() - 1.);
+    });
+}

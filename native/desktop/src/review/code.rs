@@ -53,7 +53,9 @@ enum Card {
     Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String> },
     Draft(Comment),
     Note(PrivateNote),
-    Composer { note: bool, range: Option<String>, input: Entity<TextareaState> },
+    Composer { note: bool, range: Option<String>, input: Entity<TextareaState>, suggest: Option<String> },
+    /// Threads on lines this diff no longer has: how many, and how many of them are resolved.
+    Outdated(usize, usize),
 }
 
 pub struct CodePane {
@@ -453,6 +455,18 @@ impl CodePane {
                 add(format!("why:{}", file.path()), None, Some(file.path().clone()), Card::Why(why));
             }
         }
+        // Threads whose lines the diff no longer has can't sit in the code: a line over the file says they exist.
+        let mut seen_files: std::collections::HashSet<&str> = Default::default();
+        for file in self.diff.read(cx).files() {
+            let Some(section) = self.sections.get(file.path()) else { continue };
+            if !seen_files.insert(section.path.as_str()) {
+                continue;
+            }
+            let outdated: Vec<_> = review.graph.outdated.iter().filter(|o| o.path == section.path).collect();
+            if !outdated.is_empty() {
+                add(format!("outdated:{}", file.path()), None, Some(file.path().clone()), Card::Outdated(outdated.len(), outdated.iter().filter(|o| o.resolved).count()));
+            }
+        }
         for thread in review.threads() {
             let root = thread[0];
             let open = self.folds.get(&root.id).copied().unwrap_or(!thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
@@ -477,7 +491,13 @@ impl CodePane {
         }
         if let Some(composer) = &self.composer {
             let range = composer.start.map(|(side, line)| format!("{}L{line}–L{}", if side == DiffSide::Original { "old " } else { "" }, composer.line));
-            add("composer".into(), Some(DiffLinePosition::new(composer.key.clone(), composer.side, composer.line)), None, Card::Composer { note: composer.note, range, input: composer.input.clone() });
+            // A suggestion starts from the lines as they are now: only for a comment on the new side.
+            let suggest = self.sections.get(&composer.key).filter(|_| !composer.note && composer.side == DiffSide::Modified && composer.start.is_none_or(|s| s.0 == DiffSide::Modified)).and_then(|section| {
+                let (from, to) = (composer.start.map_or(composer.line, |s| s.1) as u32, composer.line as u32);
+                let lines: Vec<&str> = review.graph.hunks.iter().filter(|h| h.file == section.path).flat_map(|h| &h.lines).filter(|l| l.t != "-" && l.n.is_some_and(|n| n >= from && n <= to)).map(|l| l.s.as_str()).collect();
+                (lines.len() as u32 == to - from + 1).then(|| lines.join("\n"))
+            });
+            add("composer".into(), Some(DiffLinePosition::new(composer.key.clone(), composer.side, composer.line)), None, Card::Composer { note: composer.note, range, input: composer.input.clone(), suggest });
         }
         (annotations, cards)
     }
@@ -736,7 +756,27 @@ impl CodePane {
                     .child(TextView::markdown(SharedString::from(format!("body:{id}")), note.body.clone()))
                     .into_any_element()
             }
-            Card::Composer { note, range, input } => {
+            Card::Outdated(n, resolved) => {
+                let review = review.clone();
+                let detail = if *resolved == 0 { String::new() } else if resolved == n { " (all resolved)".to_string() } else { format!(" ({} unresolved)", n - resolved) };
+                div()
+                    .id(SharedString::from(format!("card:{id}")))
+                    .mx_2()
+                    .my_1()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
+                    .font_family(theme.font_family.clone())
+                    .text_sm()
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| review.update(cx, |r, cx| r.set_view("conversation", cx)))
+                    .child(format!("◌ {n} outdated thread{}{detail} on this file  ·  Open in Conversation →", if *n == 1 { "" } else { "s" }))
+                    .into_any_element()
+            }
+            Card::Composer { note, range, input, suggest } => {
                 let note = *note;
                 let kind = |to_note: bool, pane: WeakEntity<Self>| {
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -775,6 +815,16 @@ impl CodePane {
                     .child(
                         h_flex()
                             .gap_2()
+                            .children(suggest.clone().map(|lines| {
+                                let input = input.clone();
+                                Button::new("suggest").xsmall().outline().label("± Suggest change").tooltip("Suggest a change: these lines as they are, to edit. GitHub offers to commit it").on_click(move |_, window, cx| {
+                                    input.update(cx, |state, cx| {
+                                        let text = state.value().to_string();
+                                        let gap = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+                                        state.set_value(format!("{text}{gap}```suggestion\n{lines}\n```\n"), window, cx);
+                                    })
+                                })
+                            }))
                             .child(div().flex_1().text_xs().text_color(muted).child(if note { "⌘↵ to add · esc keeps it for later" } else { "⌘↵ to save · esc keeps it for later" }))
                             .child(Button::new("compose-cancel").small().ghost().label("Cancel").on_click(move |_, _, cx| {
                                 cancel
@@ -837,7 +887,11 @@ impl Render for CodePane {
                 let placed = model.get(&section.pid);
                 let (title, band, change) = match placed {
                     Some(p) => (p.pl.title.clone(), Some(p.pl.band), model.node_of(&section.pid).is_some_and(GNode::is_change)),
-                    None if section.pid == LOW => ("Low-signal changes".to_string(), None, true),
+                    None if section.pid == LOW => {
+                        // Why it's low-signal: what the extraction said of this file's hunks.
+                        let reason = model.graph.hunks.iter().find(|h| h.file == section.path && h.low_signal.is_some()).and_then(|h| h.low_signal.clone());
+                        (format!("Low-signal changes{}", reason.map(|r| format!(" · {r}")).unwrap_or_default()), None, true)
+                    }
                     None => (String::new(), None, true),
                 };
                 let can_unfold = model.caps.files && section.pid != LOW && whole_status.get(&section.path).copied().unwrap_or(true);

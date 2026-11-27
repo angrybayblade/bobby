@@ -3,7 +3,7 @@ use crate::api::{ago, Client, Home, ListedPr, PrLists, Recent};
 use crate::app::Bobby;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -219,6 +219,15 @@ impl HomeView {
         }
     }
 
+    /// A row's review, as a link to it in the web app.
+    fn link_of(&self, at: RowAt, cx: &App) -> Option<String> {
+        let id = match at {
+            RowAt::Recent(i) => self.recents(cx).get(i).map(|r| r.id.clone()),
+            RowAt::Pr(s, i) => self.sections()[s].2.get(i).map(|pr| format!("{}/{}/{}", pr.owner, pr.repo, pr.number)),
+        };
+        id.map(|id| format!("{}/r/{id}", self.client.base()))
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.search.read(cx).value().trim().to_string();
         if let Some(link) = as_link(&text) {
@@ -321,6 +330,20 @@ impl Render for HomeView {
                 .when(chosen, |row| row.bg(accent))
                 .hover(|row| row.bg(hover))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_row(at, window, cx)))
+                .context_menu({
+                    let (view, url, link) = (view.clone(), self.url_of(at, cx), self.link_of(at, cx));
+                    move |menu, window, _| {
+                        let mut menu = menu.item(PopupMenuItem::new("Open review").on_click(window.listener_for(&view, move |this: &mut Self, _, window, cx| this.open_row(at, window, cx))));
+                        if let Some(url) = url.clone() {
+                            let copy = url.clone();
+                            menu = menu.separator().item(PopupMenuItem::new("Open on GitHub").on_click(move |_, _, cx| cx.open_url(&url))).item(PopupMenuItem::new("Copy GitHub link").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))));
+                        }
+                        if let Some(link) = link.clone() {
+                            menu = menu.item(PopupMenuItem::new("Copy review link").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))));
+                        }
+                        menu
+                    }
+                })
         };
 
         let mut list = v_flex().w_full().max_w(px(980.)).mx_auto().px_6().pb_20();
@@ -485,7 +508,7 @@ impl Render for HomeView {
                         h_flex()
                             .gap_2()
                             .px_3()
-                            .child(div().text_xl().font_weight(FontWeight::BOLD).child("bobby"))
+                            .child(img(format!("{}/bobby.svg", self.client.base())).size(px(22.)).flex_none()).child(div().text_xl().font_weight(FontWeight::BOLD).child("bobby"))
                             .children(version.map(|v| div().text_xs().text_color(muted).child(v)))
                             .child(div().flex_1())
                             .children(release.map(|r| div().px_2().py_0p5().rounded_full().border_1().border_color(border).text_xs().child(format!("Update · {}", r.version)))),

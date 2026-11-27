@@ -102,6 +102,8 @@ pub struct DiffCanvas {
     drag: Option<(Point<Pixels>, Camera)>,
     /// The camera before `fit`, to go back to.
     before_fit: Option<Camera>,
+    /// Counts the camera's moves, so a glide gives way to the next one.
+    moves: usize,
     _subscription: Subscription,
 }
 
@@ -145,6 +147,7 @@ impl DiffCanvas {
             engaged: true,
             drag: None,
             before_fit: None,
+            moves: 0,
             _subscription: subscription,
         };
         canvas.build(cx);
@@ -282,6 +285,37 @@ impl DiffCanvas {
         cx.notify();
     }
 
+    /// Moves the camera: at once, or (`glide`) over a third of a second, unless motion is off.
+    fn go(&mut self, to: Camera, glide: bool, cx: &mut Context<Self>) {
+        self.moves += 1;
+        let (from, turn) = (self.camera, self.moves);
+        if !glide || self.review.read(cx).setting("motion", "system") == "off" || from == to {
+            self.camera = to;
+            return cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            const STEPS: usize = 14;
+            for i in 1..=STEPS {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                // Ease out: fast away, slow to rest.
+                let t = 1. - (1. - i as f32 / STEPS as f32).powi(3);
+                let mix = |a: f32, b: f32| a + (b - a) * t;
+                let live = this.update(cx, |this, cx| {
+                    if this.moves != turn {
+                        return false;
+                    }
+                    this.camera = Camera { tx: mix(from.tx, to.tx), ty: mix(from.ty, to.ty), s: mix(from.s, to.s) };
+                    cx.notify();
+                    true
+                });
+                if !live.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// The file the focus is in.
     fn active(&self, cx: &App) -> Option<usize> {
         let review = self.review.read(cx);
@@ -295,7 +329,9 @@ impl DiffCanvas {
     }
 
     /// Sets the camera for the level: the whole canvas at the overview, else the file you're in.
-    fn frame(&mut self, cx: &App) {
+    fn frame(&mut self, cx: &mut Context<Self>) {
+        // The first frame of a stage is where it starts; after that the camera travels.
+        let glide = self.stage.is_some() && self.moves > 0;
         let (sw, sh) = self.stage_size();
         let level = self.review.read(cx).level;
         match self.active(cx).filter(|_| level > 0) {
@@ -303,13 +339,13 @@ impl DiffCanvas {
                 let file = &self.files[f];
                 let s = self.fit_scale(file.w).min((sh - 2. * FRAME_PAD) / file.h);
                 let ty = if file.h * s <= sh - 2. * FRAME_PAD { (sh - file.h * s) / 2. - file.y * s } else { FRAME_PAD - file.y * s };
-                self.camera = Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty };
+                self.go(Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty }, glide, cx);
             }
             None => {
                 let (right, bottom) = self.files.iter().fold((1f32, 1f32), |(r, b), f| (r.max(f.x + f.w), b.max(f.y + f.h)));
                 let s = ((sw - 2. * FRAME_PAD) / right).min((sh - 2. * FRAME_PAD) / bottom).clamp(0.2, 1.);
                 let ty = if bottom * s <= sh - 2. * FRAME_PAD { (sh - bottom * s) / 2. } else { FRAME_PAD };
-                self.camera = Camera { s, tx: ((sw - right * s) / 2.).max(FRAME_PAD), ty };
+                self.go(Camera { s, tx: ((sw - right * s) / 2.).max(FRAME_PAD), ty }, glide, cx);
             }
         }
         self.before_fit = None;
@@ -317,17 +353,19 @@ impl DiffCanvas {
     }
 
     /// After the focus moves: keeps the zoom, and brings the file it moved to on stage if it isn't wholly there.
-    fn track(&mut self, cx: &App) {
+    fn track(&mut self, cx: &mut Context<Self>) {
         let Some(f) = self.active(cx) else { return };
         let (sw, sh) = self.stage_size();
         let (file, c) = (&self.files[f], self.camera);
         let (x, y, w, h) = (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, file.h * c.s);
+        let mut to = c;
         if x < 0. || x + w > sw {
-            self.camera.tx = (sw - w) / 2. - file.x * c.s;
+            to.tx = (sw - w) / 2. - file.x * c.s;
         }
         if y < 0. || y + h > sh {
-            self.camera.ty = if h <= sh - 2. * FRAME_PAD { (sh - h) / 2. - file.y * c.s } else { FRAME_PAD - file.y * c.s };
+            to.ty = if h <= sh - 2. * FRAME_PAD { (sh - h) / 2. - file.y * c.s } else { FRAME_PAD - file.y * c.s };
         }
+        self.go(to, true, cx);
     }
 
     /// Scrolls the focus's viewer to it, and every viewer an edge reaches to the section it reaches.
@@ -400,17 +438,16 @@ impl DiffCanvas {
     /// Fill: the file you're on across the whole stage, flush with its top-left. Again, back to where you were.
     pub fn fill(&mut self, cx: &mut Context<Self>) {
         if let Some(before) = self.before_fit.take() {
-            self.camera = before;
-            return cx.notify();
+            return self.go(before, true, cx);
         }
         let Some(f) = self.active(cx) else { return };
         let (sw, _) = self.stage_size();
         let (file, before) = (&self.files[f], self.camera);
         let s = sw / file.w;
-        self.camera = Camera { s, tx: -file.x * s, ty: -file.y * s };
+        let to = Camera { s, tx: -file.x * s, ty: -file.y * s };
         self.before_fit = Some(before);
         self.engaged = true;
-        cx.notify();
+        self.go(to, true, cx);
     }
 
     /// Zooms by `k` about the middle of the stage; `None` frames the level's usual view again.
@@ -427,17 +464,16 @@ impl DiffCanvas {
     /// Fit: the file you're on as wide as it goes, its top at the top. Again, back to where the camera was.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         if let Some(before) = self.before_fit.take() {
-            self.camera = before;
-            return cx.notify();
+            return self.go(before, true, cx);
         }
         let Some(f) = self.active(cx) else { return };
         let (sw, _) = self.stage_size();
         let (file, before) = (&self.files[f], self.camera);
         let s = self.fit_scale(file.w);
-        self.camera = Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty: FRAME_PAD - file.y * s };
+        let to = Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty: FRAME_PAD - file.y * s };
         self.before_fit = Some(before);
         self.engaged = true;
-        cx.notify();
+        self.go(to, true, cx);
     }
 
     /// Where a file's viewer is on the stage: left, top, width, height.

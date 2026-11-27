@@ -394,6 +394,9 @@ impl Render for Settings {
                         if *key == "theme" {
                             crate::theme::apply(value, Some(window), cx);
                         }
+                        if *key == "size" {
+                            crate::theme::apply_size(&model.read(cx).settings.clone(), cx);
+                        }
                     })
                 })))
             }))

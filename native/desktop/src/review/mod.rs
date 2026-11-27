@@ -495,6 +495,10 @@ impl ReviewView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
                     }))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(img(format!("{}/bobby.svg", review.client.base())).size(px(22.)).flex_none())
                     .child("bobby"),
             )
             .child(div().flex_1().min_w_0().truncate().text_color(l.muted).child(title))

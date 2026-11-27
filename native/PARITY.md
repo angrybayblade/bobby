@@ -18,15 +18,15 @@ something this list missed; a line is never reworded to pass.
 - [x] Stale lists first, then fresh; refresh button
 - [x] Arrow keys move, enter opens
 - [~] `/` focuses the search; `o` opens on GitHub
-- [ ] Row menu (open, open on GitHub, copy links)
+- [~] Row menu (open, open on GitHub, copy links)
 - [x] Tags: approved, open, draft
 - [~] Lists refresh every 3 minutes, and recents on window focus
 - [ ] gh setup offer and dialog (install, sign in)
-- [ ] SSH retry card when HTTPS clone fails
+- [~] SSH retry card when HTTPS clone fails
 - [x] Build screen with steps, elapsed, back home and try again
-- [ ] "Open this review?" card for a review never opened
+- [~] "Open this review?" card for a review never opened
 - [x] Update pill when a release is out
-- [ ] Brand logo
+- [x] Brand logo
 
 ## Shell (§3.2–3.9)
 - [x] Top bar: brand, PR title by kind (PR, commit, range, local)
@@ -89,7 +89,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] Coloured bar beside changed, selected and current rows
 - [~] Context expansion (whole file, folded) — the web's is 12 lines per click
 - [ ] Folding of long blocks
-- [ ] Low-signal page collapsed with reasons
+- [~] Low-signal page collapsed with reasons
 - [x] Why a page is here (outside file viewers)
 - [~] Line selection by click, shift-click, drag; the + on a line
 - [ ] Selection popover (comment, note)
@@ -106,14 +106,14 @@ something this list missed; a line is never reworded to pass.
 - [x] Drafts under their lines; delete
 - [x] Private notes under their lines; delete
 - [x] Composer: comment or note, range label, ⌘↵ saves, cancel
-- [ ] Composer: suggest change
+- [~] Composer: suggest change
 - [x] Unfinished drafts (kept on esc or moving on), Continue
 - [~] Edit and delete your posted comments
 - [ ] Suggestion blocks rendered before/after
 - [x] Resolved threads collapsed; C collapses all
 - [ ] Per-file comment toggle; "Show more" on long bodies
 - [~] Whole-file threads section; file notes section and composer
-- [ ] Outdated threads button → Conversation
+- [~] Outdated threads button → Conversation
 - [x] Pending-review comments tagged, no footer
 - [~] Undo after deleting a draft or note
 - [~] New-comment toast
@@ -135,14 +135,14 @@ something this list missed; a line is never reworded to pass.
 - [ ] Drag a viewer by its header
 - [x] Group headings (core names, not linked)
 - [ ] History trail persisted per PR
-- [ ] Camera glides
+- [~] Camera glides
 
 ## Conversation (§4.2)
 - [x] Title, state badge, meta
 - [x] Description, comments, commits grouped, reviews with threads
 - [x] Status: reviews, checks, merge
 - [~] Comment, reply, resolve, reactions
-- [ ] Edit and delete own comments; Review changes button
+- [~] Edit and delete own comments; Review changes button
 - [x] Threads fold; code excerpt; View code →
 - [ ] j / k step between items
 - [x] Refreshes every 30 s
@@ -171,5 +171,5 @@ something this list missed; a line is never reworded to pass.
 - [x] Viewed files sent to GitHub
 - [~] Viewed state read from GitHub on load
 - [x] Theme: system, dark, light
-- [ ] Palettes warm and silverpoint; fonts; text size; word spacing; motion
+- [~] Palettes warm and silverpoint; fonts; text size; word spacing; motion
 - [ ] Onboarding / welcome
