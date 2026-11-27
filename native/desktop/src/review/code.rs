@@ -56,6 +56,8 @@ enum Card {
     Composer { note: bool, range: Option<String>, input: Entity<TextareaState>, suggest: Option<String> },
     /// Threads on lines this diff no longer has: how many, and how many of them are resolved.
     Outdated(usize, usize),
+    /// A note on the file, being written.
+    FileNote(Entity<TextareaState>),
 }
 
 pub struct CodePane {
@@ -75,6 +77,10 @@ pub struct CodePane {
     editing: Option<(String, Entity<TextareaState>)>,
     /// A posted comment of yours that a second click deletes: the first asked.
     confirm: Option<String>,
+    /// Every thread here folded, whatever the setting says.
+    quiet: bool,
+    /// A note being written on the file itself.
+    file_note: Option<(SharedString, Entity<TextareaState>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -197,7 +203,7 @@ impl CodePane {
             Changed::Marks | Changed::Comments => cx.notify(),
             _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, _subscriptions: vec![subscription] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, file_note: None, _subscriptions: vec![subscription] };
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
         if std::env::var_os("BOBBY_SHOT_WHOLE").is_some() {
@@ -423,6 +429,43 @@ impl CodePane {
         cx.notify();
     }
 
+    /// How much has been said in what this shows: GitHub's comments, your drafts, your notes.
+    pub fn talk(&self, cx: &App) -> usize {
+        let review = self.review.read(cx);
+        let paths: std::collections::HashSet<&str> = self.sections.values().map(|s| s.path.as_str()).collect();
+        review.graph.discussion.iter().filter(|c| paths.contains(c.path.as_str())).count() + review.state.comments.iter().filter(|c| paths.contains(c.path.as_str())).count() + review.state.notes.iter().filter(|n| n.path.as_deref().is_some_and(|p| paths.contains(p))).count()
+    }
+
+    /// Folds every thread here, or opens them again.
+    pub fn toggle_comments(&mut self, cx: &mut Context<Self>) {
+        self.quiet = !self.quiet;
+        self.folds.clear();
+        cx.notify();
+    }
+
+    pub fn is_quiet(&self) -> bool {
+        self.quiet
+    }
+
+    /// A private note on the file itself, written under its first header.
+    pub fn note_on_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.diff.read(cx).files().first().map(|f| f.path().clone()) else { return };
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10).placeholder("A private note on this file: only you see it"));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.file_note = Some((key, input));
+        cx.notify();
+    }
+
+    fn save_file_note(&mut self, cx: &mut Context<Self>) {
+        let Some((key, input)) = self.file_note.take() else { return };
+        cx.notify();
+        let text = input.read(cx).value().trim().to_string();
+        if let (false, Some(section)) = (text.is_empty(), self.sections.get(&key)) {
+            let path = section.path.clone();
+            self.review.update(cx, |r, cx| r.add_note(json!({ "body": text, "path": path }), cx));
+        }
+    }
+
     /// `e`: the page's file whole, or back to its changed lines.
     pub fn expand(&mut self, pid: &str, cx: &mut Context<Self>) {
         let review = self.review.read(cx);
@@ -469,7 +512,7 @@ impl CodePane {
         }
         for thread in review.threads() {
             let root = thread[0];
-            let open = self.folds.get(&root.id).copied().unwrap_or(!thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
+            let open = self.folds.get(&root.id).copied().unwrap_or(!self.quiet && !thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
             let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
             let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), confirm: self.confirm.clone() };
             if root.file {
@@ -488,6 +531,9 @@ impl CodePane {
                 Some(line) => add(format!("n:{}", note.id), self.place(path, side_of(note.side.as_deref().unwrap_or("RIGHT")), line, cx), None, Card::Note(note.clone())),
                 None => add(format!("n:{}", note.id), None, self.sections.values().find(|s| &s.path == path).map(|s| s.key.clone()), Card::Note(note.clone())),
             }
+        }
+        if let Some((key, input)) = &self.file_note {
+            add("filenote".into(), None, Some(key.clone()), Card::FileNote(input.clone()));
         }
         if let Some(composer) = &self.composer {
             let range = composer.start.map(|(side, line)| format!("{}L{line}–L{}", if side == DiffSide::Original { "old " } else { "" }, composer.line));
@@ -754,6 +800,30 @@ impl CodePane {
                             .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().icon(IconName::Close).tooltip("Delete note").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_note(&note_id, cx)))),
                     )
                     .child(TextView::markdown(SharedString::from(format!("body:{id}")), note.body.clone()))
+                    .into_any_element()
+            }
+            Card::FileNote(input) => {
+                let (save, cancel) = (pane.clone(), pane.clone());
+                boxed(theme.magenta)
+                    .gap_2()
+                    .child(div().text_xs().text_color(muted).child("Private note on this file"))
+                    .child(Textarea::new(input))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(Button::new("filenote-cancel").small().ghost().label("Cancel").on_click(move |_, _, cx| {
+                                cancel
+                                    .update(cx, |this, cx| {
+                                        this.file_note = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }))
+                            .child(Button::new("filenote-save").small().primary().label("Add note").on_click(move |_, _, cx| {
+                                save.update(cx, |this, cx| this.save_file_note(cx)).ok();
+                            })),
+                    )
                     .into_any_element()
             }
             Card::Outdated(n, resolved) => {

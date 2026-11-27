@@ -38,7 +38,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Notes button (with count), file-tree button, settings button
 - [~] Refresh pill for new commits, branch switched, restacked
 - [~] "Since your review" pill
-- [ ] Language-server chips and their card
+- [~] Language-server chips and their card
 - [x] Crumbs: PR, commit range, core, page; click sets the level
 - [x] Layout switch and level meter
 - [~] Parked thought in the crumb bar
@@ -49,7 +49,7 @@ something this list missed; a line is never reworded to pass.
 - [~] File tree: folders fold; comment counts; double-click fits the file
 - [x] Toast: core intro on entering a core
 - [~] Toast: core done recap; new comments; release; undo
-- [ ] Attention aids: break reminder, rabbit hole, drift, welcome back
+- [~] Attention aids: break reminder, rabbit hole, drift, welcome back
 - [~] Welcome-back dialog on load; start-here note
 - [x] Status poll keeps the review held and rereads the discussion
 - [x] Start position: entry point, else resume, else first unreviewed
@@ -111,7 +111,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Edit and delete your posted comments
 - [ ] Suggestion blocks rendered before/after
 - [x] Resolved threads collapsed; C collapses all
-- [ ] Per-file comment toggle; "Show more" on long bodies
+- [~] Per-file comment toggle; "Show more" on long bodies
 - [~] Whole-file threads section; file notes section and composer
 - [~] Outdated threads button → Conversation
 - [x] Pending-review comments tagged, no footer
@@ -123,7 +123,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Pan and zoom, text capped at 1.1×
 - [x] Levels: overview frame, core frame, details with rails
 - [x] Viewer header: path, band chip, stat, mark viewed, details
-- [ ] Viewer header: layout toggle, comments toggle, file note
+- [~] Viewer header: layout toggle, comments toggle, file note
 - [x] Active viewer, related viewers, dimming
 - [~] Click a viewer to enter it; click the background to leave
 - [x] Edges from the active file with labels; faint background edges

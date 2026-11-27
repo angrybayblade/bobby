@@ -75,6 +75,8 @@ pub struct Review {
     pub since: Option<Since>,
     /// The other reviews you've opened, for the palette.
     pub recents: Vec<Recent>,
+    /// The language servers, as the server last said they stand.
+    pub servers: Vec<Value>,
     discussion_at: f64,
     saving_position: usize,
     /// What was last deleted, for undoing it.
@@ -130,6 +132,7 @@ impl Review {
             commits: Vec::new(),
             since: None,
             recents: Vec::new(),
+            servers: session.servers,
             discussion_at: 0.,
             saving_position: 0,
             deleted: None,
@@ -833,6 +836,10 @@ impl Review {
             let Ok(reread) = this.update(cx, |this, cx| {
                 if this.update.as_ref().map(|u| &u.head_sha) != status.update.as_ref().map(|u| &u.head_sha) || this.update.is_some() != status.update.is_some() {
                     this.update = status.update.clone();
+                    cx.notify();
+                }
+                if this.servers != status.servers {
+                    this.servers = status.servers.clone();
                     cx.notify();
                 }
                 let first = this.discussion_at == 0.;

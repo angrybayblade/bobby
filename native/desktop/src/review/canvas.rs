@@ -527,6 +527,13 @@ impl DiffCanvas {
             .child(div().flex_none().px(r(5.)).rounded(px(2.)).border_1().border_color(if file.band == Band::Core { l.text } else { l.line }).text_size(r(10.)).text_color(if file.band == Band::Core { l.text } else { l.muted }).child(file.band.label().to_uppercase()))
             .child(if file.changed { h_flex().flex_none().gap(r(5.)).child(div().text_color(l.ok).child(format!("+{}", file.added))).child(div().text_color(l.risk).child(format!("−{}", file.removed))).into_any_element() } else { div().flex_none().text_color(l.muted).child("untouched").into_any_element() })
             .child(div().id(("viewed", f)).font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
+            .when_some(pane.clone().filter(|pane| active && pane.read(cx).talk(cx) > 0), |row, pane| {
+                let (talk, quiet) = (pane.read(cx).talk(cx), pane.read(cx).is_quiet());
+                row.child(Button::new(("talk", f)).xsmall().ghost().label(format!("◂ {talk}")).when(quiet, |b| b.opacity(0.5)).tooltip(if quiet { "Show the comments in this file" } else { "Collapse the comments in this file" }).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_comments(cx))))
+            })
+            .when_some(pane.clone().filter(|_| active), |row, pane| {
+                row.child(Button::new(("note", f)).xsmall().ghost().label("✎").tooltip("Private note on this file · only you see it").on_click(move |_, window, cx| pane.update(cx, |pane, cx| pane.note_on_file(window, cx))))
+            })
             .when(active && with_code, |row| row.child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or g").on_click(move |_, _, cx| details_review.update(cx, |r, cx| r.set_level(2, cx)))));
         let _ = (muted, border, accent, ok, danger, panel);
         let body = match pane {

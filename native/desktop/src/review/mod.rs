@@ -149,6 +149,10 @@ pub struct ReviewView {
     closed: std::collections::HashSet<String>,
     /// The cores wholly reviewed when last looked: one more is news.
     done_cores: std::collections::HashSet<usize>,
+    /// Minutes of this sitting, the minute a break was last suggested, and how long you've been on this page.
+    minutes: u32,
+    break_at: u32,
+    on_page: (String, u32),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -233,6 +237,14 @@ impl ReviewView {
                 _ => dialogs::open_help(window, cx),
             });
         }
+        // Once a minute, while the window is the one you're in: time for a break? Too long on one page?
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+            if this.update_in(cx, |this: &mut Self, window, cx| if window.is_window_active() { this.minute(cx) }).is_err() {
+                return;
+            }
+        })
+        .detach();
         let seen = review.read(cx).focus.clone();
         let done_cores = Self::cores_done(review.read(cx));
         // How a review greets you: back where you'd started one, or at the entry point of a new one.
@@ -254,7 +266,30 @@ impl ReviewView {
                 .detach();
             }
         }
-        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back: Vec::new(), forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, _subscriptions: subscriptions }
+        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back: Vec::new(), forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), _subscriptions: subscriptions }
+    }
+
+    /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
+    fn minute(&mut self, cx: &mut Context<Self>) {
+        self.minutes += 1;
+        let r = self.review.read(cx);
+        let number = |key: &str, default: u32| r.settings.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).map_or(default, |n| n as u32);
+        let (timebox, rabbit) = (number("timebox", 0), number("rabbit", 12));
+        let (focus, level, done) = (r.focus.clone(), r.level, r.progress().done);
+        let title = r.get(&focus).map(|p| p.pl.title.clone());
+        if self.on_page.0 == focus {
+            self.on_page.1 += 1;
+        } else {
+            self.on_page = (focus, 1);
+        }
+        if timebox > 0 && self.minutes - self.break_at >= timebox {
+            self.break_at = self.minutes;
+            let minutes = self.minutes;
+            return self.say(String::new(), format!("{minutes} min in, {done} pages reviewed. A good moment for a break; your place is saved."), 12, cx);
+        }
+        if let (true, true, Some(title)) = (rabbit > 0 && self.on_page.1 == rabbit, level >= 1, title) {
+            self.say(format!("{rabbit} minutes on {title}"), "Still the right place to be? You can flag it (x) and come back.".into(), 15, cx);
+        }
     }
 
     /// The cores every page of which is reviewed.
@@ -527,6 +562,24 @@ impl ReviewView {
                         }
                     })
                     .detach();
+                }))
+            }))
+            .children(review.servers.iter().filter_map(|server| {
+                let (title, id) = (server["title"].as_str().unwrap_or("").to_string(), server["id"].as_str().unwrap_or("").to_string());
+                let (text, act, signal) = match server["state"].as_str().unwrap_or("") {
+                    "consent" => (format!("{title} types · set up?"), Some("install"), true),
+                    "missing" => (format!("{title} types · needs setup"), Some("install"), false),
+                    "installing" => (format!("Installing {title} types…"), None, false),
+                    "pending" => (format!("{title} types loading…"), None, false),
+                    "failed" => (format!("{title} types off"), Some("check"), false),
+                    _ => return None,
+                };
+                let model = self.review.clone();
+                Some(div().id(SharedString::from(format!("server:{id}"))).when(act.is_some(), |chip| chip.cursor_pointer()).child(pill(text, signal, &l)).on_click(move |_, _, cx| {
+                    if let Some(act) = act {
+                        let route: &'static str = if act == "install" { "servers/install" } else { "servers/check" };
+                        model.update(cx, |r, cx| r.post(route, json!({ "id": id }), cx));
+                    }
                 }))
             }))
             .children(review.since.clone().map(|since| {

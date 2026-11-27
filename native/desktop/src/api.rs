@@ -467,6 +467,8 @@ pub struct Session {
     pub me: Option<Me>,
     #[serde(default)]
     pub caps: Caps,
+    #[serde(default)]
+    pub servers: Vec<Value>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -491,6 +493,9 @@ pub struct Status {
     pub discussion_at: f64,
     pub release: Option<Release>,
     pub update: Option<Update>,
+    /// The language servers behind inspection: each `{ id, title, state }`.
+    #[serde(default)]
+    pub servers: Vec<Value>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
