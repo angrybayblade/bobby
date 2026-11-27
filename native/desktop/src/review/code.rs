@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// One section of the viewer: a page's code in one file.
 #[derive(Clone)]
@@ -60,6 +61,8 @@ pub struct CodePane {
     reply: Option<Reply>,
     /// Threads you've opened or folded yourself; the rest are open unless resolved.
     folds: HashMap<String, bool>,
+    /// Files shown whole: their lines at the head commit, fetched when you ask for one.
+    whole: HashMap<String, Arc<Vec<String>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -86,37 +89,76 @@ fn mode_of(review: &Review) -> DiffMode {
 }
 
 /// A page's code as the viewer's files: one per file it touches (a page is one file's, but the low-signal page is
-/// every low-signal hunk).
-fn files_of(review: &Review, pid: &str) -> Vec<(Section, DiffFile)> {
+/// every low-signal hunk). A file in `whole` (its lines at the head commit) is shown whole, its hunks in place, so
+/// the viewer can unfold the code between them.
+fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>>) -> Vec<(Section, DiffFile)> {
     let mut out = Vec::new();
     if let Some(GNode::Context { location, snippet, .. }) = review.node_of(pid) {
         let key: SharedString = format!("{pid}/{}", location.path).into();
-        let text = snippet.lines.join("\n");
-        out.push((Section { key: key.clone(), pid: pid.into(), path: location.path.clone() }, DiffFile::excerpts(key, [(snippet.start as usize, text.as_str())])));
+        let section = Section { key: key.clone(), pid: pid.into(), path: location.path.clone() };
+        match whole.get(&location.path) {
+            Some(lines) => out.push((section, DiffFile::unchanged(key, &lines.join("\n")))),
+            None => out.push((section, DiffFile::excerpts(key, [(snippet.start as usize, snippet.lines.join("\n").as_str())]))),
+        }
         return out;
     }
-    let mut by_file: Vec<(&str, String)> = Vec::new();
+    let mut by_file: Vec<(&str, Vec<&crate::api::GHunk>)> = Vec::new();
     for hunk in review.hunks_of(pid) {
         if by_file.last().is_none_or(|(file, _)| *file != hunk.file) {
-            by_file.push((&hunk.file, String::new()));
+            by_file.push((&hunk.file, Vec::new()));
         }
-        let patch = &mut by_file.last_mut().unwrap().1;
-        let (mut old, mut new) = (0, 0);
-        for line in &hunk.lines {
-            old += (line.t != "+") as u32;
-            new += (line.t != "-") as u32;
-        }
-        let context = hunk.header.splitn(3, "@@").nth(2).unwrap_or("").trim();
-        patch.push_str(&format!("@@ -{},{old} +{},{new} @@ {context}\n", hunk.old_start, hunk.new_start));
-        for line in &hunk.lines {
-            patch.push_str(&line.t);
-            patch.push_str(&line.s);
-            patch.push('\n');
-        }
+        by_file.last_mut().unwrap().1.push(hunk);
     }
-    for (file, hunks) in by_file {
+    for (file, mut hunks) in by_file {
         let key = format!("{pid}/{file}");
-        let patch = format!("--- a/{key}\n+++ b/{key}\n{hunks}");
+        let mut patch = format!("--- a/{key}\n+++ b/{key}\n");
+        let push = |patch: &mut String, hunk: &crate::api::GHunk| {
+            for line in &hunk.lines {
+                patch.push_str(&line.t);
+                patch.push_str(&line.s);
+                patch.push('\n');
+            }
+        };
+        match whole.get(file) {
+            // One hunk from the first line to the last: the file's own lines between the changes.
+            Some(lines) => {
+                hunks.sort_by_key(|h| h.new_start);
+                let (mut body, mut at, mut old, mut new) = (String::new(), 1usize, 0usize, 0usize);
+                for hunk in hunks {
+                    while at < hunk.new_start as usize && at <= lines.len() {
+                        body.push_str(&format!(" {}\n", lines[at - 1]));
+                        at += 1;
+                        old += 1;
+                        new += 1;
+                    }
+                    push(&mut body, hunk);
+                    for line in &hunk.lines {
+                        old += (line.t != "+") as usize;
+                        new += (line.t != "-") as usize;
+                        at += (line.t != "-") as usize;
+                    }
+                }
+                while at <= lines.len() {
+                    body.push_str(&format!(" {}\n", lines[at - 1]));
+                    at += 1;
+                    old += 1;
+                    new += 1;
+                }
+                patch.push_str(&format!("@@ -1,{old} +1,{new} @@\n{body}"));
+            }
+            None => {
+                for hunk in hunks {
+                    let (mut old, mut new) = (0, 0);
+                    for line in &hunk.lines {
+                        old += (line.t != "+") as u32;
+                        new += (line.t != "-") as u32;
+                    }
+                    let context = hunk.header.splitn(3, "@@").nth(2).unwrap_or("").trim();
+                    patch.push_str(&format!("@@ -{},{old} +{},{new} @@ {context}\n", hunk.old_start, hunk.new_start));
+                    push(&mut patch, hunk);
+                }
+            }
+        }
         match DiffFile::parse(&patch) {
             Ok(files) => out.extend(files.into_iter().map(|f| (Section { key: f.path().clone(), pid: pid.into(), path: file.to_string() }, f))),
             Err(error) => eprintln!("bobby: {file} didn't read as a diff: {error:?}"),
@@ -127,7 +169,7 @@ fn files_of(review: &Review, pid: &str) -> Vec<(Section, DiffFile)> {
 
 impl CodePane {
     pub fn new(review: Entity<Review>, pids: Vec<String>, cx: &mut Context<Self>) -> Self {
-        let (sections, files, mode) = Self::build(review.read(cx), &pids);
+        let (sections, files, mode) = Self::build(review.read(cx), &pids, &HashMap::new());
         let diff = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
         let subscription = cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| match change {
             Changed::Settings => {
@@ -142,13 +184,22 @@ impl CodePane {
             Changed::Marks | Changed::Comments => cx.notify(),
             _ => {}
         });
-        Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), _subscriptions: vec![subscription] }
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), _subscriptions: vec![subscription] };
+        // For a screenshot run: show the first page's file whole, as its header's button would.
+        #[cfg(feature = "shots")]
+        if std::env::var_os("BOBBY_SHOT_WHOLE").is_some() {
+            let path = pane.pids.first().and_then(|pid| pane.review.read(cx).node_of(pid).map(|n| n.path().to_string()));
+            if let Some(path) = path {
+                pane.toggle_whole(path, cx);
+            }
+        }
+        pane
     }
 
-    fn build(review: &Review, pids: &[String]) -> (HashMap<SharedString, Section>, Vec<DiffFile>, DiffMode) {
+    fn build(review: &Review, pids: &[String], whole: &HashMap<String, Arc<Vec<String>>>) -> (HashMap<SharedString, Section>, Vec<DiffFile>, DiffMode) {
         let (mut sections, mut files) = (HashMap::new(), Vec::new());
         for pid in pids {
-            for (section, file) in files_of(review, pid) {
+            for (section, file) in files_of(review, pid, whole) {
                 sections.insert(section.key.clone(), section);
                 files.push(file);
             }
@@ -162,12 +213,39 @@ impl CodePane {
 
     /// Shows other pages.
     pub fn set_pages(&mut self, pids: Vec<String>, cx: &mut Context<Self>) {
-        let (sections, files, _) = Self::build(self.review.read(cx), &pids);
+        let (sections, files, _) = Self::build(self.review.read(cx), &pids, &self.whole);
         self.pids = pids;
         self.sections = Rc::new(sections);
         self.composer = None;
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
         cx.notify();
+    }
+
+    /// Shows a file whole (its hunks in place, the code between them folded), or goes back to its hunks alone.
+    fn toggle_whole(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.whole.remove(&path).is_some() {
+            let pids = self.pids.clone();
+            return self.set_pages(pids, cx);
+        }
+        let (client, id) = {
+            let r = self.review.read(cx);
+            (r.client.clone(), r.id.clone())
+        };
+        let review = self.review.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = path.clone();
+            let lines = cx.background_spawn(async move { client.file(&id, &asked, false) }).await;
+            this.update(cx, |this, cx| match lines {
+                Ok(lines) => {
+                    this.whole.insert(path, Arc::new(lines));
+                    let pids = this.pids.clone();
+                    this.set_pages(pids, cx);
+                }
+                Err(error) => review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't read {path}: {error}")))),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Scrolls to a page's first section.
@@ -522,6 +600,10 @@ impl Render for CodePane {
         let (annotations, cards) = self.cards(cx);
         let cards = Rc::new(cards);
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());
+        let header_pane = cx.weak_entity();
+        let whole_paths: std::collections::HashSet<String> = self.whole.keys().cloned().collect();
+        // A deleted file has no lines at the head commit to show.
+        let whole_status: HashMap<String, bool> = self.review.read(cx).graph.files.iter().map(|f| (f.path.clone(), f.status != "deleted" && !f.binary)).collect();
         Diff::new(&self.diff)
             .size_full()
             .hunk_separator(DiffHunkSeparator::Metadata)
@@ -546,6 +628,8 @@ impl Render for CodePane {
                     None if section.pid == LOW => ("Low-signal changes".to_string(), None, true),
                     None => (String::new(), None, true),
                 };
+                let can_unfold = model.caps.files && section.pid != LOW && whole_status.get(&section.path).copied().unwrap_or(true);
+                let is_whole = whole_paths.contains(&section.path);
                 let reviewed = model.is_reviewed(&section.pid);
                 let flagged = model.is_flagged(&section.pid);
                 let current = model.focus == section.pid;
@@ -569,6 +653,13 @@ impl Render for CodePane {
                         row.child(h_flex().flex_none().gap_1().text_xs().child(div().text_color(ok).child(format!("+{}", file.additions()))).child(div().text_color(danger).child(format!("−{}", file.deletions()))))
                     })
                     .when(flagged, |row| row.child(div().flex_none().text_color(theme.yellow).child("⚑")))
+                    .when(can_unfold, |row| {
+                        let (pane, path) = (header_pane.clone(), section.path.clone());
+                        row.child(Button::new(SharedString::from(format!("whole:{}", section.key))).xsmall().ghost().icon(if is_whole { IconName::Minimize } else { IconName::Maximize }).tooltip(if is_whole { "Back to the changed lines alone" } else { "Show the whole file, to open the code between the changes" }).on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            pane.update(cx, |this, cx| this.toggle_whole(path.clone(), cx)).ok();
+                        }))
+                    })
                     .child(
                         Button::new(SharedString::from(format!("mark:{}", section.key)))
                             .xsmall()
