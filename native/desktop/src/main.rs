@@ -111,6 +111,8 @@ enum Step {
     Key(Keystroke),
     /// A click at a point of the window; with ⌘ held, and shift too.
     Click(Point<Pixels>, bool, bool),
+    /// Nothing, for a while: for what's saved a moment after the last thing done.
+    Wait,
     /// A click with the right button, and a double click.
     RightClick(Point<Pixels>),
     DoubleClick(Point<Pixels>),
@@ -134,6 +136,8 @@ fn steps(script: &'static str) -> Vec<Step> {
         .filter_map(|word| {
             if let Some(xy) = word.strip_prefix("click:") {
                 Some(Step::Click(at(xy).0, false, false))
+            } else if word == "wait" {
+                Some(Step::Wait)
             } else if let Some(xy) = word.strip_prefix("rclick:") {
                 Some(Step::RightClick(at(xy).0))
             } else if let Some(xy) = word.strip_prefix("dblclick:") {
@@ -194,6 +198,7 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                         window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }), cx);
                     }
                 }
+                Step::Wait => {}
                 Step::Drag(from, to) => {
                     let modifiers = Modifiers::default();
                     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: from, pressed_button: None, modifiers }), cx);

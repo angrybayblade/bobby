@@ -33,17 +33,17 @@ something this list missed; a line is never reworded to pass.
 - [x] Progress: core and overall counts with minutes left
 - [x] Progress bars beside the counts
 - [x] View switcher, segmented
-- [~] Drafts pill opens submit; unresolved pill goes to the next thread
+- [x] Drafts pill opens submit; unresolved pill goes to the next thread
 - [x] Switches for tests, generated, unchanged, with tooltips
 - [x] Notes button (with count), file-tree button, settings button
 - [~] Refresh pill for new commits, branch switched, restacked
-- [~] "Since your review" pill
+- [x] "Since your review" pill
 - [x] Language-server chips and their card
 - [x] Crumbs: PR, commit range, core, page; click sets the level
 - [x] Layout switch and level meter
 - [x] Parked thought in the crumb bar
 - [x] Key-hint footer per level and view
-- [~] Hints fade once learned (settings.hints, hintUses)
+- [x] Hints fade once learned (settings.hints, hintUses)
 - [x] File tree: folders merged, glyphs, level tags, counts, current file
 - [x] File tree: filter, viewed box, side switch, click to focus
 - [~] File tree: folders fold; comment counts; double-click fits the file
@@ -59,7 +59,7 @@ something this list missed; a line is never reworded to pass.
 ## Dialogs (§3.7, §3.10)
 - [x] Submit: counts, summary, drafts with where each lands
 - [x] Submit: post comment / approve / request changes; errors; posted
-- [~] Submit: delete a draft from the list
+- [x] Submit: delete a draft from the list
 - [x] Settings dialog
 - [x] Settings: every row of the web dialog (style, font, size, spacing, motion, hints, edges, timebox, rabbit, drift, updates)
 - [x] Help sheet with every key
@@ -109,13 +109,13 @@ something this list missed; a line is never reworded to pass.
 - [~] Composer: suggest change
 - [x] Unfinished drafts (kept on esc or moving on), Continue
 - [x] Edit and delete your posted comments
-- [~] Suggestion blocks rendered before/after
+- [x] Suggestion blocks rendered before/after
 - [x] Resolved threads collapsed; C collapses all
 - [~] Per-file comment toggle; "Show more" on long bodies
 - [~] Whole-file threads section; file notes section and composer
 - [~] Outdated threads button → Conversation
 - [x] Pending-review comments tagged, no footer
-- [~] Undo after deleting a draft or note
+- [x] Undo after deleting a draft or note
 - [~] New-comment toast
 
 ## Diff (§4.1)
@@ -128,13 +128,13 @@ something this list missed; a line is never reworded to pass.
 - [x] Click a viewer to enter it; click the background to leave
 - [x] Edges from the active file with labels; faint background edges
 - [ ] Edges anchored at sections, pinned when scrolled out, merged
-- [~] Current section bar; reviewed sections dimmed
+- [x] Current section bar; reviewed sections dimmed
 - [~] Scroll → focus; follow scrolls related viewers
 - [x] Arrow keys move along the graph
 - [x] Fill and fit
 - [x] Drag a viewer by its header
 - [x] Group headings (core names, not linked)
-- [~] History trail persisted per PR
+- [x] History trail persisted per PR
 - [x] Camera glides
 
 ## Conversation (§4.2)
@@ -166,7 +166,7 @@ something this list missed; a line is never reworded to pass.
 
 ## Other (§8)
 - [~] Commits picker and commit-range reviews
-- [~] "Since your last review"
+- [x] "Since your last review"
 - [~] Stacks: crumb, dialog, define, retarget, notes on code
 - [x] Viewed files sent to GitHub
 - [~] Viewed state read from GitHub on load
