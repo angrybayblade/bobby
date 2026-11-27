@@ -31,7 +31,7 @@ something this list missed; a line is never reworded to pass.
 ## Shell (§3.2–3.9)
 - [x] Top bar: brand, PR title by kind (PR, commit, range, local)
 - [x] Progress: core and overall counts with minutes left
-- [ ] Progress bars beside the counts
+- [x] Progress bars beside the counts
 - [x] View switcher, segmented
 - [~] Drafts pill opens submit; unresolved pill goes to the next thread
 - [x] Switches for tests, generated, unchanged, with tooltips
@@ -80,7 +80,7 @@ something this list missed; a line is never reworded to pass.
 - [x] ] [ } { line selection; c comment; m note
 - [x] N next unresolved; s M p , ?
 - [x] ⌘K palette
-- [ ] Esc unwinding (closes what's open first; keeps a composer's text as an unfinished draft)
+- [x] Esc unwinding (closes what's open first; keeps a composer's text as an unfinished draft)
 
 ## Code page (§5)
 - [x] Sections per page with title, stat, reviewed box
@@ -96,27 +96,27 @@ something this list missed; a line is never reworded to pass.
 - [ ] Per-file layout override
 - [ ] Inspector: ⌘-click a name (definition, hover, code)
 - [ ] References: ⌘⇧-click
-- [~] Mark viewed per file, mirrored to GitHub
+- [x] Mark viewed per file, mirrored to GitHub
 
 ## Comments (§6)
 - [x] GitHub threads under their lines, Markdown, avatars, time
-- [~] Reply, resolve / unresolve
+- [x] Reply, resolve / unresolve
 - [~] Reactions: chips toggle
-- [ ] Reactions: picker for all eight
+- [~] Reactions: picker for all eight
 - [x] Drafts under their lines; delete
 - [x] Private notes under their lines; delete
-- [~] Composer: comment or note, range label, ⌘↵ saves, cancel
+- [x] Composer: comment or note, range label, ⌘↵ saves, cancel
 - [ ] Composer: suggest change
-- [ ] Unfinished drafts (kept on esc or moving on), Continue
-- [ ] Edit and delete your posted comments
+- [x] Unfinished drafts (kept on esc or moving on), Continue
+- [~] Edit and delete your posted comments
 - [ ] Suggestion blocks rendered before/after
 - [x] Resolved threads collapsed; C collapses all
 - [ ] Per-file comment toggle; "Show more" on long bodies
-- [ ] Whole-file threads section; file notes section and composer
+- [~] Whole-file threads section; file notes section and composer
 - [ ] Outdated threads button → Conversation
 - [x] Pending-review comments tagged, no footer
-- [ ] Undo after deleting a draft or note
-- [ ] New-comment toast
+- [~] Undo after deleting a draft or note
+- [~] New-comment toast
 
 ## Diff (§4.1)
 - [x] A viewer per file placed as a graph (layered)

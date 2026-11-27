@@ -22,8 +22,10 @@ pub enum Changed {
     Comments,
     Graph,
     Settings,
-    /// Something to tell you, briefly: a save that failed, a draft deleted.
+    /// Something to tell you, briefly: a save that failed.
     Toast(String),
+    /// A draft or a note was deleted, and `undo_delete` would bring it back: what to call it.
+    Deleted(&'static str),
 }
 
 /// A placement and the core it's in.
@@ -69,6 +71,8 @@ pub struct Review {
     pub update: Option<Update>,
     discussion_at: f64,
     saving_position: usize,
+    /// What was last deleted, for undoing it.
+    deleted: Option<Value>,
 }
 
 impl EventEmitter<Changed> for Review {}
@@ -112,6 +116,7 @@ impl Review {
             update: None,
             discussion_at: 0.,
             saving_position: 0,
+            deleted: None,
         };
         review.ix = review.index();
         review.view = review.setting("view", "diff").to_string();
@@ -608,6 +613,12 @@ impl Review {
     }
 
     pub fn delete_draft(&mut self, draft: &str, cx: &mut Context<Self>) {
+        if let Some(gone) = self.state.comments.iter().find(|c| c.id == draft) {
+            let mut body = serde_json::to_value(gone).unwrap_or_default();
+            body.as_object_mut().map(|o| o.remove("id"));
+            self.deleted = Some(json!({ "draft": body }));
+            cx.emit(Changed::Deleted("Draft deleted"));
+        }
         self.state.comments.retain(|c| c.id != draft);
         cx.emit(Changed::Comments);
         cx.notify();
@@ -630,6 +641,10 @@ impl Review {
     }
 
     pub fn delete_note(&mut self, note: &str, cx: &mut Context<Self>) {
+        if let Some(gone) = self.state.notes.iter().find(|n| n.id == note) {
+            self.deleted = Some(json!({ "note": { "body": gone.body, "path": gone.path, "line": gone.line, "side": gone.side, "startLine": gone.start_line } }));
+            cx.emit(Changed::Deleted("Note deleted"));
+        }
         self.state.notes.retain(|n| n.id != note);
         cx.emit(Changed::Comments);
         cx.notify();
@@ -640,6 +655,28 @@ impl Review {
             }
         })
         .detach();
+    }
+
+    /// Brings back the draft or note last deleted (as a new one: the server gives it a new id).
+    pub fn undo_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(deleted) = self.deleted.take() else { return };
+        if let Some(draft) = deleted.get("draft").and_then(|d| serde_json::from_value::<Comment>(d.clone()).ok()) {
+            self.add_draft(draft, cx);
+        } else if let Some(note) = deleted.get("note") {
+            let mut note = note.clone();
+            note.as_object_mut().map(|o| o.retain(|_, v| !v.is_null()));
+            self.add_note(note, cx);
+        }
+    }
+
+    /// Edits a comment of yours that's already on GitHub.
+    pub fn edit_posted(&mut self, kind: &'static str, comment: &str, body: String, cx: &mut Context<Self>) {
+        self.write("Couldn't save it", "posted/edit", json!({ "kind": kind, "id": comment, "body": body }), cx, |this, d: Discussion, cx| this.set_discussion(d.comments, d.outdated, cx));
+    }
+
+    /// Deletes a comment of yours from GitHub.
+    pub fn delete_posted(&mut self, kind: &'static str, comment: &str, cx: &mut Context<Self>) {
+        self.write("Couldn't delete it", "posted/delete", json!({ "kind": kind, "id": comment }), cx, |this, d: Discussion, cx| this.set_discussion(d.comments, d.outdated, cx));
     }
 
     /// Replies in a thread on GitHub, at once.
@@ -706,7 +743,20 @@ impl Review {
             if reread {
                 let (client, id) = (client.clone(), id.clone());
                 if let Ok(d) = cx.background_spawn(async move { client.review::<Discussion>(&id, "discussion") }).await {
-                    this.update(cx, |this, cx| this.set_discussion(d.comments, d.outdated, cx)).ok();
+                    this.update(cx, |this, cx| {
+                        // Say who wrote what's new, unless it was you.
+                        let known: HashSet<&str> = this.graph.discussion.iter().map(|c| c.id.as_str()).collect();
+                        let me = this.me.as_ref().map(|m| m.login.as_str()).unwrap_or("");
+                        let fresh: Vec<&GDiscussion> = d.comments.iter().filter(|c| !known.contains(c.id.as_str()) && c.author != me).collect();
+                        if !fresh.is_empty() {
+                            let mut authors: Vec<&str> = fresh.iter().map(|c| c.author.as_str()).collect();
+                            authors.sort();
+                            authors.dedup();
+                            cx.emit(Changed::Toast(format!("{} new comment{} from {}.", fresh.len(), if fresh.len() == 1 { "" } else { "s" }, authors.join(", "))));
+                        }
+                        this.set_discussion(d.comments, d.outdated, cx)
+                    })
+                    .ok();
                 }
             }
         })

@@ -5,6 +5,7 @@ use crate::model::{Changed, Review, LOW};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffFile, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Selectable as _, Sizable as _};
 use serde_json::json;
@@ -31,6 +32,8 @@ struct Composer {
     /// A range's first line, when it's more than the one.
     start: Option<(DiffSide, usize)>,
     note: bool,
+    /// The unfinished draft this continues: replaced when it's saved.
+    editing: Option<String>,
     input: Entity<TextareaState>,
     _subscription: Subscription,
 }
@@ -46,7 +49,8 @@ struct Reply {
 #[derive(Clone)]
 enum Card {
     Why(String),
-    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>> },
+    /// `edit`: the comment of yours being edited, and its text; `confirm`: the one a second click deletes.
+    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String> },
     Draft(Comment),
     Note(PrivateNote),
     Composer { note: bool, range: Option<String>, input: Entity<TextareaState> },
@@ -65,6 +69,10 @@ pub struct CodePane {
     whole: HashMap<String, Arc<Vec<String>>>,
     /// Inside a file's own viewer: its sections needn't each name the file.
     in_file: bool,
+    /// A posted comment of yours being edited.
+    editing: Option<(String, Entity<TextareaState>)>,
+    /// A posted comment of yours that a second click deletes: the first asked.
+    confirm: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -183,10 +191,11 @@ impl CodePane {
                 });
                 cx.notify();
             }
+            Changed::Focus | Changed::Level => this.keep_draft(cx),
             Changed::Marks | Changed::Comments => cx.notify(),
             _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, _subscriptions: vec![subscription] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, _subscriptions: vec![subscription] };
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
         if std::env::var_os("BOBBY_SHOT_WHOLE").is_some() {
@@ -222,9 +231,9 @@ impl CodePane {
     /// Shows other pages.
     pub fn set_pages(&mut self, pids: Vec<String>, cx: &mut Context<Self>) {
         let (sections, files, _) = Self::build(self.review.read(cx), &pids, &self.whole);
+        self.keep_draft(cx);
         self.pids = pids;
         self.sections = Rc::new(sections);
-        self.composer = None;
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
         cx.notify();
     }
@@ -275,31 +284,58 @@ impl CodePane {
 
     /// Opens the composer under the last of some lines: for a draft comment, or a private note.
     fn compose(&mut self, range: &DiffLineRange, note: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder(if note { "A private note: only you see it, and it's never posted to GitHub" } else { "Leave a comment: saved as a draft for your review" }));
+        self.compose_with(range, note, String::new(), None, window, cx)
+    }
+
+    fn compose_with(&mut self, range: &DiffLineRange, note: bool, text: String, editing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_draft(cx);
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder(if note { "A private note: only you see it, and it's never posted to GitHub" } else { "Leave a comment: saved as a draft for your review" }).default_value(text));
         input.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
-                this.save(cx);
+                this.save(false, cx);
             }
         });
         let start = (range.start() != range.end() || range.side() != range.end_side()).then(|| (range.side(), range.start()));
-        self.composer = Some(Composer { key: range.path().clone(), side: range.end_side(), line: range.end(), start, note, input, _subscription: subscription });
+        self.composer = Some(Composer { key: range.path().clone(), side: range.end_side(), line: range.end(), start, note, editing, input, _subscription: subscription });
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    /// Esc, or moving on with a composer open: what's written is kept as an unfinished draft, to continue later.
+    pub fn keep_draft(&mut self, cx: &mut Context<Self>) {
+        if self.composer.is_some() {
+            self.save(true, cx);
+        }
+    }
+
+    /// Continue: an unfinished draft back in the composer, where it was.
+    fn continue_draft(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.review.read(cx).state.comments.iter().find(|c| c.id == id).cloned() else { return };
+        let Some(at) = self.place(&draft.path, side_of(&draft.side), draft.line, cx) else { return };
+        let mut range = DiffLineRange::new(at.path().clone(), draft.start_side.as_deref().map(side_of).unwrap_or(at.side()), draft.start_line.unwrap_or(draft.line) as usize, draft.line as usize);
+        if range.side() != at.side() {
+            range = range.with_end_side(at.side());
+        }
+        self.compose_with(&range, draft.kind.as_deref() == Some("note"), draft.body, Some(draft.id), window, cx);
+    }
+
+    /// Saves what the composer holds: a draft or a note, or (`unfinished`) a draft to continue later.
+    fn save(&mut self, unfinished: bool, cx: &mut Context<Self>) {
         let Some(composer) = self.composer.take() else { return };
         cx.notify();
         let text = composer.input.read(cx).value().trim().to_string();
         let Some(section) = self.sections.get(&composer.key).cloned() else { return };
-        if text.is_empty() {
-            return;
-        }
         // Inline on GitHub only when the lines are the diff's own: a page of unchanged code isn't.
         let in_diff = self.review.read(cx).node_of(&section.pid).is_none_or(GNode::is_change);
         let (side, start) = (side_name(composer.side), composer.start);
         self.review.update(cx, |review, cx| {
-            if composer.note {
+            if let Some(old) = &composer.editing {
+                review.delete_draft(old, cx);
+            }
+            if text.is_empty() {
+                return;
+            }
+            if composer.note && !unfinished {
                 let mut note = json!({ "body": text, "path": section.path, "line": composer.line, "side": side });
                 if let Some((start_side, start_line)) = start {
                     note["startLine"] = json!(start_line);
@@ -316,6 +352,8 @@ impl CodePane {
                         start_side: start.map(|s| side_name(s.0).to_string()),
                         body: text,
                         in_diff,
+                        wip: unfinished,
+                        kind: (unfinished && composer.note).then(|| "note".to_string()),
                         ..Default::default()
                     },
                     cx,
@@ -419,7 +457,7 @@ impl CodePane {
             let root = thread[0];
             let open = self.folds.get(&root.id).copied().unwrap_or(!thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
             let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
-            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply };
+            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), confirm: self.confirm.clone() };
             if root.file {
                 let key = self.sections.values().find(|s| s.path == root.path).map(|s| s.key.clone());
                 add(format!("t:{}", root.id), None, key, card);
@@ -427,7 +465,7 @@ impl CodePane {
                 add(format!("t:{}", root.id), self.place(&root.path, side_of(&root.side), root.line, cx), None, card);
             }
         }
-        for draft in review.state.comments.iter().filter(|c| c.kind.as_deref() != Some("note")) {
+        for draft in &review.state.comments {
             add(format!("d:{}", draft.id), self.place(&draft.path, side_of(&draft.side), draft.line, cx), None, Card::Draft(draft.clone()));
         }
         for note in &review.state.notes {
@@ -444,7 +482,8 @@ impl CodePane {
         (annotations, cards)
     }
 
-    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<Entity<TextareaState>>, cx: &App) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String>, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.muted);
         let model = review.read(cx);
@@ -497,6 +536,93 @@ impl CodePane {
                     );
                 }
             }
+            if let (Some(node), false) = (&c.node, c.pending) {
+                let (review, node, mine) = (review.clone(), node.clone(), c.reactions.clone());
+                reactions = reactions.child(Button::new(SharedString::from(format!("react:{}", c.id))).xsmall().ghost().label("☺").tooltip("Add a reaction").dropdown_menu(move |mut menu, _, _| {
+                    for (kind, emoji) in REACTIONS {
+                        let on = !mine.iter().any(|r| r.content == kind && r.mine);
+                        let (review, node) = (review.clone(), node.clone());
+                        menu = menu.item(PopupMenuItem::new(format!("{emoji}  {}", kind.to_lowercase().replace('_', " "))).on_click(move |_, _, cx| review.update(cx, |r, cx| r.react(node.clone(), kind.to_string(), on, cx))));
+                    }
+                    menu
+                }));
+            }
+            let own = !c.pending && model.me.as_ref().is_some_and(|me| me.login == c.author);
+            let editing = edit.as_ref().filter(|e| e.0 == c.id).map(|e| e.1.clone());
+            let sure = confirm.as_deref() == Some(c.id.as_str());
+            let (edit_pane, delete_pane, delete_review, id) = (pane.clone(), pane.clone(), review.clone(), c.id.clone());
+            let (body, delete_id) = (c.body.clone(), c.id.clone());
+            let own_actions = h_flex()
+                .gap_1()
+                .child(Button::new(SharedString::from(format!("edit:{}", c.id))).xsmall().ghost().label("Edit").tooltip("Edit your comment on GitHub").on_click(move |_, window, cx| {
+                    edit_pane
+                        .update(cx, |this, cx| {
+                            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).default_value(body.clone()));
+                            input.update(cx, |state, cx| state.focus(window, cx));
+                            this.editing = Some((id.clone(), input));
+                            cx.notify();
+                        })
+                        .ok();
+                }))
+                .child(Button::new(SharedString::from(format!("gone:{}", c.id))).xsmall().ghost().when(sure, |b| b.danger()).label(if sure { "Delete it? Click again" } else { "Delete" }).tooltip("Delete your comment from GitHub").on_click(move |_, _, cx| {
+                    let id = delete_id.clone();
+                    if sure {
+                        delete_review.update(cx, |r, cx| r.delete_posted("review", &id, cx));
+                    }
+                    delete_pane
+                        .update(cx, |this, cx| {
+                            this.confirm = (!sure).then_some(id.clone());
+                            cx.notify();
+                            // The question lapses after four seconds.
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                                this.update(cx, |this, cx| {
+                                    if this.confirm.as_ref() == Some(&id) {
+                                        this.confirm = None;
+                                        cx.notify();
+                                    }
+                                })
+                                .ok();
+                            })
+                            .detach();
+                        })
+                        .ok();
+                }));
+            let text = match editing {
+                Some(input) => {
+                    let (save_pane, cancel_pane, save_review, id) = (pane.clone(), pane.clone(), review.clone(), c.id.clone());
+                    v_flex()
+                        .gap_1()
+                        .child(Textarea::new(&input))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .justify_end()
+                                .child(Button::new("edit-cancel").xsmall().ghost().label("Cancel").on_click(move |_, _, cx| {
+                                    cancel_pane
+                                        .update(cx, |this, cx| {
+                                            this.editing = None;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                }))
+                                .child(Button::new("edit-save").xsmall().primary().label("Save").on_click(move |_, _, cx| {
+                                    let body = input.read(cx).value().trim().to_string();
+                                    if !body.is_empty() {
+                                        save_review.update(cx, |r, cx| r.edit_posted("review", &id, body, cx));
+                                    }
+                                    save_pane
+                                        .update(cx, |this, cx| {
+                                            this.editing = None;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                })),
+                        )
+                        .into_any_element()
+                }
+                None => TextView::markdown(SharedString::from(format!("body:{}", c.id)), c.body.clone()).selectable(true).into_any_element(),
+            };
             card = card.child(
                 v_flex()
                     .gap_1()
@@ -513,9 +639,10 @@ impl CodePane {
                             .when(i == 0 && root.start_line.is_some_and(|s| s != root.line), |row| row.child(div().text_xs().text_color(muted).child(format!("L{}–L{}", root.start_line.unwrap_or(0), root.line))))
                             .when(i == 0 && resolved, |row| row.child(tag("resolved")))
                             .child(div().flex_1())
+                            .when(own && edit.as_ref().is_none_or(|e| e.0 != c.id), |row| row.child(own_actions))
                             .when(i == 0, |row| row.child(Button::new(SharedString::from(format!("fold:{}", root.id))).xsmall().ghost().icon(IconName::ChevronUp).tooltip("Collapse this thread").on_click(fold.clone()))),
                     )
-                    .child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), c.body.clone()).selectable(true))
+                    .child(text)
                     .child(reactions),
             );
         }
@@ -568,7 +695,7 @@ impl CodePane {
         let boxed = |accent: Hsla| v_flex().m_2().gap_1().px_3().py_2().rounded_md().border_1().border_color(border).border_l_2().border_color(accent).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
         match card {
             Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(theme.font_family.clone()).child(why.clone()).into_any_element(),
-            Card::Thread { comments, open, reply } => Self::render_thread(pane, review, comments, *open, reply.clone(), cx),
+            Card::Thread { comments, open, reply, edit, confirm } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), confirm.clone(), cx),
             Card::Draft(draft) => {
                 let (review, draft_id) = (review.clone(), draft.id.clone());
                 let me = review.read(cx).me.as_ref().map(|m| m.login.clone()).unwrap_or_else(|| "you".into());
@@ -577,9 +704,19 @@ impl CodePane {
                         h_flex()
                             .gap_2()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(me))
-                            .child(div().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child(if draft.wip { "unfinished draft" } else { "draft" }))
+                            .child(div().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child(match (draft.wip, draft.kind.as_deref()) {
+                                (true, Some("note")) => "unfinished note",
+                                (true, _) => "unfinished draft",
+                                _ => "draft",
+                            }))
                             .when(draft.start_line.is_some_and(|s| s != draft.line), |row| row.child(div().text_xs().text_color(muted).child(format!("L{}–L{}", draft.start_line.unwrap_or(0), draft.line))))
                             .child(div().flex_1())
+                            .when(draft.wip, |row| {
+                                let (pane, id) = (pane.clone(), draft.id.clone());
+                                row.child(Button::new(SharedString::from(format!("wip:{id}"))).xsmall().outline().label("Continue").tooltip("Open it again to finish").on_click(move |_, window, cx| {
+                                    pane.update(cx, |this, cx| this.continue_draft(&id, window, cx)).ok();
+                                }))
+                            })
                             .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().label("Delete").tooltip("Discard this draft").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_draft(&draft_id, cx)))),
                     )
                     .child(TextView::markdown(SharedString::from(format!("body:{id}")), draft.body.clone()))
@@ -613,8 +750,15 @@ impl CodePane {
                     }
                 };
                 let (save, cancel) = (pane.clone(), pane.clone());
+                let keep = pane.clone();
                 boxed(if note { theme.magenta } else { theme.yellow })
                     .gap_2()
+                    .on_key_down(move |event, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            keep.update(cx, |this, cx| this.keep_draft(cx)).ok();
+                        }
+                    })
                     .child(
                         h_flex()
                             .gap_2()
@@ -631,7 +775,7 @@ impl CodePane {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().text_xs().text_color(muted).child(if note { "⌘↵ to add · only you see it, never posted" } else { "⌘↵ to save · posted when you submit the review" }))
+                            .child(div().flex_1().text_xs().text_color(muted).child(if note { "⌘↵ to add · esc keeps it for later" } else { "⌘↵ to save · esc keeps it for later" }))
                             .child(Button::new("compose-cancel").small().ghost().label("Cancel").on_click(move |_, _, cx| {
                                 cancel
                                     .update(cx, |this, cx| {
@@ -641,7 +785,7 @@ impl CodePane {
                                     .ok();
                             }))
                             .child(Button::new("compose-save").small().primary().label(if note { "Add note" } else { "Save draft" }).on_click(move |_, _, cx| {
-                                save.update(cx, |this, cx| this.save(cx)).ok();
+                                save.update(cx, |this, cx| this.save(false, cx)).ok();
                             })),
                     )
                     .into_any_element()

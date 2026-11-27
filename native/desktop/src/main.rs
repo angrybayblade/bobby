@@ -104,23 +104,85 @@ fn main() {
     });
 }
 
-/// Draws the window to `path` off-screen once the app has had `wait` ms to load, then quits.
+/// One thing a screenshot run does to the window before the picture.
 #[cfg(feature = "shots")]
-fn shoot(window: AnyWindowHandle, path: String, wait: u64, keys: String, cx: &mut App) {
-    let keys: &'static str = Box::leak(keys.into_boxed_str()); // parse wants text that outlives it; this runs once
-    let keystrokes: Vec<Keystroke> = keys.split_whitespace().filter_map(|key| Keystroke::parse(key).map_err(|error| eprintln!("bobby: {key} isn't a key: {error}")).ok()).collect();
+enum Step {
+    Key(Keystroke),
+    /// A click at a point of the window.
+    Click(Point<Pixels>),
+    /// Text, typed a key at a time.
+    Type(&'static str),
+    /// The wheel turned by so many pixels at a point; with ⌘ held when `zoom`.
+    Wheel(Point<Pixels>, f32, bool),
+}
+
+/// `j click:400,300 type:looks_good cmd-enter wheel:500,400,-200`: keys, clicks, text (_ for a space) and wheel.
+#[cfg(feature = "shots")]
+fn steps(script: &'static str) -> Vec<Step> {
+    let at = |text: &str| {
+        let mut n = text.split(',').filter_map(|x| x.parse::<f32>().ok());
+        (point(px(n.next().unwrap_or(0.)), px(n.next().unwrap_or(0.))), n.next().unwrap_or(0.))
+    };
+    script
+        .split_whitespace()
+        .filter_map(|word| {
+            if let Some(xy) = word.strip_prefix("click:") {
+                Some(Step::Click(at(xy).0))
+            } else if let Some(text) = word.strip_prefix("type:") {
+                Some(Step::Type(text))
+            } else if let Some(xyd) = word.strip_prefix("wheel:") {
+                Some(Step::Wheel(at(xyd).0, at(xyd).1, false))
+            } else if let Some(xyd) = word.strip_prefix("zoom:") {
+                Some(Step::Wheel(at(xyd).0, at(xyd).1, true))
+            } else {
+                Keystroke::parse(word).map(Step::Key).map_err(|error| eprintln!("bobby: {word} isn't a key: {error}")).ok()
+            }
+        })
+        .collect()
+}
+
+/// Draws the window to `path` off-screen once the app has had `wait` ms to load and `script` has been played, then
+/// quits.
+#[cfg(feature = "shots")]
+fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &mut App) {
+    let steps = steps(Box::leak(script.into_boxed_str())); // parsing wants text that outlives it; this runs once
     cx.spawn(async move |cx| {
         // A hidden window draws no frames of its own, and views start their work on a draw: draw as a shown one would.
-        for _ in 0..wait / 100 {
-            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
-            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
-        }
-        for keystroke in keystrokes {
-            cx.update_window(window, move |_, window, cx| window.dispatch_keystroke(keystroke, cx)).ok();
-            for _ in 0..4 {
+        let frames = async |cx: &mut AsyncApp, n: u64| {
+            for _ in 0..n {
                 cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
                 cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
             }
+        };
+        frames(cx, wait / 100).await;
+        for step in steps {
+            cx.update_window(window, move |_, window, cx| match step {
+                Step::Key(keystroke) => {
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+                Step::Click(position) => {
+                    let modifiers = Modifiers::default();
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+                    window.draw(cx).clear(cx);
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }), cx);
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }), cx);
+                }
+                Step::Type(text) => {
+                    for c in text.chars() {
+                        let c = if c == '_' { ' ' } else { c };
+                        let key = if c == ' ' { "space".to_string() } else { c.to_lowercase().to_string() };
+                        window.dispatch_keystroke(Keystroke { modifiers: Modifiers { shift: c.is_uppercase(), ..Default::default() }, key, key_char: Some(c.to_string()) }, cx);
+                    }
+                }
+                Step::Wheel(position, dy, zoom) => {
+                    let modifiers = Modifiers { platform: zoom, ..Default::default() };
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+                    window.draw(cx).clear(cx);
+                    window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(dy))), modifiers, touch_phase: TouchPhase::Moved, source: Default::default() }), cx);
+                }
+            })
+            .ok();
+            frames(cx, 4).await;
         }
         let image = cx.update_window(window, |_, window, cx| {
             window.draw(cx).clear(cx);

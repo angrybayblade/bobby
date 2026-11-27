@@ -136,7 +136,8 @@ pub struct ReviewView {
     flow: Entity<FlowView>,
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
-    toast: Option<(usize, String, String)>,
+    /// The note in the corner: a bold line, more under it, and whether it offers to undo a delete.
+    toast: Option<(usize, String, String, bool)>,
     toasts: usize,
     /// The pages you were on before this one, and the ones you came back from: shift-← and shift-→.
     back: Vec<String>,
@@ -161,6 +162,12 @@ impl ReviewView {
             cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
                 match change {
                     Changed::Toast(text) => this.say(String::new(), text.clone(), 6, cx),
+                    Changed::Deleted(what) => {
+                        this.say(String::new(), format!("{what}."), 8, cx);
+                        if let Some(toast) = &mut this.toast {
+                            toast.3 = true;
+                        }
+                    }
                     Changed::Focus => {
                         let r = review.read(cx);
                         let (focus, before) = (r.focus.clone(), this.seen.clone());
@@ -209,7 +216,7 @@ impl ReviewView {
     fn say(&mut self, title: String, text: String, secs: u64, cx: &mut Context<Self>) {
         self.toasts += 1;
         let id = self.toasts;
-        self.toast = Some((id, title, text));
+        self.toast = Some((id, title, text, false));
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(secs)).await;
@@ -401,6 +408,8 @@ impl ReviewView {
         };
         let progress = review.progress();
         let core = review.get(&review.focus).map(|p| (p.ci, review.core_progress(p.ci)));
+        let raised = l.raised;
+        let bar = move |w: f32, done: usize, total: usize, fill: Hsla| div().flex_none().w(px(w)).h(px(4.)).rounded(px(2.)).bg(raised).child(div().h_full().rounded(px(2.)).bg(fill).w(relative(if total == 0 { 1. } else { done as f32 / total as f32 })));
         let update = review.update.clone();
         let review_id = review.id.clone();
         let drafts = review.ready_drafts().len();
@@ -466,7 +475,8 @@ impl ReviewView {
                     .detach();
                 }))
             }))
-            .children(core.map(|(ci, (done, total))| div().flex_none().text_size(px(13.)).text_color(l.muted).child(format!("core {}  {done}/{total}", ci + 1))))
+            .children(core.map(|(ci, (done, total))| h_flex().flex_none().gap(px(8.)).text_size(px(13.)).text_color(l.muted).child(format!("core {}", ci + 1)).child(bar(56., done, total, l.muted)).child(format!("{done}/{total}"))))
+            .child(bar(140., progress.done, progress.total, l.signal))
             .child(div().flex_none().text_size(px(13.)).text_color(l.muted).child(if progress.mins > 0 && progress.done < progress.total { format!("{}/{} · ~{}m", progress.done, progress.total, progress.mins) } else { format!("{}/{}", progress.done, progress.total) }))
             .child(seg("views", views, &l, move |id, _, cx| model.update(cx, |r, cx| r.set_view(id, cx))))
             .when(drafts > 0, |bar| bar.child(div().id("drafts").cursor_pointer().child(pill(format!("{drafts} draft{} · s", if drafts == 1 { "" } else { "s" }), true, &l)).on_click(cx.listener(|this, _, window, cx| dialogs::Submit::open(this.review.clone(), window, cx)))))
@@ -532,7 +542,7 @@ impl ReviewView {
             );
         }
         bar.child(div().flex_1())
-            .children(review.state.note.clone().map(|note| {
+            .children(review.state.note.clone().filter(|note| !note.trim().is_empty()).map(|note| {
                 let short: String = note.chars().take(48).collect();
                 div().id("parked").flex_none().max_w(px(320.)).truncate().cursor_pointer().text_color(l.muted).child(format!("📌 {short}{}", if note.chars().count() > 48 { "…" } else { "" })).on_click(cx.listener(|this, _, window, cx| dialogs::Park::open(this.review.clone(), window, cx)))
             }))
@@ -855,7 +865,7 @@ impl Render for ReviewView {
                     .when(tree && right, |row| row.child(self.file_tree(cx))),
             )
             .child(self.key_hints(cx))
-            .children(self.toast.clone().map(|(_, title, text)| {
+            .children(self.toast.clone().map(|(_, title, text, undo)| {
                 v_flex()
                     .absolute()
                     .bottom(px(52.))
@@ -872,6 +882,13 @@ impl Render for ReviewView {
                     .text_size(px(14.))
                     .when(!title.is_empty(), |toast| toast.child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
                     .when(!text.is_empty(), |toast| toast.child(div().text_color(l.muted).child(text)))
+                    .when(undo, |toast| {
+                        toast.child(Button::new("undo").small().outline().label("Undo").on_click(cx.listener(|this, _, _, cx| {
+                            this.toast = None;
+                            this.review.update(cx, |r, cx| r.undo_delete(cx));
+                            cx.notify();
+                        })))
+                    })
             }))
     }
 }
