@@ -8,7 +8,9 @@ snap=$(mktemp -d)
 trap 'rm -rf "$snap"' EXIT
 git checkout-index -a --prefix="$snap/"
 [ -d "$root/node_modules" ] && ln -s "$root/node_modules" "$snap/node_modules"
-if ! (cd "$snap" && sh "$root/scripts/check.sh"); then
+# Without git's own variables: in a linked worktree a hook has GIT_DIR, which would point any git command the tests
+# run (in their own throwaway repos) at this one.
+if ! (cd "$snap" && unset $(git rev-parse --local-env-vars) && sh "$root/scripts/check.sh"); then
   echo "✗ staged snapshot fails scripts/check.sh: every commit must build (COMMITS.md §2)" >&2
   exit 1
 fi
