@@ -1,6 +1,9 @@
 //! The window's root: the home page, a review being built, or a review.
 use crate::api::{Asked, Building, Client, OpenError};
+use crate::api::Session;
 use crate::home::HomeView;
+use crate::model::Review;
+use crate::review::ReviewView;
 use crate::Launch;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -13,6 +16,7 @@ enum Screen {
     Home(Entity<HomeView>),
     /// A review the server is building: what it says of its progress, or why it failed.
     Opening { id: Option<String>, title: String, building: Building, error: Option<String> },
+    Review(Entity<ReviewView>),
 }
 
 pub struct Bobby {
@@ -82,11 +86,33 @@ impl Bobby {
                 };
                 match asked {
                     Ok(Asked::Ready(graph)) => {
-                        // The review screen comes with the review model; until then, say what arrived.
-                        let files = graph.files.len();
-                        this.update(cx, |this, cx| {
-                            if this.turn == turn {
-                                this.fail(format!("Loaded {files} files. The review screen isn't built yet."), cx);
+                        let session = {
+                            let (client, id) = (client.clone(), id.clone());
+                            cx.background_spawn(async move { client.review::<Session>(&id, "session") }).await
+                        };
+                        this.update_in(cx, |this, window, cx| {
+                            if this.turn != turn {
+                                return;
+                            }
+                            match session {
+                                Ok(session) => {
+                                    crate::theme::apply(this.launch.theme.as_deref().unwrap_or_else(|| crate::model::setting(&session.settings, "theme", "system")), Some(window), cx);
+                                    let (client, launch, id) = (this.client.clone(), this.launch.clone(), id.clone());
+                                    let review = cx.new(|cx| {
+                                        let mut review = Review::new(id, client, *graph, session, cx);
+                                        if let Some(view) = launch.view {
+                                            review.view = view;
+                                        }
+                                        if let Some(level) = launch.level {
+                                            review.level = level.min(2);
+                                        }
+                                        review
+                                    });
+                                    let bobby = cx.weak_entity();
+                                    this.screen = Screen::Review(cx.new(|cx| ReviewView::new(review, bobby, window, cx)));
+                                    cx.notify();
+                                }
+                                Err(error) => this.fail(error, cx),
                             }
                         })
                         .ok();
@@ -219,6 +245,7 @@ impl Render for Bobby {
         let body = match &self.screen {
             Screen::Home(home) => home.clone().into_any_element(),
             Screen::Opening { id, title, building, error } => self.render_opening(id, title, building, error, cx),
+            Screen::Review(review) => review.clone().into_any_element(),
         };
         div().size_full().bg(cx.theme().background).text_color(cx.theme().foreground).font_family(cx.theme().font_family.clone()).child(body)
     }

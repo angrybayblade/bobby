@@ -8,6 +8,8 @@
 mod api;
 mod app;
 mod home;
+mod model;
+mod review;
 mod theme;
 
 use gpui_kit::*;
@@ -61,6 +63,7 @@ fn main() {
         theme::apply(launch.theme.as_deref().unwrap_or("system"), None, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        review::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -91,7 +94,11 @@ fn main() {
 #[cfg(feature = "shots")]
 fn shoot(window: AnyWindowHandle, path: String, wait: u64, cx: &mut App) {
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+        // A hidden window draws no frames of its own, and views start their work on a draw: draw as a shown one would.
+        for _ in 0..wait / 100 {
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
+        }
         let image = cx.update_window(window, |_, window, cx| {
             window.draw(cx).clear(cx);
             window.render_to_image()
