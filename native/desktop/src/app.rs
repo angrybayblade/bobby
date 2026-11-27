@@ -166,12 +166,6 @@ impl Bobby {
                     }
                     Ok(Asked::Closed(known)) if !asked_to_open => {
                         asked_to_open = true;
-                        // Asking the server to open a review by id builds it with Claude: not from a screenshot run.
-                        let shot = this.read_with(cx, |this, _| this.launch.shot.is_some()).unwrap_or(false);
-                        if shot {
-                            this.update(cx, |this, cx| this.fail("A screenshot run doesn't open reviews the server isn't holding: open it first, without Claude.".into(), cx)).ok();
-                            return;
-                        }
                         if !known && !confirmed {
                             this.update(cx, |this, cx| {
                                 if this.turn == turn {
@@ -180,6 +174,12 @@ impl Bobby {
                                 }
                             })
                             .ok();
+                            return;
+                        }
+                        // Asking the server to open a review by id builds it with Claude: not from a screenshot run.
+                        let shot = this.read_with(cx, |this, _| this.launch.shot.is_some()).unwrap_or(false);
+                        if shot {
+                            this.update(cx, |this, cx| this.fail("A screenshot run doesn't open reviews the server isn't holding: open it first, without Claude.".into(), cx)).ok();
                             return;
                         }
                         let (client, id) = (client.clone(), id.clone());

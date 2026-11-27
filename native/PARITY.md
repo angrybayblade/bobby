@@ -17,14 +17,14 @@ something this list missed; a line is never reworded to pass.
 - [x] Repo and author filters
 - [x] Stale lists first, then fresh; refresh button
 - [x] Arrow keys move, enter opens
-- [~] `/` focuses the search; `o` opens on GitHub
+- [x] `/` focuses the search; `o` opens on GitHub
 - [x] Row menu (open, open on GitHub, copy links)
 - [x] Tags: approved, open, draft
 - [~] Lists refresh every 3 minutes, and recents on window focus
 - [~] gh setup offer and dialog (install, sign in)
 - [~] SSH retry card when HTTPS clone fails
 - [x] Build screen with steps, elapsed, back home and try again
-- [~] "Open this review?" card for a review never opened
+- [x] "Open this review?" card for a review never opened
 - [x] Update pill when a release is out
 - [x] Brand logo
 
@@ -64,7 +64,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Settings: every row of the web dialog (style, font, size, spacing, motion, hints, edges, timebox, rabbit, drift, updates)
 - [x] Help sheet with every key
 - [x] Keys editor (rebind, reset)
-- [~] Notes dialog: PR notes, add, delete, jump to code notes
+- [x] Notes dialog: PR notes, add, delete, jump to code notes
 - [x] Park a thought
 - [x] Command palette: commands, cores, files, pages
 - [~] Command palette: other PRs, recent items first, typed PR links
@@ -87,7 +87,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Inline and split layouts; syntax colours; word-level emphasis
 - [x] Hunk header reads `L<n> · <context>` with its own +a −d
 - [~] Coloured bar beside changed, selected and current rows
-- [~] Context expansion (whole file, folded) — the web's is 12 lines per click
+- [x] Context expansion (whole file, folded) — the web's is 12 lines per click
 - [x] Folding of long blocks
 - [~] Low-signal page collapsed with reasons
 - [x] Why a page is here (outside file viewers)
@@ -157,7 +157,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Rail: cores with progress dots; the open core's tree with via and band
 - [x] Overview, core story with the focused step's code, page
 - [x] Arrow keys; f hides the rail
-- [~] Folding of long child lists; rail scrolls to the current row
+- [x] Folding of long child lists; rail scrolls to the current row
 
 ## Lens (§4.5)
 - [x] Overview cards; ring with neighbours, focus card, orbit
@@ -169,7 +169,7 @@ something this list missed; a line is never reworded to pass.
 - [x] "Since your last review"
 - [~] Stacks: crumb, dialog, define, retarget, notes on code
 - [x] Viewed files sent to GitHub
-- [~] Viewed state read from GitHub on load
+- [x] Viewed state read from GitHub on load
 - [x] Theme: system, dark, light
 - [~] Palettes warm and silverpoint; fonts; text size; word spacing; motion
 - [x] Onboarding / welcome
