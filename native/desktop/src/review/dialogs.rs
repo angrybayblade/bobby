@@ -465,6 +465,102 @@ pub fn open_help(window: &mut Window, cx: &mut App) {
     });
 }
 
+// ── Commits ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Which of the PR's commits to review: one, or everything between two.
+pub struct Commits {
+    review: Entity<Review>,
+    bobby: WeakEntity<crate::app::Bobby>,
+    lo: usize,
+    hi: usize,
+    /// The commit a first click chose: a second click makes a range with it.
+    anchor: Option<usize>,
+}
+
+/// A range as the crumb says it: `abcd`, or `abcd...ef01`.
+pub fn range_text(first: &str, last: &str) -> String {
+    let short = |sha: &str| sha.chars().take(4).collect::<String>();
+    if first == last { short(first) } else { format!("{}...{}", short(first), short(last)) }
+}
+
+impl Commits {
+    pub fn open(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
+        let (n, span) = {
+            let r = review.read(cx);
+            (r.commits.len(), r.span())
+        };
+        if n == 0 {
+            return review.update(cx, |_, cx| cx.emit(Changed::Toast("Couldn't read this PR's commits.".into())));
+        }
+        let (lo, hi) = span.unwrap_or((0, n - 1));
+        let view = cx.new(|_| Self { review, bobby, lo, hi, anchor: None });
+        open("Commits", 680., view, None, window, cx);
+    }
+
+    fn pick(&mut self, i: usize, shift: bool, cx: &mut Context<Self>) {
+        match self.anchor.or(shift.then_some(self.lo)) {
+            None => (self.lo, self.hi, self.anchor) = (i, i, Some(i)),
+            Some(from) => (self.lo, self.hi, self.anchor) = (from.min(i), from.max(i), None),
+        }
+        cx.notify();
+    }
+
+    fn review_them(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let r = self.review.read(cx);
+        let (commits, url) = (&r.commits, r.graph.pr.url.clone());
+        let n = commits.len();
+        let (arg, text) = if all || (self.lo == 0 && self.hi == n - 1) {
+            (url, format!("all {n} commits"))
+        } else if self.lo == self.hi {
+            (format!("{url}/changes/{}", commits[self.lo].sha), range_text(&commits[self.lo].sha, &commits[self.lo].sha))
+        } else {
+            (format!("{url}/changes/{}..{}", commits[self.lo].parent, commits[self.hi].sha), range_text(&commits[self.lo].sha, &commits[self.hi].sha))
+        };
+        window.close_dialog(cx);
+        self.bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": arg }), format!("Opening {text}…"), window, cx)).ok();
+    }
+}
+
+impl Render for Commits {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = crate::ui::look(cx);
+        let r = self.review.read(cx);
+        let same = r.span() == Some((self.lo, self.hi));
+        let n = r.commits.len();
+        let label = format!("Review {}", range_text(&r.commits[self.lo].sha, &r.commits[self.hi].sha));
+        v_flex()
+            .gap_3()
+            .child(div().text_sm().text_color(l.muted).child("Click a commit to review it alone. Click another to review everything between the two."))
+            .child(v_flex().id("commits").max_h(px(420.)).overflow_y_scrollbar().children(r.commits.iter().enumerate().map(|(i, c)| {
+                let on = i >= self.lo && i <= self.hi;
+                h_flex()
+                    .id(("commit", i))
+                    .gap_3()
+                    .px_2()
+                    .py_1p5()
+                    .border_l_2()
+                    .border_color(if on { l.signal } else { l.bg })
+                    .when(on, |row| row.bg(l.signal_soft))
+                    .hover(|row| row.bg(l.raised))
+                    .cursor_pointer()
+                    .text_sm()
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.pick(i, event.modifiers().shift, cx)))
+                    .child(div().flex_none().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(c.sha.chars().take(4).collect::<String>()))
+                    .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
+                    .when(c.merge, |row| row.child(div().flex_none().px_1p5().rounded_full().border_1().border_color(l.line).text_xs().text_color(l.muted).child("merge")))
+                    .child(div().flex_none().text_xs().text_color(l.muted).child(format!("{} · {}", c.author, ago(&c.at))))
+            })))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("all").label(format!("All {n}")).on_click(cx.listener(|this, _, window, cx| this.review_them(true, window, cx))))
+                    .child(Button::new("review").primary().label(label).disabled(same).on_click(cx.listener(|this, _, window, cx| this.review_them(false, window, cx)))),
+            )
+    }
+}
+
 // ── Command palette ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// What choosing a row of the palette does.
@@ -478,6 +574,8 @@ enum Run {
     NextUnreviewed,
     Entry,
     Home,
+    Commits,
+    Since,
 }
 
 /// ⌘K: every command, core, file and page, searched as you type.
@@ -502,6 +600,12 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             ("Zoom: Core".into(), "level".into(), Run::Level(1)),
             ("Zoom: Page".into(), "level details".into(), Run::Level(2)),
         ];
+        if !r.graph.pr.local() {
+            commands.push(("Choose commits to review…".into(), "one of this PR's commits, or a range of them".into(), Run::Commits));
+        }
+        if let Some(since) = &r.since {
+            commands.push(("Review changes since your last review".into(), format!("{} commit{} since {}: just what they changed", since.commits, if since.commits == 1 { "" } else { "s" }, since.at.get(..10).unwrap_or("")), Run::Since));
+        }
         for (id, name, hint) in super::VIEWS.iter().filter(|v| v.0 != r.view && (v.0 != "conversation" || !r.graph.pr.local())) {
             commands.push((format!("Switch to {name}"), hint.to_string(), Run::View(id)));
         }
@@ -595,6 +699,11 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                             r.set_focus(&pid, Some(1), cx)
                         }
                     }),
+                    Run::Commits => {
+                        let (review, bobby) = (review.clone(), bobby.clone());
+                        window.defer(cx, move |window, cx| Commits::open(review, bobby, window, cx));
+                    }
+                    Run::Since => open_since(&review, &bobby, window, cx),
                     Run::Home => {
                         bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
                     }
@@ -612,4 +721,10 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             }))
         })
     });
+}
+
+/// Opens a review of just the commits since your last review on GitHub.
+pub fn open_since(review: &Entity<Review>, bobby: &WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
+    let Some(since) = review.read(cx).since.clone() else { return };
+    bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": since.arg }), format!("Opening the {} commit{} since your review…", since.commits, if since.commits == 1 { "" } else { "s" }), window, cx)).ok();
 }

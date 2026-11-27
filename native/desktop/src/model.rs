@@ -69,6 +69,10 @@ pub struct Review {
     pub level: u8,
     pub view: String,
     pub update: Option<Update>,
+    /// The whole PR's commits, oldest first, once read.
+    pub commits: Vec<PrCommit>,
+    /// What's new since your last review on GitHub, if there's any.
+    pub since: Option<Since>,
     discussion_at: f64,
     saving_position: usize,
     /// What was last deleted, for undoing it.
@@ -114,6 +118,8 @@ impl Review {
             level: 0,
             view: String::new(),
             update: None,
+            commits: Vec::new(),
+            since: None,
             discussion_at: 0.,
             saving_position: 0,
             deleted: None,
@@ -130,6 +136,7 @@ impl Review {
         review.level = if entry.is_some() { 1 } else if resume.is_some() { review.state.last_level.unwrap_or(2).min(2) } else { 0 };
         review.focus = entry.or(resume).or_else(|| review.ix.walk.iter().find(|p| p.as_str() != DONE && !review.is_reviewed(p)).cloned()).unwrap_or_else(|| review.ix.walk[0].clone());
         review.poll(cx);
+        review.read_github(cx);
         review
     }
 
@@ -714,6 +721,75 @@ impl Review {
             }
         })
         .detach();
+    }
+
+    /// After opening: the PR's commits, what's new since your review, and the files GitHub has as viewed (which
+    /// count as reviewed here too).
+    fn read_github(&mut self, cx: &mut Context<Self>) {
+        if self.graph.pr.local() {
+            return;
+        }
+        #[derive(serde::Deserialize)]
+        struct Commits {
+            #[serde(default)]
+            commits: Vec<PrCommit>,
+        }
+        #[derive(serde::Deserialize)]
+        struct SinceAnswer {
+            since: Option<Since>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Viewed {
+            #[serde(default)]
+            files: HashMap<String, String>,
+        }
+        let (client, id, whole) = (self.client.clone(), self.id.clone(), self.graph.pr.commit.is_none());
+        cx.spawn(async move |this, cx| {
+            let (c, i) = (client.clone(), id.clone());
+            if let Ok(answer) = cx.background_spawn(async move { c.review::<Commits>(&i, "commits") }).await {
+                this.update(cx, |this, cx| {
+                    this.commits = answer.commits;
+                    cx.notify();
+                })
+                .ok();
+            }
+            if !whole {
+                return;
+            }
+            let (c, i) = (client.clone(), id.clone());
+            if let Ok(answer) = cx.background_spawn(async move { c.review::<SinceAnswer>(&i, "since") }).await {
+                this.update(cx, |this, cx| {
+                    this.since = answer.since;
+                    cx.notify();
+                })
+                .ok();
+            }
+            if let Ok(answer) = cx.background_spawn(async move { client.review::<Viewed>(&id, "viewed") }).await {
+                this.update(cx, |this, cx| {
+                    let mut keys: Vec<String> = answer.files.iter().filter(|(_, state)| state.as_str() == "VIEWED").flat_map(|(path, _)| this.file_pages(path)).flat_map(|pid| this.mark_keys(&pid)).filter(|key| !this.state.marks.contains_key(key)).collect();
+                    keys.sort();
+                    keys.dedup();
+                    this.mark_all(keys, Some("reviewed"), cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The commits this review covers, as places in `commits`: all of them, one, or a range.
+    pub fn span(&self) -> Option<(usize, usize)> {
+        let n = self.commits.len();
+        if n == 0 {
+            return None;
+        }
+        let Some(commit) = &self.graph.pr.commit else { return Some((0, n - 1)) };
+        let hi = self.commits.iter().position(|c| c.sha == commit.sha)?;
+        match &commit.from {
+            None => Some((hi, hi)),
+            Some(from) if *from == self.commits[0].parent => Some((0, hi)),
+            Some(from) => self.commits.iter().position(|c| c.sha == *from).filter(|before| *before < hi).map(|before| (before + 1, hi)),
+        }
     }
 
     // ── Keeping current ─────────────────────────────────────────────────────────────────────────────────────────────

@@ -630,6 +630,8 @@ pub struct Conversation {
 pub struct PrCommit {
     pub sha: String,
     #[serde(default)]
+    pub parent: String,
+    #[serde(default)]
     pub subject: String,
     #[serde(default)]
     pub author: String,
@@ -642,6 +644,8 @@ pub struct PrCommit {
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Since {
     pub sha: String,
+    #[serde(default)]
+    pub at: String,
     #[serde(default)]
     pub commits: u32,
     pub arg: String,

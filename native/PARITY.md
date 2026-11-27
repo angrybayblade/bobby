@@ -37,7 +37,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Switches for tests, generated, unchanged, with tooltips
 - [~] Notes button (with count), file-tree button, settings button
 - [~] Refresh pill for new commits, branch switched, restacked
-- [ ] "Since your review" pill
+- [~] "Since your review" pill
 - [ ] Language-server chips and their card
 - [x] Crumbs: PR, commit range, core, page; click sets the level
 - [x] Layout switch and level meter
@@ -165,11 +165,11 @@ something this list missed; a line is never reworded to pass.
 - [~] Click neighbour, orbit dot, focus card
 
 ## Other (§8)
-- [ ] Commits picker and commit-range reviews
-- [ ] "Since your last review"
+- [~] Commits picker and commit-range reviews
+- [~] "Since your last review"
 - [ ] Stacks: crumb, dialog, define, retarget, notes on code
 - [x] Viewed files sent to GitHub
-- [ ] Viewed state read from GitHub on load
+- [~] Viewed state read from GitHub on load
 - [x] Theme: system, dark, light
 - [ ] Palettes warm and silverpoint; fonts; text size; word spacing; motion
 - [ ] Onboarding / welcome

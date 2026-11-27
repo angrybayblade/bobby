@@ -205,6 +205,7 @@ impl ReviewView {
                 "park" => dialogs::Park::open(review, window, cx),
                 "settings" => dialogs::Settings::open(review, window, cx),
                 "palette" => dialogs::open_palette(review, bobby, window, cx),
+                "commits" => dialogs::Commits::open(review, bobby, window, cx),
                 _ => dialogs::open_help(window, cx),
             });
         }
@@ -475,6 +476,9 @@ impl ReviewView {
                     .detach();
                 }))
             }))
+            .children(review.since.clone().map(|since| {
+                div().id("since").cursor_pointer().child(pill(format!("Since your review · {} commit{}", since.commits, if since.commits == 1 { "" } else { "s" }), false, &l)).on_click(cx.listener(|this, _, window, cx| dialogs::open_since(&this.review, &this.bobby, window, cx)))
+            }))
             .children(core.map(|(ci, (done, total))| h_flex().flex_none().gap(px(8.)).text_size(px(13.)).text_color(l.muted).child(format!("core {}", ci + 1)).child(bar(56., done, total, l.muted)).child(format!("{done}/{total}"))))
             .child(bar(140., progress.done, progress.total, l.signal))
             .child(div().flex_none().text_size(px(13.)).text_color(l.muted).child(if progress.mins > 0 && progress.done < progress.total { format!("{}/{} · ~{}m", progress.done, progress.total, progress.mins) } else { format!("{}/{}", progress.done, progress.total) }))
@@ -506,8 +510,14 @@ impl ReviewView {
         let pr = &review.graph.pr;
         // Each crumb: the level it goes to, a mark before it, and what it says.
         let mut crumbs: Vec<(u8, Option<AnyElement>, String, bool)> = vec![(0, None, if pr.local() { format!("{} ⎇ {}", pr.repo, pr.branch.clone().unwrap_or_default()) } else { format!("{} #{}", pr.repo, pr.number) }, false)];
-        if !pr.local() && pr.base_sha.len() >= 4 && pr.head_sha.len() >= 4 {
-            crumbs.push((0, None, format!("{}...{}", &pr.base_sha[..4], &pr.head_sha[..4]), true));
+        // The commits under review: click to choose others.
+        let range = match (review.span(), &pr.commit) {
+            (Some((lo, hi)), _) => Some(dialogs::range_text(&review.commits[lo].sha, &review.commits[hi].sha)),
+            (None, Some(commit)) => Some(dialogs::range_text(commit.from.as_deref().unwrap_or(&commit.sha), &commit.sha)),
+            _ => None,
+        };
+        if let (false, Some(range)) = (pr.local(), range) {
+            crumbs.push((9, None, range, true));
         }
         match review.get(&review.focus) {
             Some(placed) => {
@@ -536,7 +546,12 @@ impl ReviewView {
                     .when(here, |c| c.font_weight(FontWeight::SEMIBOLD))
                     .when(mono, |c| c.font_family(l.mono.clone()).text_size(px(12.)))
                     .hover(|c| c.text_color(l.text))
-                    .on_click(cx.listener(move |this, _, _, cx| this.review.update(cx, |r, cx| r.set_level(to, cx))))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if to == 9 {
+                            return dialogs::Commits::open(this.review.clone(), this.bobby.clone(), window, cx);
+                        }
+                        this.review.update(cx, |r, cx| r.set_level(to, cx))
+                    }))
                     .children(mark)
                     .child(div().truncate().child(text)),
             );
