@@ -1206,7 +1206,7 @@ impl CodePane {
         // The page's own notes (its why, the stack's) stay: they're about the page, not the code folded away.
         annotations.retain(|a| {
             let id = a.id().to_string();
-            id.starts_with("why:") || id.starts_with("stack:") || !self.diff.read(cx).is_file_collapsed(a.path())
+            id.starts_with("why:") || id.starts_with("stack:") || id.starts_with("outdated:") || !self.diff.read(cx).is_file_collapsed(a.path())
         });
         let cards = Rc::new(cards);
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());

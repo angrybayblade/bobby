@@ -113,7 +113,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Resolved threads collapsed; C collapses all
 - [x] Per-file comment toggle; "Show more" on long bodies
 - [x] Whole-file threads section; file notes section and composer
-- [~] Outdated threads button → Conversation
+- [x] Outdated threads button → Conversation
 - [x] Pending-review comments tagged, no footer
 - [x] Undo after deleting a draft or note
 - [~] New-comment toast
