@@ -111,6 +111,8 @@ enum Step {
     Key(Keystroke),
     /// A click at a point of the window; with ⌘ held, and shift too.
     Click(Point<Pixels>, bool, bool),
+    /// Times frames while the canvas pans, zooms, or glides after a key: `bench:pan`, `bench:zoom`, `bench:key:j`.
+    Bench(&'static str),
     /// Nothing, for a while: for what's saved a moment after the last thing done.
     Wait,
     /// A click with the right button, and a double click.
@@ -136,6 +138,8 @@ fn steps(script: &'static str) -> Vec<Step> {
         .filter_map(|word| {
             if let Some(xy) = word.strip_prefix("click:") {
                 Some(Step::Click(at(xy).0, false, false))
+            } else if let Some(what) = word.strip_prefix("bench:") {
+                Some(Step::Bench(what))
             } else if word == "wait" {
                 Some(Step::Wait)
             } else if let Some(xy) = word.strip_prefix("rclick:") {
@@ -179,7 +183,12 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
         };
         frames(cx, wait / 100).await;
         for step in steps {
+            if let Step::Bench(what) = step {
+                bench(window, what, cx).await;
+                continue;
+            }
             cx.update_window(window, move |_, window, cx| match step {
+                Step::Bench(_) => {}
                 Step::Key(keystroke) => {
                     window.dispatch_keystroke(keystroke, cx);
                 }
@@ -247,6 +256,41 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// Sixty frames of one kind of movement, each drawn and timed: what a frame costs to lay out and paint. It leaves
+/// out the GPU's own work, which a hidden window doesn't do.
+#[cfg(feature = "shots")]
+async fn bench(window: AnyWindowHandle, what: &'static str, cx: &mut AsyncApp) {
+    let at = point(px(700.), px(400.));
+    let mut times: Vec<f64> = Vec::new();
+    if let Some(key) = what.strip_prefix("key:") {
+        // A key that moves the camera: frames are drawn as fast as they come until it has been still a while.
+        let Ok(keystroke) = Keystroke::parse(key) else { return };
+        cx.update_window(window, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).ok();
+        for _ in 0..40 {
+            cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+            let start = std::time::Instant::now();
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
+            times.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+    } else {
+        for i in 0..60 {
+            let zoom = what == "zoom";
+            let dy = if zoom { if i < 30 { -4. } else { 4. } } else if i < 30 { -14. } else { 14. };
+            let modifiers = Modifiers { platform: zoom, ..Default::default() };
+            let start = std::time::Instant::now();
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(if zoom { 0. } else { dy }), px(dy))), modifiers, touch_phase: TouchPhase::Moved, source: Default::default() }), cx);
+                window.draw(cx).clear(cx);
+            })
+            .ok();
+            times.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = times.len();
+    println!("bench {what}: median {:.1} ms · p90 {:.1} ms · max {:.1} ms · {n} frames", times[n / 2], times[n * 9 / 10], times[n - 1]);
 }
 
 #[cfg(not(feature = "shots"))]
