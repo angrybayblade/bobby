@@ -161,8 +161,8 @@ something this list missed; a line is never reworded to pass.
 
 ## Lens (§4.5)
 - [x] Overview cards; ring with neighbours, focus card, orbit
-- [ ] Connectors and edge labels; slide on focus change
-- [~] Click neighbour, orbit dot, focus card
+- [~] Connectors and edge labels; slide on focus change
+- [x] Click neighbour, orbit dot, focus card
 
 ## Other (§8)
 - [~] Commits picker and commit-range reviews

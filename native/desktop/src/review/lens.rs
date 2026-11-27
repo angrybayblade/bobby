@@ -8,6 +8,10 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+/// A neighbour card's height: with its reason, and without it at the page level.
+const CARD: f32 = 84.;
+const CARD_PAGED: f32 = 38.;
+
 pub struct LensView {
     review: Entity<Review>,
     page: Entity<CodePane>,
@@ -88,6 +92,10 @@ impl LensView {
                 .id(SharedString::from(format!("nb:{pid}")))
                 .w_full()
                 .max_w(px(320.))
+                // A fixed height, so the connectors know where each card's middle is.
+                .h(px(if review.level < 2 { CARD } else { CARD_PAGED }))
+                .flex_none()
+                .overflow_hidden()
                 .gap_0p5()
                 .p_2()
                 .rounded_md()
@@ -206,7 +214,42 @@ impl Render for LensView {
                     )
                     .when(!paged, |card| card.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.page.clone()))),
             );
+        // Connectors: from each card on the left into the focus card, and out of it to each on the right.
+        let valid = |edges: &[&GEdge], upstream: bool| edges.iter().filter(|e| review.get(if upstream { &e.from } else { &e.to }).is_some()).count();
+        let (ups, downs) = (valid(&up, true), valid(&down, false));
+        let (card, line) = (if paged { CARD_PAGED } else { CARD }, muted.opacity(0.7));
+        let wires = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let w = f32::from(bounds.size.width);
+                // The columns: 24 of padding, 300 of cards, 24 of gap, on each side; the focus card between.
+                let (left, right, focus_y) = (324., w - 324., 78.);
+                let top = 16. + if paged { 0. } else { 32. } + 23.;
+                let draw = |from: (f32, f32), to: (f32, f32), window: &mut Window| {
+                    let mid = (from.0 + to.0) / 2.;
+                    let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+                    let mut path = PathBuilder::stroke(px(1.5));
+                    path.move_to(at(from.0, from.1));
+                    path.cubic_bezier_to(at(to.0, to.1), at(mid, from.1), at(mid, to.1));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, line);
+                    }
+                };
+                for i in 0..ups {
+                    draw((left, top + i as f32 * (card + 8.) + card / 2.), (left + 24., focus_y), window);
+                }
+                for i in 0..downs {
+                    draw((right - 24., focus_y), (right, top + i as f32 * (card + 8.) + card / 2.), window);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         let ring = h_flex()
+            .relative()
+            .child(wires)
             .w_full()
             .when(!paged, |ring| ring.flex_1().min_h_0())
             .items_start()
