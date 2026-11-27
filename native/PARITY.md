@@ -85,7 +85,7 @@ something this list missed; a line is never reworded to pass.
 ## Code page (§5)
 - [x] Sections per page with title, stat, reviewed box
 - [x] Inline and split layouts; syntax colours; word-level emphasis
-- [ ] Hunk header reads `L<n> · <context>` with its own +a −d
+- [x] Hunk header reads `L<n> · <context>` with its own +a −d
 - [ ] Coloured bar beside changed, selected and current rows
 - [~] Context expansion (whole file, folded) — the web's is 12 lines per click
 - [ ] Folding of long blocks

@@ -22,6 +22,19 @@ pub struct Section {
     pub key: SharedString,
     pub pid: String,
     pub path: String,
+    /// Its hunks' headings, in order; none when the file is shown whole.
+    pub hunks: Vec<HunkHead>,
+}
+
+/// What heads a hunk: the line it starts at, the function it's in, what it adds and removes, and the line before
+/// it in the viewer (the last of the hunk above), which its heading is drawn under; none for a section's first.
+#[derive(Clone)]
+pub struct HunkHead {
+    line: u32,
+    context: String,
+    added: usize,
+    removed: usize,
+    after: Option<(DiffSide, u32)>,
 }
 
 /// A comment or note being written under a line.
@@ -60,6 +73,8 @@ enum Card {
     FileNote(Entity<TextareaState>),
     /// What to do with the lines you've selected: how many they are.
     Selection(usize),
+    /// A hunk's heading.
+    Hunk(HunkHead),
 }
 
 pub struct CodePane {
@@ -115,7 +130,7 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
     let mut out = Vec::new();
     if let Some(GNode::Context { location, snippet, .. }) = review.node_of(pid) {
         let key: SharedString = format!("{pid}/{}", location.path).into();
-        let section = Section { key: key.clone(), pid: pid.into(), path: location.path.clone() };
+        let section = Section { key: key.clone(), pid: pid.into(), path: location.path.clone(), hunks: Vec::new() };
         match whole.get(&location.path) {
             Some(lines) => out.push((section, DiffFile::unchanged(key, &lines.join("\n")))),
             None => out.push((section, DiffFile::excerpts(key, [(snippet.start as usize, snippet.lines.join("\n").as_str())]))),
@@ -139,6 +154,20 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
                 patch.push('\n');
             }
         };
+        let mut heads: Vec<HunkHead> = Vec::new();
+        if !whole.contains_key(file) {
+            let mut after = None;
+            for hunk in &hunks {
+                heads.push(HunkHead {
+                    line: if hunk.new_start > 0 { hunk.new_start } else { hunk.old_start },
+                    context: hunk.header.splitn(3, "@@").nth(2).unwrap_or("").trim().to_string(),
+                    added: hunk.lines.iter().filter(|l| l.t == "+").count(),
+                    removed: hunk.lines.iter().filter(|l| l.t == "-").count(),
+                    after,
+                });
+                after = hunk.lines.last().and_then(|l| if l.t == "-" { l.o.map(|o| (DiffSide::Original, o)) } else { l.n.map(|n| (DiffSide::Modified, n)) });
+            }
+        }
         match whole.get(file) {
             // One hunk from the first line to the last: the file's own lines between the changes.
             Some(lines) => {
@@ -180,7 +209,7 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
             }
         }
         match DiffFile::parse(&patch) {
-            Ok(files) => out.extend(files.into_iter().map(|f| (Section { key: f.path().clone(), pid: pid.into(), path: file.to_string() }, f))),
+            Ok(files) => out.extend(files.into_iter().map(|f| (Section { key: f.path().clone(), pid: pid.into(), path: file.to_string(), hunks: heads.clone() }, f))),
             Err(error) => eprintln!("bobby: {file} didn't read as a diff: {error:?}"),
         }
     }
@@ -559,6 +588,15 @@ impl CodePane {
                 None => add(format!("n:{}", note.id), None, self.sections.values().find(|s| &s.path == path).map(|s| s.key.clone()), Card::Note(note.clone())),
             }
         }
+        // Each hunk under its heading: where it starts, the function it's in, what it changes. Last of what sits
+        // over a hunk, so it's the nearest thing to its code.
+        for file in self.diff.read(cx).files() {
+            let Some(section) = self.sections.get(file.path()) else { continue };
+            for (i, head) in section.hunks.iter().enumerate() {
+                let at = head.after.map(|(side, line)| DiffLinePosition::new(section.key.clone(), side, line as usize));
+                add(format!("hunk:{}:{i}", section.key), at.clone(), at.is_none().then(|| section.key.clone()), Card::Hunk(head.clone()));
+            }
+        }
         if let (None, Some(range)) = (&self.composer, self.diff.read(cx).selected_lines()) {
             let lines = if range.side() == range.end_side() { range.end().saturating_sub(range.start()) + 1 } else { 2 };
             add("selection".into(), Some(DiffLinePosition::new(range.path().clone(), range.end_side(), range.end())), None, Card::Selection(lines));
@@ -853,6 +891,23 @@ impl CodePane {
                     .child(TextView::markdown(SharedString::from(format!("body:{id}")), note.body.clone()))
                     .into_any_element()
             }
+            Card::Hunk(head) => {
+                let l = crate::ui::look(cx);
+                h_flex()
+                    .w_full()
+                    .h(rems(1.5))
+                    .px(rems(0.75))
+                    .gap(rems(0.5))
+                    .bg(l.hunk)
+                    .font_family(l.mono.clone())
+                    .text_size(rems(0.7))
+                    .text_color(l.muted)
+                    .child(div().flex_none().child(format!("L{}", head.line)))
+                    .child(div().flex_1().min_w_0().truncate().text_color(l.faint).child(if head.context.is_empty() { String::new() } else { format!("· {}", head.context) }))
+                    .child(div().flex_none().text_color(l.ok).child(format!("+{}", head.added)))
+                    .child(div().flex_none().text_color(l.risk).child(format!("−{}", head.removed)))
+                    .into_any_element()
+            }
             Card::Selection(lines) => {
                 let on = if *lines > 1 { format!(" on {lines} lines") } else { String::new() };
                 let start = |note: bool, pane: WeakEntity<Self>| {
@@ -999,7 +1054,8 @@ impl Render for CodePane {
         let whole_status: HashMap<String, bool> = self.review.read(cx).graph.files.iter().map(|f| (f.path.clone(), f.status != "deleted" && !f.binary)).collect();
         Diff::new(&self.diff)
             .size_full()
-            .hunk_separator(DiffHunkSeparator::Metadata)
+            // The hunks' own headings are drawn as Bobby's (`Card::Hunk`); the viewer's would say `@@ -1,6 +1,6 @@`.
+            .hunk_separator(if self.whole.is_empty() { DiffHunkSeparator::Simple } else { DiffHunkSeparator::Metadata })
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
                 let id: SharedString = annotation.id().to_string().into();
