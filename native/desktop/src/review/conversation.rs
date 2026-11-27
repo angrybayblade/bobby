@@ -28,6 +28,9 @@ pub struct ConversationView {
     /// The thread's scroll, and the item j and k last went to.
     scroll: ScrollHandle,
     item: usize,
+    /// A comment of yours being edited (its id), and one a second click deletes.
+    editing: Option<(String, Entity<TextareaState>)>,
+    confirm: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,7 +49,7 @@ impl ConversationView {
                 }
             }),
         ];
-        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), scroll: ScrollHandle::new(), item: 0, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), scroll: ScrollHandle::new(), item: 0, editing: None, confirm: None, _subscriptions: subscriptions };
         view.load(false, cx);
         // GitHub moves on while you read: ask again every half minute.
         cx.spawn(async move |this, cx| loop {
@@ -161,6 +164,68 @@ impl ConversationView {
         img(self.review.read(cx).client.avatar(avatar.as_deref().unwrap_or(login))).size(px(size)).rounded_full().flex_none()
     }
 
+    /// Edit and Delete, on a comment of yours: `kind` is "issue" for a comment on the PR, "review" for one on code.
+    fn own_actions(&self, kind: &'static str, id: &str, author: &str, body: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let mine = self.review.read(cx).me.as_ref().is_some_and(|me| me.login == author);
+        if !mine || self.editing.as_ref().is_some_and(|e| e.0 == id) {
+            return None;
+        }
+        let sure = self.confirm.as_deref() == Some(id);
+        let (edit_id, delete_id, body) = (id.to_string(), id.to_string(), body.to_string());
+        Some(
+            h_flex()
+                .gap_1()
+                .child(Button::new(SharedString::from(format!("edit:{id}"))).xsmall().ghost().label("Edit").on_click(cx.listener(move |this, _, window, cx| {
+                    let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).default_value(body.clone()));
+                    input.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                        let end = state.value().len();
+                        state.set_selected_range(end..end, cx);
+                    });
+                    this.editing = Some((edit_id.clone(), input));
+                    cx.notify();
+                })))
+                .child(Button::new(SharedString::from(format!("gone:{id}"))).xsmall().ghost().label(if sure { "Delete it? Click again" } else { "Delete" }).on_click(cx.listener(move |this, _, _, cx| {
+                    if sure {
+                        this.confirm = None;
+                        this.review.update(cx, |r, cx| r.delete_posted(kind, &delete_id, cx));
+                    } else {
+                        this.confirm = Some(delete_id.clone());
+                    }
+                    cx.notify();
+                }))),
+        )
+    }
+
+    /// A comment's text; or, while you're editing it, the box and its Save.
+    fn body_of(&self, kind: &'static str, id: &str, body: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, input)) = self.editing.clone().filter(|e| e.0 == id) else {
+            return TextView::markdown(SharedString::from(format!("body:{id}")), body.to_string()).selectable(true).into_any_element();
+        };
+        let (id, saved) = (id.to_string(), input.clone());
+        v_flex()
+            .gap_1()
+            .child(Textarea::new(&input))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("edit-cancel").xsmall().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                        this.editing = None;
+                        cx.notify();
+                    })))
+                    .child(Button::new("edit-save").xsmall().primary().label("Save").on_click(cx.listener(move |this, _, _, cx| {
+                        let body = saved.read(cx).value().trim().to_string();
+                        if !body.is_empty() {
+                            this.review.update(cx, |r, cx| r.edit_posted(kind, &id, body, cx));
+                        }
+                        this.editing = None;
+                        cx.notify();
+                    }))),
+            )
+            .into_any_element()
+    }
+
     /// A card with a header line and a Markdown body.
     fn card(&self, key: &str, login: &str, avatar: &Option<String>, verb: &str, at: &str, body: &str, node: &Option<String>, reactions: &[Reaction], cx: &App) -> Div {
         let theme = cx.theme();
@@ -247,8 +312,8 @@ impl ConversationView {
                     .py_2()
                     .border_t_1()
                     .border_color(border)
-                    .child(h_flex().gap_2().text_sm().child(self.avatar(&c.author.login, &c.author.avatar, 20., cx)).child(div().font_weight(FontWeight::SEMIBOLD).child(c.author.login.clone())).child(div().text_xs().text_color(muted).child(ago(&c.created_at))))
-                    .child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), c.body.clone()).selectable(true))
+                    .child(h_flex().gap_2().text_sm().child(self.avatar(&c.author.login, &c.author.avatar, 20., cx)).child(div().font_weight(FontWeight::SEMIBOLD).child(c.author.login.clone())).child(div().text_xs().text_color(muted).child(ago(&c.created_at))).child(div().flex_1()).children(self.own_actions("review", &c.id, &c.author.login, &c.body, cx)))
+                    .child(self.body_of("review", &c.id, &c.body, cx))
                     .child(self.reactions(&c.id, &c.node, &c.reactions)),
             );
         }
@@ -406,7 +471,22 @@ impl Render for ConversationView {
                     );
                     i = end;
                 }
-                "comment" => column = column.child(self.card(&item.id, &item.author.login, &item.author.avatar, "commented", &item.created_at, &item.body, &item.node, &item.reactions, cx)),
+                "comment" => {
+                    let (actions, text) = (self.own_actions("issue", &item.id, &item.author.login, &item.body, cx), self.body_of("issue", &item.id, &item.body, cx));
+                    let (line, panel) = (border, cx.theme().muted);
+                    column = column.child(
+                        h_flex().items_start().gap_3().child(self.avatar(&item.author.login, &item.author.avatar, 32., cx)).child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(line)
+                                .child(h_flex().gap_1p5().px_3().py_2().bg(panel).rounded_t_md().border_b_1().border_color(line).text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(item.author.login.clone())).child(div().text_color(muted).child(format!("commented {}", ago(&item.created_at)))).child(div().flex_1()).children(actions))
+                                .child(v_flex().gap_2().px_3().py_2().child(text).child(self.reactions(&item.id, &item.node, &item.reactions))),
+                        ),
+                    )
+                }
                 _ => {
                     let threads: Vec<&Thread> = data.threads.iter().filter(|t| t.review_id.as_deref() == Some(item.id.as_str())).collect();
                     let state = item.state.as_deref().unwrap_or("COMMENTED");

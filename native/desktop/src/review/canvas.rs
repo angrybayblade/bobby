@@ -68,6 +68,8 @@ struct FileBox {
     sections: Vec<String>,
     added: usize,
     removed: usize,
+    /// Where each section starts down the viewer's body, by an estimate of its rows.
+    tops: Vec<f32>,
     x: f32,
     y: f32,
     w: f32,
@@ -85,7 +87,8 @@ pub struct DiffCanvas {
     review: Entity<Review>,
     files: Vec<FileBox>,
     /// Ties between files (from, to), with the label of the first edge that makes each.
-    links: Vec<(usize, usize, Option<String>)>,
+    /// … and the sections the tie is between, to anchor its edge at them.
+    links: Vec<(usize, usize, Option<String>, String, String)>,
     /// A heading over each group of files: where it sits in the world, and what it says.
     headings: Vec<(f32, String)>,
     panes: HashMap<String, Entity<CodePane>>,
@@ -108,6 +111,8 @@ pub struct DiffCanvas {
     placed: HashMap<String, (f32, f32)>,
     /// A viewer being dragged by its header: which, where the pointer went down, and where the viewer was.
     moving: Option<(usize, Point<Pixels>, (f32, f32))>,
+    /// The section each viewer was last scrolled to, by its file: where its body starts, for anchoring edges.
+    revealed: HashMap<String, String>,
     _subscription: Subscription,
 }
 
@@ -154,6 +159,7 @@ impl DiffCanvas {
             moves: 0,
             placed: HashMap::new(),
             moving: None,
+            revealed: HashMap::new(),
             _subscription: subscription,
         };
         canvas.build(cx);
@@ -189,7 +195,7 @@ impl DiffCanvas {
             first.insert(&placed.pl.node, pid);
             let path = node.path().to_string();
             let f = *at.entry(path.clone()).or_insert_with(|| {
-                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, x: 0., y: 0., w, h: 0. });
+                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), x: 0., y: 0., w, h: 0. });
                 files.len() - 1
             });
             let file = &mut files[f];
@@ -222,7 +228,9 @@ impl DiffCanvas {
         // How tall each wants to be: its lines, and a header and a reason per section.
         for file in &mut files {
             let mut rows = 0.;
+            file.tops.clear();
             for pid in &file.sections {
+                file.tops.push(rows);
                 rows += 84.;
                 match review.node_of(pid) {
                     Some(GNode::Context { snippet, .. }) => rows += snippet.lines.len() as f32 * 19.2,
@@ -232,13 +240,14 @@ impl DiffCanvas {
             file.h = HEAD + rows.min(cap);
         }
         // Ties between files: every edge whose ends are sections of two different files.
-        let canon = |pid: &str| review.get(pid).and_then(|p| first.get(p.pl.node.as_str())).and_then(|c| section_file.get(*c)).copied();
-        let mut links: Vec<(usize, usize, Option<String>)> = Vec::new();
+        let section = |pid: &str| review.get(pid).and_then(|p| first.get(p.pl.node.as_str())).map(|c| c.to_string());
+        let canon = |pid: &str| section(pid).and_then(|c| section_file.get(&c).copied());
+        let mut links: Vec<(usize, usize, Option<String>, String, String)> = Vec::new();
         let mut seen: HashSet<(usize, usize)> = HashSet::new();
         for edge in &review.graph.edges {
             if let (Some(a), Some(b)) = (canon(&edge.from), canon(&edge.to)) {
                 if a != b && seen.insert((a, b)) {
-                    links.push((a, b, edge.label.clone().filter(|l| !l.is_empty())));
+                    links.push((a, b, edge.label.clone().filter(|l| !l.is_empty()), section(&edge.from).unwrap_or_default(), section(&edge.to).unwrap_or_default()));
                 }
             }
         }
@@ -247,7 +256,7 @@ impl DiffCanvas {
         by.sort_by_key(|&f| (BANDS.iter().position(|b| *b == files[f].band).unwrap_or(2), f));
         let rank_of: HashMap<usize, usize> = by.iter().enumerate().map(|(i, &f)| (f, i)).collect();
         let heights: Vec<f32> = by.iter().map(|&f| files[f].h).collect();
-        let edges: Vec<(usize, usize)> = links.iter().map(|(a, b, _)| (rank_of[a], rank_of[b])).collect();
+        let edges: Vec<(usize, usize)> = links.iter().map(|(a, b, ..)| (rank_of[a], rank_of[b])).collect();
         let placed = layered(by.len(), &edges, &heights, GY, GY * 2. + TOP);
         for (i, &f) in by.iter().enumerate() {
             files[f].x = placed.rank[i] as f32 * (w + GX);
@@ -387,7 +396,11 @@ impl DiffCanvas {
         reveal.extend(up.iter().map(|e| review.canonical(&e.from)));
         reveal.extend(down.iter().map(|e| review.canonical(&e.to)));
         for pid in reveal {
-            let pane = self.files.iter().find(|f| f.sections.contains(&pid)).and_then(|f| self.panes.get(&f.path)).cloned();
+            let file = self.files.iter().find(|f| f.sections.contains(&pid)).map(|f| f.path.clone());
+            if let Some(path) = &file {
+                self.revealed.insert(path.clone(), pid.clone());
+            }
+            let pane = file.and_then(|path| self.panes.get(&path)).cloned();
             if let Some(pane) = pane {
                 pane.update(cx, |pane, cx| pane.reveal(&pid, cx));
             }
@@ -417,7 +430,7 @@ impl DiffCanvas {
         let Some(a) = self.active(cx) else { return false };
         let here = &self.files[a];
         let target = if dx != 0 {
-            let mut ends: Vec<usize> = self.links.iter().filter_map(|(x, y, _)| if dx < 0 && *y == a { Some(*x) } else if dx > 0 && *x == a { Some(*y) } else { None }).collect();
+            let mut ends: Vec<usize> = self.links.iter().filter_map(|(x, y, ..)| if dx < 0 && *y == a { Some(*x) } else if dx > 0 && *x == a { Some(*y) } else { None }).collect();
             // The nearest in height first; with no tie that way, the nearest file in the next column over.
             ends.sort_by(|p, q| (self.files[*p].y - here.y).abs().partial_cmp(&(self.files[*q].y - here.y).abs()).unwrap_or(std::cmp::Ordering::Equal));
             ends.first().copied().or_else(|| {
@@ -639,16 +652,25 @@ impl Render for DiffCanvas {
         let (line, hot, label_bg, label_fg, border) = (theme.border, theme.muted_foreground, theme.background, theme.muted_foreground, theme.border);
         let heading_fg = crate::ui::look(cx).faint;
         let level = self.review.read(cx).level;
-        let related: HashSet<usize> = active.map_or_else(HashSet::new, |a| self.links.iter().filter(|(x, y, _)| *x == a || *y == a).map(|(x, y, _)| if *x == a { *y } else { *x }).collect());
+        let related: HashSet<usize> = active.map_or_else(HashSet::new, |a| self.links.iter().filter(|(x, y, ..)| *x == a || *y == a).map(|(x, y, ..)| if *x == a { *y } else { *x }).collect());
         // Edges: from a file's right side to the next file's left, at the height of their headers; two files of
         // one column are tied round their right sides.
         let c = self.camera;
         let mut curves: Vec<(Point<Pixels>, Point<Pixels>, Point<Pixels>, Point<Pixels>, bool)> = Vec::new();
         let mut labels: Vec<(f32, f32, String)> = Vec::new();
-        for (a, b, label) in &self.links {
+        // Where down a viewer a section's heading is: by its estimated start, less that of the section the viewer
+        // was last scrolled to; kept inside the viewer, so a section scrolled out pins its edge to that border.
+        let anchor = |f: usize, pid: &str| {
+            let file = &self.files[f];
+            let top = |pid: &str| file.sections.iter().position(|s| s == pid).and_then(|i| file.tops.get(i)).copied();
+            let scrolled = self.revealed.get(&file.path).and_then(|pid| top(pid)).unwrap_or(0.);
+            (HEAD + 22. + top(pid).unwrap_or(0.) - scrolled).clamp(HEAD / 2., file.h - 10.)
+        };
+        for (a, b, label, from_pid, to_pid) in &self.links {
             let is_hot = self.engaged && (Some(*a) == active || Some(*b) == active);
             let ((ax, ay, aw, _), (bx, by, _, _)) = (self.on_stage(*a), self.on_stage(*b));
-            let head = HEAD / 2. * c.s;
+            let (ay, by) = (ay + anchor(*a, from_pid) * c.s, by + anchor(*b, to_pid) * c.s);
+            let head = 0.;
             let (from, to, c1, c2) = if (self.files[*a].x - self.files[*b].x).abs() < self.files[*a].w / 2. {
                 let bulge = ax + aw + 70. * c.s;
                 (point(px(ax + aw), px(ay + head)), point(px(ax + aw), px(by + head)), point(px(bulge), px(ay + head)), point(px(bulge), px(by + head)))

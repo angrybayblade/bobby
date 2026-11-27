@@ -285,7 +285,11 @@ impl CodePane {
     /// removes. A page that both adds and removes is always open.
     fn fold_label(review: &Review, section: &Section) -> Option<String> {
         if section.pid == LOW {
-            return None;
+            // Skim, don't read: each low-signal file starts folded, under why it's low-signal.
+            let hunks: Vec<_> = review.hunks_of(LOW).into_iter().filter(|h| h.file == section.path).collect();
+            let count = |t: &str| hunks.iter().flat_map(|h| &h.lines).filter(|l| l.t == t).count();
+            let reason = hunks.iter().find_map(|h| h.low_signal.clone()).unwrap_or_else(|| "low-signal".into());
+            return Some(format!("{reason} · +{} −{}", count("+"), count("-")));
         }
         if let Some(GNode::Context { snippet, .. }) = review.node_of(&section.pid) {
             return Some(format!("untouched · {} lines", snippet.lines.len()));
@@ -1155,9 +1159,25 @@ impl Render for CodePane {
                     "+" => l.n.map(|n| (DiffSide::Modified, n)),
                     "-" => l.o.map(|o| (DiffSide::Original, o)),
                     _ => None,
-                }).map(|(side, line)| DiffGutterMarker::new(SharedString::from(format!("bar:{}:{}:{line}", s.key, if side == DiffSide::Modified { "n" } else { "o" })), DiffLinePosition::new(s.key.clone(), side, line as usize))).collect::<Vec<_>>())
+                }).map(|(side, line)| DiffGutterMarker::new(SharedString::from(format!("bar:{}:{}:{line}", s.key, if side == DiffSide::Modified { "n" } else { "o" })), DiffLinePosition::new(s.key.clone(), side, line as usize)).with_label(if side == DiffSide::Modified { "add" } else { "del" })).collect::<Vec<_>>())
                 .collect()
         };
+        // The lines you've selected, and the line a jump landed on, wear the accent: before the others, as a line
+        // shows the first marker it's given.
+        let mut marks: Vec<DiffGutterMarker> = Vec::new();
+        let mut tints: Vec<gpui_kit::component::diff::DiffDecoration> = Vec::new();
+        if let Some(range) = self.diff.read(cx).selected_lines().filter(|r| r.side() == r.end_side()) {
+            marks.extend((range.start()..=range.end()).map(|line| DiffGutterMarker::new(SharedString::from(format!("sel:{line}")), DiffLinePosition::new(range.path().clone(), range.side(), line)).with_label("sel")));
+        }
+        if let Some((path, line)) = self.review.read(cx).target.clone() {
+            if let Some(at) = self.place(&path, DiffSide::Modified, line, cx) {
+                tints.push(gpui_kit::component::diff::DiffDecoration::new(DiffLineRange::new(at.path().clone(), DiffSide::Modified, line as usize, line as usize)).with_background(crate::ui::look(cx).warn.opacity(0.15)));
+                marks.push(DiffGutterMarker::new("target", at).with_label("sel"));
+            }
+        }
+        marks.extend(bars);
+        let bars = marks;
+        let bar_sel = crate::ui::look(cx).signal;
         let (bar_add, bar_del) = (crate::ui::look(cx).ok, crate::ui::look(cx).risk);
         let whole_paths: std::collections::HashSet<String> = self.whole.keys().cloned().collect();
         // A deleted file has no lines at the head commit to show.
@@ -1167,7 +1187,12 @@ impl Render for CodePane {
             // The hunks' own headings are drawn as Bobby's (`Card::Hunk`); the viewer's would say `@@ -1,6 +1,6 @@`.
             .hunk_separator(if self.whole.is_empty() { DiffHunkSeparator::Simple } else { DiffHunkSeparator::Metadata })
             .gutter_markers(bars)
-            .render_gutter_marker(move |marker, _, _| div().size_full().flex().justify_center().child(div().w(px(3.)).h_full().bg(if marker.position().side() == DiffSide::Modified { bar_add } else { bar_del })))
+            .decorations(tints)
+            .render_gutter_marker(move |marker, _, _| div().size_full().flex().justify_center().child(div().w(px(3.)).h_full().bg(match marker.label().as_ref() {
+                "sel" => bar_sel,
+                "add" => bar_add,
+                _ => bar_del,
+            })))
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
                 let id: SharedString = annotation.id().to_string().into();

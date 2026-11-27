@@ -90,6 +90,8 @@ pub struct Review {
     /// The focus last moved because you clicked into that code: it's already in front of you, so nothing scrolls
     /// to it.
     pub from_code: bool,
+    /// The line a jump landed on (a note, a thread, a use of a name): marked until the focus next moves.
+    pub target: Option<(String, u32)>,
 }
 
 impl EventEmitter<Changed> for Review {}
@@ -142,6 +144,7 @@ impl Review {
             resume: None,
             at_entry: false,
             from_code: false,
+            target: None,
         };
         review.ix = review.index();
         review.view = review.setting("view", "diff").to_string();
@@ -446,8 +449,19 @@ impl Review {
         self.from_code = true;
     }
 
+    /// Goes to the page showing a line of a file, and marks the line.
+    pub fn go_to_line(&mut self, path: &str, line: Option<u32>, level: u8, cx: &mut Context<Self>) {
+        if let Some(pid) = self.pid_at(path, line) {
+            self.set_focus(&pid, Some(level), cx);
+            self.target = line.map(|line| (path.to_string(), line));
+            cx.emit(Changed::Comments);
+            cx.notify();
+        }
+    }
+
     pub fn set_focus(&mut self, pid: &str, level: Option<u8>, cx: &mut Context<Self>) {
         self.from_code = false;
+        self.target = None;
         let pid = self.canonical(pid);
         if !self.ix.walk_pos.contains_key(&pid) {
             return;

@@ -86,6 +86,9 @@ pub struct ReviewView {
     minutes: u32,
     break_at: u32,
     on_page: (String, u32),
+    /// Minutes since you last pressed a key or moved on, and the page the drift prompt was last shown on.
+    idle: u32,
+    drifted: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -176,15 +179,26 @@ impl ReviewView {
         }
         // Once a minute, while the window is the one you're in: time for a break? Too long on one page?
         cx.spawn_in(window, async move |this, cx| loop {
-            cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
-            if this.update_in(cx, |this: &mut Self, window, cx| if window.is_window_active() { this.minute(cx) }).is_err() {
+            // $BOBBY_MINUTE_MS shortens the minute, for checking these without the wait.
+            let fast = std::env::var("BOBBY_MINUTE_MS").ok().and_then(|ms| ms.parse::<u64>().ok());
+            cx.background_executor().timer(std::time::Duration::from_millis(fast.unwrap_or(60_000))).await;
+            if this.update_in(cx, |this: &mut Self, window, cx| if window.is_window_active() || fast.is_some() { this.minute(cx) }).is_err() {
                 return;
             }
         })
         .detach();
         // Count each key you use, so its hint can go once you know it: saved when a count reaches five.
         let counted = review.clone();
-        let uses = cx.observe_keystrokes(move |_, event, _, cx| {
+        let uses = cx.observe_keystrokes(move |this: &mut Self, event, _, cx| {
+            // Back after a while away: where you were.
+            if this.idle >= 8 {
+                let r = this.review.read(cx);
+                if let Some(placed) = r.get(&r.focus) {
+                    let text = format!("You were on {} · core {}, {}{}", placed.pl.title, placed.ci + 1, r.graph.cores[placed.ci].title, r.state.note.clone().filter(|n| !n.trim().is_empty()).map(|n| format!(" · 📌 {n}")).unwrap_or_default());
+                    this.say("Welcome back".into(), text, 15, cx);
+                }
+            }
+            this.idle = 0;
             let Some(id) = event.action.as_deref().and_then(keys::id_of) else { return };
             counted.update(cx, |r, cx| {
                 let n = r.settings.get("hintUses").and_then(|u| u.get(id)).and_then(|n| n.as_u64()).unwrap_or(0) + 1;
@@ -235,7 +249,7 @@ impl ReviewView {
                 .detach();
             }
         }
-        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), _subscriptions: subscriptions }
+        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -249,12 +263,19 @@ impl ReviewView {
         if self.on_page.0 == focus {
             self.on_page.1 += 1;
         } else {
-            self.on_page = (focus, 1);
+            self.on_page = (focus.clone(), 1);
         }
+        self.idle += 1;
+        let drift = r.setting("drift", "on") != "off" && self.idle == 2 && level >= 1 && self.drifted != focus;
         if timebox > 0 && self.minutes - self.break_at >= timebox {
             self.break_at = self.minutes;
             let minutes = self.minutes;
             return self.say(String::new(), format!("{minutes} min in, {done} pages reviewed. A good moment for a break; your place is saved."), 12, cx);
+        }
+        // Gone quiet on a page: a thought worth keeping before it goes?
+        if drift {
+            self.drifted = focus;
+            return self.say("Spotted a ball?".into(), "Jot where your head is; it'll be waiting when you're back. p parks a thought.".into(), 15, cx);
         }
         if let (true, true, Some(title)) = (rabbit > 0 && self.on_page.1 == rabbit, level >= 1, title) {
             self.say(format!("{rabbit} minutes on {title}"), "Still the right place to be? You can flag it (x) and come back.".into(), 15, cx);
@@ -457,18 +478,18 @@ impl ReviewView {
                 .iter()
                 .map(|t| t[0])
                 .filter(|c| !c.resolved && !c.pending && !c.file)
-                .filter_map(|c| r.pid_at(&c.path, Some(c.line)).and_then(|pid| r.walk_pos(&pid).map(|at| (at, c.line, pid))))
+                .filter_map(|c| r.pid_at(&c.path, Some(c.line)).and_then(|pid| r.walk_pos(&pid).map(|at| (at, c.line, c.path.clone()))))
                 .collect();
             open.sort();
             let here = r.walk_pos(&r.focus).unwrap_or(0);
-            open.iter().find(|t| t.0 > here).or(open.first()).map(|t| t.2.clone())
+            open.iter().find(|t| t.0 > here).or(open.first()).map(|t| (t.2.clone(), t.1))
         };
         match target {
-            Some(pid) => self.review.update(cx, |r, cx| {
+            Some((path, line)) => self.review.update(cx, |r, cx| {
                 if r.view == "conversation" {
                     r.set_view("diff", cx);
                 }
-                r.set_focus(&pid, Some(2), cx)
+                r.go_to_line(&path, Some(line), 2, cx)
             }),
             None => self.say(String::new(), "No unresolved threads: every GitHub thread here is resolved.".into(), 4, cx),
         }

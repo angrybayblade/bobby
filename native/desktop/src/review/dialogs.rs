@@ -263,11 +263,7 @@ impl Render for Notes {
                     .hover(|row| row.bg(hover))
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
-                        model.update(cx, |r, cx| {
-                            if let Some(pid) = r.pid_at(&path, line) {
-                                r.set_focus(&pid, Some(2), cx);
-                            }
-                        })
+                        model.update(cx, |r, cx| r.go_to_line(&path, line, 2, cx))
                     })
                     .child(div().flex_none().font_family(theme.mono_font_family.clone()).text_xs().text_color(muted).child(match n.line {
                         Some(line) => format!("{name}:{line}"),
@@ -901,11 +897,7 @@ pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word
                                 .hover(|row| row.bg(l.raised))
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
-                                    model.update(cx, |r, cx| {
-                                        if let Some(pid) = r.pid_at(&go, Some(at)) {
-                                            r.set_focus(&pid, Some(2), cx);
-                                        }
-                                    })
+                                    model.update(cx, |r, cx| r.go_to_line(&go, Some(at), 2, cx))
                                 })
                                 .child(div().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(format!("{file}:{at}  {}", r["scope"].as_str().unwrap_or(""))))
                                 .child(div().font_family(l.mono.clone()).text_xs().truncate().child(r["text"].as_str().unwrap_or("").trim().to_string())),
