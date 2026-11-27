@@ -47,10 +47,11 @@ typing), and GitHub writes are made on the sandbox PR and undone.
 
 ## Not built, or not all there
 
-- **Look settings:** text size and motion apply; the Warm and Silverpoint styles, the reading fonts and word spacing
-  are saved but change nothing yet (GPUI has no word spacing).
-- **Not checked for want of a case:** the low-signal page (no review at hand has one), the refresh pill, the SSH
-  retry card, gh setup's install and sign-in, new-comment and release toasts, stacks, Flow's +N more.
+- **Look settings:** the three styles, light and dark, the reading fonts and the text size apply; word spacing
+  doesn't (GPUI has no word spacing).
+- **Not checked for want of a case:** the refresh pill's click, the SSH retry card, gh setup's install and sign-in,
+  the new-comment toast (it skips your own comments, and the sandbox has only yours), the release toast, Flow's
+  +N more (no PR at hand has a page with more than six children).
 - **Approximate:** Diff's edges are anchored by an estimate of where a section sits, not its drawn place; they
   aren't merged. Scroll → focus is by the viewer, not the row.
 - **Performance** is untouched: every pan and zoom step redraws and re-lays out text.
