@@ -93,7 +93,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Why a page is here (outside file viewers)
 - [~] Line selection by click, shift-click, drag; the + on a line
 - [ ] Selection popover (comment, note)
-- [ ] Per-file layout override
+- [~] Per-file layout override
 - [x] Inspector: ⌘-click a name (definition, hover, code)
 - [~] References: ⌘⇧-click
 - [x] Mark viewed per file, mirrored to GitHub
@@ -109,7 +109,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Composer: suggest change
 - [x] Unfinished drafts (kept on esc or moving on), Continue
 - [x] Edit and delete your posted comments
-- [ ] Suggestion blocks rendered before/after
+- [~] Suggestion blocks rendered before/after
 - [x] Resolved threads collapsed; C collapses all
 - [~] Per-file comment toggle; "Show more" on long bodies
 - [~] Whole-file threads section; file notes section and composer
@@ -128,11 +128,11 @@ something this list missed; a line is never reworded to pass.
 - [x] Click a viewer to enter it; click the background to leave
 - [x] Edges from the active file with labels; faint background edges
 - [ ] Edges anchored at sections, pinned when scrolled out, merged
-- [ ] Current section bar; reviewed sections dimmed
+- [~] Current section bar; reviewed sections dimmed
 - [~] Scroll → focus; follow scrolls related viewers
 - [x] Arrow keys move along the graph
 - [x] Fill and fit
-- [ ] Drag a viewer by its header
+- [x] Drag a viewer by its header
 - [x] Group headings (core names, not linked)
 - [ ] History trail persisted per PR
 - [x] Camera glides

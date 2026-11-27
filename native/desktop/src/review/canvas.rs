@@ -104,6 +104,10 @@ pub struct DiffCanvas {
     before_fit: Option<Camera>,
     /// Counts the camera's moves, so a glide gives way to the next one.
     moves: usize,
+    /// Viewers you've dragged somewhere: where, in the world. Kept while the review is open.
+    placed: HashMap<String, (f32, f32)>,
+    /// A viewer being dragged by its header: which, where the pointer went down, and where the viewer was.
+    moving: Option<(usize, Point<Pixels>, (f32, f32))>,
     _subscription: Subscription,
 }
 
@@ -148,6 +152,8 @@ impl DiffCanvas {
             drag: None,
             before_fit: None,
             moves: 0,
+            placed: HashMap::new(),
+            moving: None,
             _subscription: subscription,
         };
         canvas.build(cx);
@@ -246,6 +252,10 @@ impl DiffCanvas {
         for (i, &f) in by.iter().enumerate() {
             files[f].x = placed.rank[i] as f32 * (w + GX);
             files[f].y = placed.y[i] + TOP;
+            // Where you dragged it wins over where the layout would put it.
+            if let Some((x, y)) = self.placed.get(&files[f].path) {
+                (files[f].x, files[f].y) = (*x, *y);
+            }
         }
         // A heading over each group: the cores whose changes are in it, or that nothing links its files.
         let mut headings = Vec::new();
@@ -512,6 +522,15 @@ impl DiffCanvas {
         let first = file.sections.iter().find(|pid| !review.is_reviewed(pid)).or(file.sections.first()).cloned();
         let l = crate::ui::look(cx);
         let header = h_flex()
+            .id(("handle", f))
+            .cursor_grab()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.moving = Some((f, event.position, (this.files[f].x, this.files[f].y)));
+                    cx.notify();
+                }),
+            )
             .h(r(HEAD))
             .flex_none()
             .pl(r(10.))
@@ -530,6 +549,10 @@ impl DiffCanvas {
             .when_some(pane.clone().filter(|pane| active && pane.read(cx).talk(cx) > 0), |row, pane| {
                 let (talk, quiet) = (pane.read(cx).talk(cx), pane.read(cx).is_quiet());
                 row.child(Button::new(("talk", f)).xsmall().ghost().label(format!("◂ {talk}")).when(quiet, |b| b.opacity(0.5)).tooltip(if quiet { "Show the comments in this file" } else { "Collapse the comments in this file" }).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_comments(cx))))
+            })
+            .when_some(pane.clone().filter(|_| active), |row, pane| {
+                let split = pane.read(cx).is_split(cx);
+                row.child(Button::new(("layout", f)).xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(if split { "Show this file inline · l for every file" } else { "Show this file split · l for every file" }).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_layout(cx))))
             })
             .when_some(pane.clone().filter(|_| active), |row, pane| {
                 row.child(Button::new(("note", f)).xsmall().ghost().label("✎").tooltip("Private note on this file · only you see it").on_click(move |_, window, cx| pane.update(cx, |pane, cx| pane.note_on_file(window, cx))))
@@ -714,6 +737,21 @@ impl Render for DiffCanvas {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                // A viewer held by its header follows the pointer, once it has moved a little.
+                if let Some((f, start, (x, y))) = this.moving {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.moving = None;
+                        return;
+                    }
+                    let (dx, dy) = (f32::from(event.position.x - start.x), f32::from(event.position.y - start.y));
+                    if dx.abs() > 4. || dy.abs() > 4. || this.placed.contains_key(&this.files[f].path) {
+                        let s = this.camera.s;
+                        (this.files[f].x, this.files[f].y) = (x + dx / s, y + dy / s);
+                        this.placed.insert(this.files[f].path.clone(), (this.files[f].x, this.files[f].y));
+                        cx.notify();
+                    }
+                    return;
+                }
                 let Some((start, camera)) = this.drag else { return };
                 if event.pressed_button != Some(MouseButton::Left) {
                     this.drag = None;
@@ -726,6 +764,9 @@ impl Render for DiffCanvas {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    if this.moving.take().is_some() {
+                        return cx.notify();
+                    }
                     // A click on the background, not a drag of it, leaves the file you were in.
                     if let Some((start, _)) = this.drag.take() {
                         if f32::from((event.position.x - start.x).abs()) < 4. && f32::from((event.position.y - start.y).abs()) < 4. {

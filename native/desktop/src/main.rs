@@ -112,6 +112,8 @@ enum Step {
     Click(Point<Pixels>, bool, bool),
     /// Text, typed a key at a time.
     Type(&'static str),
+    /// The pointer pressed at one point, moved to another, and let go.
+    Drag(Point<Pixels>, Point<Pixels>),
     /// The wheel turned by so many pixels at a point; with ⌘ held when `zoom`.
     Wheel(Point<Pixels>, f32, bool),
 }
@@ -132,6 +134,9 @@ fn steps(script: &'static str) -> Vec<Step> {
                 Some(Step::Click(at(xy).0, true, false))
             } else if let Some(xy) = word.strip_prefix("cmdshiftclick:") {
                 Some(Step::Click(at(xy).0, true, true))
+            } else if let Some(path) = word.strip_prefix("drag:") {
+                let n: Vec<f32> = path.split(',').filter_map(|x| x.parse().ok()).collect();
+                (n.len() == 4).then(|| Step::Drag(point(px(n[0]), px(n[1])), point(px(n[2]), px(n[3]))))
             } else if let Some(text) = word.strip_prefix("type:") {
                 Some(Step::Type(text))
             } else if let Some(xyd) = word.strip_prefix("wheel:") {
@@ -170,6 +175,19 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                     window.draw(cx).clear(cx);
                     window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }), cx);
                     window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }), cx);
+                }
+                Step::Drag(from, to) => {
+                    let modifiers = Modifiers::default();
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: from, pressed_button: None, modifiers }), cx);
+                    window.draw(cx).clear(cx);
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: from, modifiers, click_count: 1, first_mouse: false }), cx);
+                    for i in 1..=4 {
+                        let t = i as f32 / 4.;
+                        let position = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+                        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), modifiers }), cx);
+                        window.draw(cx).clear(cx);
+                    }
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: to, modifiers, click_count: 1 }), cx);
                 }
                 Step::Type(text) => {
                     for c in text.chars() {

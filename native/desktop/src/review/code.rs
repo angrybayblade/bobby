@@ -441,6 +441,20 @@ impl CodePane {
         review.graph.discussion.iter().filter(|c| paths.contains(c.path.as_str())).count() + review.state.comments.iter().filter(|c| paths.contains(c.path.as_str())).count() + review.state.notes.iter().filter(|n| n.path.as_deref().is_some_and(|p| paths.contains(p))).count()
     }
 
+    /// This viewer alone inline or split, whatever the setting for every file says; the setting takes over again
+    /// when it next changes.
+    pub fn toggle_layout(&mut self, cx: &mut Context<Self>) {
+        self.diff.update(cx, |diff, cx| {
+            let other = if diff.mode() == DiffMode::Split { DiffMode::Unified } else { DiffMode::Split };
+            diff.set_mode(other, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn is_split(&self, cx: &App) -> bool {
+        self.diff.read(cx).mode() == DiffMode::Split
+    }
+
     /// Folds every thread here, or opens them again.
     pub fn toggle_comments(&mut self, cx: &mut Context<Self>) {
         self.quiet = !self.quiet;
@@ -696,7 +710,23 @@ impl CodePane {
                         )
                         .into_any_element()
                 }
-                None => TextView::markdown(SharedString::from(format!("body:{}", c.id)), c.body.clone()).selectable(true).into_any_element(),
+                None => {
+                    // A suggestion reads as the change it asks for: the lines as they are, then as suggested.
+                    let mut body = c.body.clone();
+                    if let (Some(start), true) = (body.find("```suggestion"), root.side != "LEFT") {
+                        let (from, to) = (root.start_line.unwrap_or(root.line), root.line);
+                        let now: Vec<&str> = model.graph.hunks.iter().filter(|h| h.file == root.path).flat_map(|h| &h.lines).filter(|l| l.t != "-" && l.n.is_some_and(|n| n >= from && n <= to)).map(|l| l.s.as_str()).collect();
+                        let rest = &body[start..];
+                        let open_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
+                        let close = rest[open_end..].find("```").map(|i| open_end + i);
+                        if let (Some(close), false) = (close, now.is_empty()) {
+                            let suggested = rest[open_end..close].trim_end_matches('\n');
+                            let block = format!("**Suggested change**\n```diff\n{}\n{}\n```", now.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"), suggested.lines().map(|l| format!("+ {l}")).collect::<Vec<_>>().join("\n"));
+                            body = format!("{}{block}{}", &body[..start], &rest[(close + 3).min(rest.len())..]);
+                        }
+                    }
+                    TextView::markdown(SharedString::from(format!("body:{}", c.id)), body).selectable(true).into_any_element()
+                }
             };
             card = card.child(
                 v_flex()
@@ -1012,7 +1042,7 @@ impl Render for CodePane {
                     .cursor_pointer()
                     .on_click(move |_, _, cx| focus_review.update(cx, |r, cx| r.set_focus(&focus_pid, None, cx)))
                     .child(crate::ui::glyph(band.unwrap_or(Band::Core), change, &l))
-                    .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))
+                    .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else if reviewed { l.faint } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))
                     .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).into_any_element() })
                     .children(band.filter(|_| !in_file).map(|b| div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.line).text_size(rems(0.62)).text_color(l.muted).child(b.label().to_uppercase())))
                     .when(file.additions() + file.deletions() > 0, |row| {
