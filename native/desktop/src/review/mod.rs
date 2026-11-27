@@ -189,6 +189,8 @@ impl ReviewView {
             let share = if total == 0 { 1. } else { done as f32 / total as f32 };
             div().w(px(72.)).h(px(4.)).rounded_full().bg(track).child(div().h_full().w(relative(share)).rounded_full().bg(ok))
         };
+        let update = review.update.clone();
+        let review_id = review.id.clone();
         let drafts = review.ready_drafts().len();
         let unresolved = review.unresolved();
         let current = review.view.clone();
@@ -213,6 +215,33 @@ impl ReviewView {
                 this.bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
             })))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(update.map(|update| {
+                let what = match update.detail.as_str() {
+                    "new commits" => "New commits",
+                    "changed files" => "Files changed",
+                    "stack changed" => "Stack changed",
+                    _ => "Base changed",
+                };
+                let id = review_id.clone();
+                Button::new("refresh").small().warning().label(if !update.refresh { "Branch switched".to_string() } else if update.same { "Restacked · same changes".to_string() } else { format!("{what} · Refresh") }).tooltip("Rebuild the review at the new head. What you've reviewed that the new work didn't change stays reviewed.").on_click(cx.listener(move |this, _, window, cx| {
+                    let (client, id, bobby) = (this.review.read(cx).client.clone(), id.clone(), this.bobby.clone());
+                    this.say("Refreshing…".into(), cx);
+                    cx.spawn_in(window, async move |this, cx| {
+                        let asked = id.clone();
+                        let done = cx.background_spawn(async move { client.send::<serde_json::Value>(&asked, "refresh", json!({})) }).await;
+                        match done {
+                            // The graph is new: open the review afresh, at where the walk now starts.
+                            Ok(_) => {
+                                bobby.update_in(cx, |bobby, window, cx| bobby.open_id(id.clone(), id, window, cx)).ok();
+                            }
+                            Err(error) => {
+                                this.update(cx, |this, cx| this.say(format!("Couldn't refresh: {error}"), cx)).ok();
+                            }
+                        }
+                    })
+                    .detach();
+                }))
+            }))
             .children(core.map(|(ci, (done, total))| h_flex().flex_none().gap_1p5().text_xs().text_color(muted).child(format!("core {}", ci + 1)).child(meter(done, total)).child(format!("{done}/{total}"))))
             .child(h_flex().flex_none().gap_1p5().text_xs().text_color(muted).child(meter(progress.done, progress.total)).child(if progress.mins > 0 && progress.done < progress.total {
                 format!("{}/{} · ~{}m", progress.done, progress.total, progress.mins)
