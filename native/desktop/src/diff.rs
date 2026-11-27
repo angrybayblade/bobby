@@ -47,8 +47,7 @@ pub fn build(graph: &Graph) -> Rows {
         }
         for &h in hunks {
             let hunk = &graph.hunks[h];
-            let header = if hunk.context.is_empty() { hunk.header.clone() } else { format!("{}  {}", hunk.header, hunk.context) };
-            out.rows.push(Row::Hunk(header.into()));
+            out.rows.push(Row::Hunk(hunk.header.clone().into())); // git's line: the range, then the function it's in
             let start = out.rows.len();
             for line in &hunk.lines {
                 let kind = match line.t.as_str() {

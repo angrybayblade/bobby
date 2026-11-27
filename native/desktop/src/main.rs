@@ -248,11 +248,11 @@ impl Shell {
                             scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
                             cx.refresh_windows();
                         })
-                        .child(div().flex_1().min_w_0().truncate().child(name.to_string()).child(
-                            div().text_xs().text_color(t.muted).truncate().child(dir.to_string()),
-                        ))
-                        .child(div().text_xs().text_color(t.add_text).child(format!("+{}", file.additions)))
-                        .child(div().text_xs().text_color(t.del_text).child(format!("−{}", file.deletions)))
+                        .whitespace_nowrap()
+                        .child(div().flex_none().max_w(px(170.)).truncate().child(name.to_string()))
+                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(t.muted).child(dir.trim_end_matches('/').to_string()))
+                        .child(div().flex_none().text_xs().text_color(t.add_text).child(format!("+{}", file.additions)))
+                        .child(div().flex_none().text_xs().text_color(t.del_text).child(format!("−{}", file.deletions)))
                 })
                 .collect()
         })

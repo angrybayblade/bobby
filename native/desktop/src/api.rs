@@ -59,8 +59,6 @@ pub struct Line {
 pub struct Hunk {
     pub file: String,
     pub header: String,
-    #[serde(default)]
-    pub context: String,
     pub lines: Vec<Line>,
 }
 
