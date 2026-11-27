@@ -33,6 +33,8 @@ pub struct Launch {
     pub act: Option<String>,
     /// A placement to start on: for --shot.
     pub focus: Option<String>,
+    /// Keys to press once the review is up, space-separated (`j j a`): for --shot.
+    pub keys: Option<String>,
 }
 
 fn launch() -> Launch {
@@ -48,6 +50,7 @@ fn launch() -> Launch {
             "--level" => launch.level = value().parse().ok(),
             "--do" => launch.act = Some(value()),
             "--focus" => launch.focus = Some(value()),
+            "--keys" => launch.keys = Some(value()),
             "--wait" => launch.wait = value().parse().unwrap_or(1500),
             "--size" => {
                 let v = value();
@@ -91,10 +94,10 @@ fn main() {
             focus: shot.is_none(),
             ..Default::default()
         };
-        let wait = launch.wait;
+        let (wait, keys) = (launch.wait, launch.keys.clone().unwrap_or_default());
         let (window, _) = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| app::Bobby::new(launch, window, cx))).expect("Bobby couldn't open its window");
         match shot {
-            Some(path) => shoot(window, path, wait, cx),
+            Some(path) => shoot(window, path, wait, keys, cx),
             None => cx.activate(true),
         }
     });
@@ -102,12 +105,21 @@ fn main() {
 
 /// Draws the window to `path` off-screen once the app has had `wait` ms to load, then quits.
 #[cfg(feature = "shots")]
-fn shoot(window: AnyWindowHandle, path: String, wait: u64, cx: &mut App) {
+fn shoot(window: AnyWindowHandle, path: String, wait: u64, keys: String, cx: &mut App) {
+    let keys: &'static str = Box::leak(keys.into_boxed_str()); // parse wants text that outlives it; this runs once
+    let keystrokes: Vec<Keystroke> = keys.split_whitespace().filter_map(|key| Keystroke::parse(key).map_err(|error| eprintln!("bobby: {key} isn't a key: {error}")).ok()).collect();
     cx.spawn(async move |cx| {
         // A hidden window draws no frames of its own, and views start their work on a draw: draw as a shown one would.
         for _ in 0..wait / 100 {
             cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
             cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
+        }
+        for keystroke in keystrokes {
+            cx.update_window(window, move |_, window, cx| window.dispatch_keystroke(keystroke, cx)).ok();
+            for _ in 0..4 {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
+            }
         }
         let image = cx.update_window(window, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -128,7 +140,7 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, cx: &mut App) {
 }
 
 #[cfg(not(feature = "shots"))]
-fn shoot(_: AnyWindowHandle, _: String, _: u64, cx: &mut App) {
+fn shoot(_: AnyWindowHandle, _: String, _: u64, _: String, cx: &mut App) {
     eprintln!("bobby: this build has no --shot (the shots feature is off)");
     cx.quit();
 }
