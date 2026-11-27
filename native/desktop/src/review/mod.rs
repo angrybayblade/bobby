@@ -1,5 +1,6 @@
 //! A review: the bar on top, where you are, the file tree, and the view you've chosen (native/WEBAPP.md §3).
 pub mod code;
+mod dialogs;
 mod diff_view;
 
 use crate::api::{Band, GNode};
@@ -18,7 +19,7 @@ use std::collections::BTreeMap;
 
 actions!(
     review,
-    [Next, Prev, NextCore, PrevCore, Entry, NextUnreviewed, ZoomIn, ZoomOut, NextView, PrevView, Layout, Files, Tests, Generated, Untouched, Reviewed, Unmark, Flag, GoHome]
+    [Next, Prev, NextCore, PrevCore, Entry, NextUnreviewed, ZoomIn, ZoomOut, NextView, PrevView, Layout, Files, Tests, Generated, Untouched, Reviewed, Unmark, Flag, GoHome, NextFlagged, Submit, NotesDialog, ParkThought, OpenSettings, Help]
 );
 
 /// The views, in the switcher's order: id, name, and what it is.
@@ -55,6 +56,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("a", Reviewed, on),
         KeyBinding::new("u", Unmark, on),
         KeyBinding::new("x", Flag, on),
+        KeyBinding::new("shift-f", NextFlagged, on),
+        KeyBinding::new("s", Submit, on),
+        KeyBinding::new("shift-m", NotesDialog, on),
+        KeyBinding::new("p", ParkThought, on),
+        KeyBinding::new(",", OpenSettings, on),
+        KeyBinding::new("?", Help, on),
         KeyBinding::new("cmd-[", GoHome, Some("Review")),
     ]);
 }
@@ -78,7 +85,7 @@ pub struct ReviewView {
 }
 
 impl ReviewView {
-    pub fn new(review: Entity<Review>, bobby: WeakEntity<Bobby>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(review: Entity<Review>, bobby: WeakEntity<Bobby>, act: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffView::new(review.clone(), cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
         let focus_handle = cx.focus_handle();
@@ -96,6 +103,16 @@ impl ReviewView {
                 }
             }),
         ];
+        if let Some(act) = act {
+            let review = review.clone();
+            window.defer(cx, move |window, cx| match act.as_str() {
+                "submit" => dialogs::Submit::open(review, window, cx),
+                "notes" => dialogs::Notes::open(review, window, cx),
+                "park" => dialogs::Park::open(review, window, cx),
+                "settings" => dialogs::Settings::open(review, window, cx),
+                _ => dialogs::open_help(window, cx),
+            });
+        }
         Self { review, bobby, diff, filter, focus_handle, toast: None, toasts: 0, _subscriptions: subscriptions }
     }
 
@@ -162,7 +179,7 @@ impl ReviewView {
         let toggles = [
             ("tests", "Tests", on("tests", "hide", "show"), "Test files, in every view"),
             ("generated", "Generated", on("generated", "hide", "show"), "Generated files (openapi specs, __generated__/, @generated, DO NOT EDIT…)"),
-            ("untouched", "Unchanged", !on("untouched", "show", "hide"), "Unchanged code the changes rely on or affect"),
+            ("untouched", "Unchanged", !on("untouched", "hide", "hide"), "Unchanged code the changes rely on or affect"),
         ];
         let tree_shown = !on("fileTree", "show", "hide");
         h_flex()
@@ -187,15 +204,17 @@ impl ReviewView {
             .child(ButtonGroup::new("views").small().children(VIEWS.iter().filter(|v| v.0 != "conversation" || !local).map(|(id, name, hint)| {
                 Button::new(*id).label(*name).selected(current == *id).tooltip(*hint).on_click(cx.listener(move |this, _, _, cx| this.review.update(cx, |r, cx| r.set_view(id, cx))))
             })))
-            .when(drafts > 0, |bar| bar.child(Button::new("drafts").small().primary().label(format!("{drafts} draft{}", if drafts == 1 { "" } else { "s" }))))
+            .child(Button::new("drafts").small().when(drafts > 0, |b| b.primary()).label(if drafts > 0 { format!("{drafts} draft{} · submit", if drafts == 1 { "" } else { "s" }) } else { "Submit".to_string() }).tooltip("Submit review (s)").on_click(cx.listener(|this, _, window, cx| dialogs::Submit::open(this.review.clone(), window, cx))))
             .when(unresolved > 0, |bar| bar.child(div().flex_none().text_xs().text_color(muted).child(format!("{unresolved} unresolved"))))
             .child(ButtonGroup::new("toggles").small().children(toggles.into_iter().map(|(key, label, shown, what)| {
                 Button::new(key).label(label).selected(shown).tooltip(format!("{what}: {}. Click to {}", if shown { "shown" } else { "hidden" }, if shown { "hide" } else { "show" })).on_click(cx.listener(move |this, _, _, cx| match key {
                     "tests" => this.flip("tests", "show", "hide", "hide", cx),
                     "generated" => this.flip("generated", "show", "hide", "hide", cx),
-                    _ => this.flip("untouched", "hide", "show", "show", cx),
+                    _ => this.flip("untouched", "hide", "show", "hide", cx),
                 }))
             })))
+            .child(Button::new("notes").ghost().small().icon(IconName::BookOpen).tooltip("Your private notes. Never posted to GitHub. (M)").on_click(cx.listener(|this, _, window, cx| dialogs::Notes::open(this.review.clone(), window, cx))))
+            .child(Button::new("settings").ghost().small().icon(IconName::Settings).tooltip("Settings (,)").on_click(cx.listener(|this, _, window, cx| dialogs::Settings::open(this.review.clone(), window, cx))))
             .child(Button::new("tree").ghost().small().icon(IconName::PanelLeft).selected(tree_shown).tooltip(if tree_shown { "File tree shown. Click to hide" } else { "File tree hidden. Click to show" }).on_click(cx.listener(|this, _, _, cx| this.flip("fileTree", "hide", "show", "show", cx))))
     }
 
@@ -219,7 +238,7 @@ impl ReviewView {
             _ => {}
         }
         let level = review.level;
-        let split = review.setting("diffLayout", "inline") == "split";
+        let split = review.setting("diffLayout", "split") == "split";
         let mut bar = h_flex().h(px(34.)).flex_none().px_3().gap_1p5().border_b_1().border_color(border).text_sm();
         for (i, (to, text)) in crumbs.into_iter().enumerate() {
             if i > 0 {
@@ -385,7 +404,7 @@ impl Render for ReviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
         let tree = review.setting("fileTree", "show") != "hide";
-        let right = review.setting("fileTreeSide", "left") == "right";
+        let right = review.setting("fileTreeSide", "right") == "right";
         let view = match review.view.as_str() {
             "diff" => self.diff.clone().into_any_element(),
             other => code::empty(format!("The {other} view isn't built yet."), cx).into_any_element(),
@@ -416,11 +435,11 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.review.update(cx, |r, cx| r.set_level(r.level.saturating_sub(1), cx))))
             .on_action(cx.listener(|this, _: &NextView, _, cx| this.switch_view(1, cx)))
             .on_action(cx.listener(|this, _: &PrevView, _, cx| this.switch_view(-1, cx)))
-            .on_action(cx.listener(|this, _: &Layout, _, cx| this.flip("diffLayout", "split", "inline", "inline", cx)))
+            .on_action(cx.listener(|this, _: &Layout, _, cx| this.flip("diffLayout", "split", "inline", "split", cx)))
             .on_action(cx.listener(|this, _: &Files, _, cx| this.flip("fileTree", "hide", "show", "show", cx)))
             .on_action(cx.listener(|this, _: &Tests, _, cx| this.flip("tests", "show", "hide", "hide", cx)))
             .on_action(cx.listener(|this, _: &Generated, _, cx| this.flip("generated", "show", "hide", "hide", cx)))
-            .on_action(cx.listener(|this, _: &Untouched, _, cx| this.flip("untouched", "hide", "show", "show", cx)))
+            .on_action(cx.listener(|this, _: &Untouched, _, cx| this.flip("untouched", "hide", "show", "hide", cx)))
             .on_action(cx.listener(|this, _: &Reviewed, _, cx| {
                 this.review.update(cx, |r, cx| {
                     let focus = r.focus.clone();
@@ -444,6 +463,25 @@ impl Render for ReviewView {
                     r.mark(&focus, mark, cx)
                 })
             }))
+            .on_action(cx.listener(|this, _: &NextFlagged, _, cx| {
+                let found = this.review.update(cx, |r, cx| {
+                    let n = r.ix.walk.len();
+                    let at = r.walk_pos(&r.focus).unwrap_or(0);
+                    let next = (1..=n).map(|i| r.ix.walk[(at + i) % n].clone()).find(|pid| r.is_flagged(pid));
+                    if let Some(pid) = &next {
+                        r.set_focus(pid, None, cx);
+                    }
+                    next.is_some()
+                });
+                if !found {
+                    this.say("Nothing flagged yet. Skim at the core level and press x on anything worth a closer look.".into(), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Submit, window, cx| dialogs::Submit::open(this.review.clone(), window, cx)))
+            .on_action(cx.listener(|this, _: &NotesDialog, window, cx| dialogs::Notes::open(this.review.clone(), window, cx)))
+            .on_action(cx.listener(|this, _: &ParkThought, window, cx| dialogs::Park::open(this.review.clone(), window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| dialogs::Settings::open(this.review.clone(), window, cx)))
+            .on_action(cx.listener(|_, _: &Help, window, cx| dialogs::open_help(window, cx)))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
             }))

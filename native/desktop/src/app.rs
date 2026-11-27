@@ -109,7 +109,8 @@ impl Bobby {
                                         review
                                     });
                                     let bobby = cx.weak_entity();
-                                    this.screen = Screen::Review(cx.new(|cx| ReviewView::new(review, bobby, window, cx)));
+                                    let act = this.launch.act.clone();
+                                    this.screen = Screen::Review(cx.new(|cx| ReviewView::new(review, bobby, act, window, cx)));
                                     cx.notify();
                                 }
                                 Err(error) => this.fail(error, cx),

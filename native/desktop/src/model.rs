@@ -151,7 +151,7 @@ impl Review {
                 }
             }
         }
-        let hide_untouched = self.setting("untouched", "show") == "hide";
+        let hide_untouched = self.setting("untouched", "hide") == "hide";
         let hide_tests = self.setting("tests", "hide") == "hide";
         let hide_generated = self.setting("generated", "hide") == "hide";
         let mut generated: HashMap<&str, bool> = HashMap::new();

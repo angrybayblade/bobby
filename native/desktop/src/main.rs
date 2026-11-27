@@ -4,7 +4,7 @@
 //!
 //! REVIEW is a review's id (owner/repo/number), opened at launch. Without --server, $BOBBY_URL, then Bobby's own
 //! default address. For checking the UI without a screen: --shot FILE.png draws the window to an image and quits
-//! (--size WxH, --theme dark|light, --view ID, --level N, --wait MS choose what it shows).
+//! (--size WxH, --theme dark|light, --view ID, --level N, --do DIALOG, --wait MS choose what it shows).
 mod api;
 mod app;
 mod home;
@@ -29,6 +29,8 @@ pub struct Launch {
     pub view: Option<String>,
     pub level: Option<u8>,
     pub wait: u64,
+    /// A dialog to open once the review is up (submit, notes, park, settings, help): for --shot.
+    pub act: Option<String>,
 }
 
 fn launch() -> Launch {
@@ -42,6 +44,7 @@ fn launch() -> Launch {
             "--theme" => launch.theme = Some(value()),
             "--view" => launch.view = Some(value()),
             "--level" => launch.level = value().parse().ok(),
+            "--do" => launch.act = Some(value()),
             "--wait" => launch.wait = value().parse().unwrap_or(1500),
             "--size" => {
                 let v = value();

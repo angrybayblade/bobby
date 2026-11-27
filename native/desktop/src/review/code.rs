@@ -82,7 +82,7 @@ pub fn glyph(band: Band, change: bool) -> &'static str {
 }
 
 fn mode_of(review: &Review) -> DiffMode {
-    if review.setting("diffLayout", "inline") == "split" { DiffMode::Split } else { DiffMode::Unified }
+    if review.setting("diffLayout", "split") == "split" { DiffMode::Split } else { DiffMode::Unified }
 }
 
 /// A page's code as the viewer's files: one per file it touches (a page is one file's, but the low-signal page is
