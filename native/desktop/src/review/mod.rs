@@ -5,6 +5,7 @@ mod conversation;
 mod dialogs;
 mod diff_view;
 mod flow;
+pub mod keys;
 mod layered;
 mod lens;
 mod outline;
@@ -46,77 +47,9 @@ pub const VIEWS: [(&str, &str, &str); 5] = [
     ("diff", "Diff", "A diff viewer per file; edges follow what you're reading"),
 ];
 
-/// The web app's default keys (native/WEBAPP.md §7.2), while you're not typing.
+/// Binds the default keys; a review binds yours over them when it opens (`keys::bind`).
 pub fn bind_keys(cx: &mut App) {
-    let on = Some("Review && !Input");
-    let mut keys = vec![
-        KeyBinding::new("j", Next, on),
-        KeyBinding::new("space", Next, on),
-        KeyBinding::new("k", Prev, on),
-        KeyBinding::new("shift-j", NextCore, on),
-        KeyBinding::new("shift-k", PrevCore, on),
-        KeyBinding::new("!", Entry, on),
-        KeyBinding::new("n", NextUnreviewed, on),
-        KeyBinding::new("shift-f", NextFlagged, on),
-        KeyBinding::new("shift-n", NextUnresolved, on),
-        KeyBinding::new("enter", ZoomIn, on),
-        KeyBinding::new("+", ZoomIn, on),
-        KeyBinding::new("=", ZoomIn, on),
-        KeyBinding::new("escape", ZoomOut, on),
-        KeyBinding::new("-", ZoomOut, on),
-        KeyBinding::new("_", ZoomOut, on),
-        KeyBinding::new("f", Fill, on),
-        KeyBinding::new("d", Fit, on),
-        KeyBinding::new("g", FullScreen, on),
-        KeyBinding::new("e", Expand, on),
-        KeyBinding::new("v", NextView, on),
-        KeyBinding::new("ctrl-.", NextView, on),
-        KeyBinding::new("ctrl-,", PrevView, on),
-        KeyBinding::new("ctrl-1", ViewConversation, on),
-        KeyBinding::new("ctrl-3", ViewLens, on),
-        KeyBinding::new("ctrl-4", ViewOutline, on),
-        KeyBinding::new("ctrl-5", ViewFlow, on),
-        KeyBinding::new("ctrl-6", ViewDiff, on),
-        KeyBinding::new("l", Layout, on),
-        KeyBinding::new("t", Files, on),
-        KeyBinding::new("shift-t", Tests, on),
-        KeyBinding::new("shift-g", Generated, on),
-        KeyBinding::new("shift-u", Untouched, on),
-        KeyBinding::new("shift-c", Comments, on),
-        KeyBinding::new("a", Reviewed, on),
-        KeyBinding::new("u", Unmark, on),
-        KeyBinding::new("x", Flag, on),
-        KeyBinding::new("]", LineDown, on),
-        KeyBinding::new("[", LineUp, on),
-        KeyBinding::new("}", LineDownMore, on),
-        KeyBinding::new("{", LineUpMore, on),
-        KeyBinding::new("c", Comment, on),
-        KeyBinding::new("m", Note, on),
-        KeyBinding::new("shift-m", NotesDialog, on),
-        KeyBinding::new("p", ParkThought, on),
-        KeyBinding::new("s", Submit, on),
-        KeyBinding::new(",", OpenSettings, on),
-        KeyBinding::new("?", Help, on),
-        KeyBinding::new("cmd-[", GoHome, Some("Review")),
-        KeyBinding::new("cmd-k", Palette, Some("Review")),
-        KeyBinding::new("cmd-=", CanvasIn, Some("Review")),
-        KeyBinding::new("cmd--", CanvasOut, Some("Review")),
-        KeyBinding::new("cmd-0", CanvasFrame, Some("Review")),
-    ];
-    // The arrows move through the walk, not the code: bound on the code viewer too, where they'd otherwise scroll.
-    for context in [on, Some("Diff")] {
-        keys.extend([
-            KeyBinding::new("left", Left, context),
-            KeyBinding::new("right", Right, context),
-            KeyBinding::new("up", Up, context),
-            KeyBinding::new("down", Down, context),
-            KeyBinding::new("shift-left", Back, context),
-            KeyBinding::new("shift-right", Forth, context),
-            KeyBinding::new("shift-up", Up, context),
-            KeyBinding::new("shift-down", Down, context),
-        ]);
-    }
-    cx.bind_keys(keys);
+    keys::bind(&serde_json::Value::Null, cx);
 }
 
 /// A folder of the file tree: its folders, then its files (name, whole path).
@@ -237,6 +170,7 @@ impl ReviewView {
                 "commits" => dialogs::Commits::open(review, bobby, window, cx),
                 "stack" => dialogs::open_stack(review, bobby, window, cx),
                 "tour" => dialogs::Tour::open(window, cx),
+                "keys" => keys::KeysEditor::open(review, window, cx),
                 _ => dialogs::open_help(window, cx),
             });
         }

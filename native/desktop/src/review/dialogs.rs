@@ -597,6 +597,7 @@ enum Run {
     Since,
     Stack,
     Tour,
+    Keys,
     /// Another review: its id if the server holds it, else what to ask the server to open.
     Other(Option<String>, Value, String),
 }
@@ -619,6 +620,7 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             ("Settings".into(), ",".into(), Run::Dialog("settings")),
             ("All keys".into(), "? help keyboard shortcuts".into(), Run::Dialog("help")),
             ("Home".into(), "your PRs and recent reviews".into(), Run::Home),
+            ("Customize keyboard shortcuts".into(), "bind any action to the keys you like".into(), Run::Keys),
             ("Take the tour".into(), "how the walk, the views and the keys fit together".into(), Run::Tour),
             ("Zoom: Overview".into(), "level".into(), Run::Level(0)),
             ("Zoom: Core".into(), "level".into(), Run::Level(1)),
@@ -756,6 +758,10 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                         window.defer(cx, move |window, cx| Commits::open(review, bobby, window, cx));
                     }
                     Run::Since => open_since(&review, &bobby, window, cx),
+                    Run::Keys => {
+                        let review = review.clone();
+                        window.defer(cx, move |window, cx| super::keys::KeysEditor::open(review, window, cx));
+                    }
                     Run::Tour => window.defer(cx, |window, cx| Tour::open(window, cx)),
                     Run::Stack => {
                         let (review, bobby) = (review.clone(), bobby.clone());

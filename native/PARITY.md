@@ -63,7 +63,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Settings dialog
 - [~] Settings: every row of the web dialog (style, font, size, spacing, motion, hints, edges, timebox, rabbit, drift, updates)
 - [x] Help sheet with every key
-- [ ] Keys editor (rebind, reset)
+- [x] Keys editor (rebind, reset)
 - [~] Notes dialog: PR notes, add, delete, jump to code notes
 - [~] Park a thought
 - [x] Command palette: commands, cores, files, pages
