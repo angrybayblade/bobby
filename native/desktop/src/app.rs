@@ -281,7 +281,18 @@ fn steps_of(lines: &[String], title: &str) -> Vec<(String, Vec<String>)> {
 }
 
 impl Render for Bobby {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.render_body(window, cx);
+        if crate::frames::on() {
+            crate::frames::Timed::new(body).into_any_element()
+        } else {
+            body
+        }
+    }
+}
+
+impl Bobby {
+    fn render_body(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match &self.screen {
             Screen::Home(home) => home.clone().into_any_element(),
             Screen::Opening { id, title, building, error } => self.render_opening(id, title, building, error, cx),
@@ -349,5 +360,6 @@ impl Render for Bobby {
             }
         };
         div().size_full().bg(cx.theme().background).text_color(cx.theme().foreground).font_family(cx.theme().font_family.clone()).child(body)
+            .into_any_element()
     }
 }

@@ -7,6 +7,7 @@
 //! (--size WxH, --theme dark|light, --view ID, --level N, --do DIALOG, --wait MS choose what it shows).
 mod api;
 mod app;
+mod frames;
 mod gh;
 mod home;
 mod model;
@@ -97,6 +98,7 @@ fn main() {
             ..Default::default()
         };
         let (wait, keys) = (launch.wait, launch.keys.clone().unwrap_or_default());
+        frames::watch(cx);
         let (window, _) = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| app::Bobby::new(launch, window, cx))).expect("Bobby couldn't open its window");
         match shot {
             Some(path) => shoot(window, path, wait, keys, cx),
@@ -264,12 +266,26 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
 async fn bench(window: AnyWindowHandle, what: &'static str, cx: &mut AsyncApp) {
     let at = point(px(700.), px(400.));
     let mut times: Vec<f64> = Vec::new();
+    let mut handled: Option<f64> = None;
     if let Some(key) = what.strip_prefix("key:") {
         // A key that moves the camera: frames are drawn as fast as they come until it has been still a while.
         // `bench:key:none` presses nothing: what a frame costs when nothing has changed.
-        if let Ok(keystroke) = Keystroke::parse(key).map_err(|_| ()).and_then(|k| if key == "none" { Err(()) } else { Ok(k) }) {
+        // What the key itself costs to handle, before any frame: printed apart, as `handled`.
+        let start = std::time::Instant::now();
+        if let Some(xy) = key.strip_prefix("click:") {
+            let n: Vec<f32> = xy.split(',').filter_map(|x| x.parse().ok()).collect();
+            let position = point(px(n[0]), px(n[1]));
+            cx.update_window(window, |_, window, cx| {
+                let modifiers = Modifiers::default();
+                window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }), cx);
+            })
+            .ok();
+        } else if let Ok(keystroke) = Keystroke::parse(key).map_err(|_| ()).and_then(|k| if key == "none" { Err(()) } else { Ok(k) }) {
             cx.update_window(window, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).ok();
         }
+        handled = Some(start.elapsed().as_secs_f64() * 1000.);
         for _ in 0..40 {
             cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
             let start = std::time::Instant::now();
@@ -278,6 +294,19 @@ async fn bench(window: AnyWindowHandle, what: &'static str, cx: &mut AsyncApp) {
         }
     } else {
         for i in 0..60 {
+            if what == "hover" {
+                // The pointer drawn across the stage, a little each frame, as a hand moves it over the code.
+                let position = point(px(300. + i as f32 * 14.), px(300. + (i % 20) as f32 * 18.));
+                cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+                let start = std::time::Instant::now();
+                cx.update_window(window, |_, window, cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }), cx);
+                    window.draw(cx).clear(cx);
+                })
+                .ok();
+                times.push(start.elapsed().as_secs_f64() * 1000.);
+                continue;
+            }
             let zoom = what == "zoom";
             let dy = if zoom { if i < 30 { -4. } else { 4. } } else if i < 30 { -14. } else { 14. };
             let modifiers = Modifiers { platform: zoom, ..Default::default() };
@@ -296,11 +325,15 @@ async fn bench(window: AnyWindowHandle, what: &'static str, cx: &mut AsyncApp) {
         }
     }
     if std::env::var_os("BOBBY_BENCH_FRAMES").is_some() {
+        println!("frames {what}: handled {:.0} · {}", handled.unwrap_or(0.), times.iter().map(|t| format!("{t:.0}")).collect::<Vec<_>>().join(" "));
+    }
+    if false {
         println!("frames {what}: {}", times.iter().map(|t| format!("{t:.0}")).collect::<Vec<_>>().join(" "));
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let n = times.len();
-    println!("bench {what}: median {:.1} ms · p90 {:.1} ms · max {:.1} ms · {n} frames", times[n / 2], times[n * 9 / 10], times[n - 1]);
+    let handled = handled.map(|h| format!(" · handled in {h:.1} ms")).unwrap_or_default();
+    println!("bench {what}{handled}: median {:.1} ms · p90 {:.1} ms · max {:.1} ms · {n} frames", times[n / 2], times[n * 9 / 10], times[n - 1]);
 }
 
 #[cfg(not(feature = "shots"))]
