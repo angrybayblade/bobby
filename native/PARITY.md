@@ -94,8 +94,8 @@ something this list missed; a line is never reworded to pass.
 - [~] Line selection by click, shift-click, drag; the + on a line
 - [ ] Selection popover (comment, note)
 - [ ] Per-file layout override
-- [ ] Inspector: ⌘-click a name (definition, hover, code)
-- [ ] References: ⌘⇧-click
+- [x] Inspector: ⌘-click a name (definition, hover, code)
+- [~] References: ⌘⇧-click
 - [x] Mark viewed per file, mirrored to GitHub
 
 ## Comments (§6)

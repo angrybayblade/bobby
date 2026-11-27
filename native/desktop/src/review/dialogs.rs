@@ -817,3 +817,90 @@ pub fn open_welcome_back(review: Entity<Review>, window: &mut Window, cx: &mut A
         )
     });
 }
+
+// ── Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// ⌘-click on a name: where it's declared, its type, and its code. With `uses`, ⌘⇧-click: everywhere it's used.
+pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word: String, uses: bool, window: &mut Window, cx: &mut App) {
+    let (client, id) = {
+        let r = review.read(cx);
+        (r.client.clone(), r.id.clone())
+    };
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let route = format!("{}?path={}&line={line}&col={col}", if uses { "references" } else { "inspect" }, crate::api::encode(&path));
+        let (c, i) = (client.clone(), id.clone());
+        let answer = cx.background_spawn(async move { c.review::<Value>(&i, &route) }).await;
+        // Its code: the lines it's declared on, from the file at the head commit.
+        let to = answer.as_ref().ok().and_then(|a| a.get("to")).cloned();
+        let code = match to.as_ref().and_then(|t| t.get("path").and_then(Value::as_str).map(str::to_string)) {
+            Some(file) if !uses => {
+                let lines = cx.background_spawn(async move { client.file(&id, &file, false) }).await.unwrap_or_default();
+                let from = to.as_ref().and_then(|t| t["line"].as_u64()).unwrap_or(1).max(1) as usize;
+                let end = to.as_ref().and_then(|t| t["end"].as_u64()).map(|e| e as usize).unwrap_or(from + 24).min(from + 60).min(lines.len());
+                lines.get(from - 1..end).map(|l| l.join("\n")).unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+        cx.update_window(handle, move |_, window, cx| {
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(error) => return review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't look it up: {error}")))),
+            };
+            let word = word.clone();
+            window.open_dialog(cx, move |dialog, _, cx| {
+                let l = crate::ui::look(cx);
+                let name = answer.get("name").and_then(Value::as_str).unwrap_or(&word).to_string();
+                let text = |key: &str| answer.get(key).and_then(Value::as_str).map(str::to_string);
+                let mut body = v_flex().id("inspect").max_h(px(560.)).overflow_y_scrollbar().gap_3();
+                if answer.get("pending").and_then(Value::as_bool).unwrap_or(false) {
+                    body = body.child(div().text_sm().text_color(l.muted).child("Its language server is still loading: this is what the syntax alone says."));
+                }
+                if uses {
+                    let refs = answer.get("refs").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let total = answer.get("total").and_then(Value::as_u64).unwrap_or(refs.len() as u64);
+                    body = body.child(div().text_sm().text_color(l.muted).child(format!("{total} use{}", if total == 1 { "" } else { "s" })));
+                    for (i, r) in refs.into_iter().enumerate() {
+                        let (file, at) = (r["path"].as_str().unwrap_or("").to_string(), r["line"].as_u64().unwrap_or(0) as u32);
+                        let model = review.clone();
+                        let go = file.clone();
+                        body = body.child(
+                            v_flex()
+                                .id(("use", i))
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|row| row.bg(l.raised))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    model.update(cx, |r, cx| {
+                                        if let Some(pid) = r.pid_at(&go, Some(at)) {
+                                            r.set_focus(&pid, Some(2), cx);
+                                        }
+                                    })
+                                })
+                                .child(div().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(format!("{file}:{at}  {}", r["scope"].as_str().unwrap_or(""))))
+                                .child(div().font_family(l.mono.clone()).text_xs().truncate().child(r["text"].as_str().unwrap_or("").trim().to_string())),
+                        );
+                    }
+                } else {
+                    match (answer.get("to"), text("ext")) {
+                        (Some(to), _) if to.is_object() => body = body.child(div().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(format!("declared in {}:{}", to["path"].as_str().unwrap_or(""), to["line"]))),
+                        (_, Some(ext)) => body = body.child(div().text_sm().text_color(l.muted).child(format!("from {ext}, outside this repository"))),
+                        _ => body = body.child(div().text_sm().text_color(l.muted).child("Bobby couldn't find where it's declared.")),
+                    }
+                    if let Some(hover) = text("hover") {
+                        body = body.child(gpui_kit::component::text::TextView::markdown("hover", hover).selectable(true));
+                    }
+                    if !code.is_empty() {
+                        body = body.child(div().p_3().rounded_md().border_1().border_color(l.line).bg(l.raised).font_family(l.mono.clone()).text_xs().child(gpui_kit::component::text::TextView::markdown("code", format!("```\n{code}\n```"))));
+                    }
+                }
+                dialog.title(div().font_family(l.mono.clone()).child(name)).w(px(720.)).child(body)
+            });
+        })
+        .ok();
+    })
+    .detach();
+}

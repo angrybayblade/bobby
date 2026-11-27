@@ -868,6 +868,26 @@ impl Render for CodePane {
                 }
             })
             .on_add_annotation(cx.listener(|this, range: &DiffLineRange, window, cx| this.compose(range, false, window, cx)))
+            // ⌘-click a name: where it's declared and what it is; with shift, where it's used.
+            .on_text_click({
+                let (sections, review) = (self.sections.clone(), self.review.clone());
+                move |at, event, window, cx| {
+                    let held = event.modifiers();
+                    if !held.platform || at.position().side() != DiffSide::Modified {
+                        return false;
+                    }
+                    let Some(section) = sections.get(at.position().path()) else { return false };
+                    // The server counts columns in UTF-16 units; the viewer, in bytes of the line.
+                    let col = at.text().get(..at.offset()).map(|before| before.encode_utf16().count()).unwrap_or(0);
+                    // The name under the pointer, for the window's title until the server names it.
+                    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+                    let text = at.text();
+                    let start = text[..at.offset().min(text.len())].rfind(|c: char| !is_word(c)).map_or(0, |i| i + 1);
+                    let end = text[start..].find(|c: char| !is_word(c)).map_or(text.len(), |i| start + i);
+                    super::dialogs::inspect(review.clone(), section.path.clone(), at.position().line() as u32, col, text[start..end].to_string(), held.shift, window, cx);
+                    true
+                }
+            })
             // Reading a section makes it the one you're on.
             .on_line_click({
                 let (sections, review) = (self.sections.clone(), self.review.clone());

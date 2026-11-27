@@ -108,8 +108,8 @@ fn main() {
 #[cfg(feature = "shots")]
 enum Step {
     Key(Keystroke),
-    /// A click at a point of the window.
-    Click(Point<Pixels>),
+    /// A click at a point of the window; with ⌘ held, and shift too.
+    Click(Point<Pixels>, bool, bool),
     /// Text, typed a key at a time.
     Type(&'static str),
     /// The wheel turned by so many pixels at a point; with ⌘ held when `zoom`.
@@ -127,7 +127,11 @@ fn steps(script: &'static str) -> Vec<Step> {
         .split_whitespace()
         .filter_map(|word| {
             if let Some(xy) = word.strip_prefix("click:") {
-                Some(Step::Click(at(xy).0))
+                Some(Step::Click(at(xy).0, false, false))
+            } else if let Some(xy) = word.strip_prefix("cmdclick:") {
+                Some(Step::Click(at(xy).0, true, false))
+            } else if let Some(xy) = word.strip_prefix("cmdshiftclick:") {
+                Some(Step::Click(at(xy).0, true, true))
             } else if let Some(text) = word.strip_prefix("type:") {
                 Some(Step::Type(text))
             } else if let Some(xyd) = word.strip_prefix("wheel:") {
@@ -160,8 +164,8 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                 Step::Key(keystroke) => {
                     window.dispatch_keystroke(keystroke, cx);
                 }
-                Step::Click(position) => {
-                    let modifiers = Modifiers::default();
+                Step::Click(position, platform, shift) => {
+                    let modifiers = Modifiers { platform, shift, ..Default::default() };
                     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
                     window.draw(cx).clear(cx);
                     window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }), cx);
