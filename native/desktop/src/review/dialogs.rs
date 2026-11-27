@@ -649,7 +649,16 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
         if !r.graph.pr.local() {
             commands.push(("Choose commits to review…".into(), "one of this PR's commits, or a range of them".into(), Run::Commits));
         }
+        if !r.graph.pr.local() && r.stack.is_none() {
+            commands.push(("Define this PR's stack…".into(), "the PRs it sits on and the ones built on it, kept in Bobby".into(), Run::Stack));
+        }
         if let Some(stack) = &r.stack {
+            let (layers, at) = (stack["layers"].as_array().cloned().unwrap_or_default(), stack["at"].as_u64().unwrap_or(0) as usize);
+            for (label, n) in [("Open the PR below in the stack", at.checked_sub(1)), ("Open the PR above in the stack", Some(at + 1))] {
+                if let Some(layer) = n.and_then(|n| layers.get(n)) {
+                    commands.push((label.into(), format!("#{} {}", layer["number"], layer["title"].as_str().unwrap_or("")), Run::Other(None, json!({ "arg": layer["url"].as_str().unwrap_or("") }), format!("#{}", layer["number"]))));
+                }
+            }
             commands.push(("Stack…".into(), format!("{} PRs on {}: each one's state and your progress in it", stack["layers"].as_array().map_or(0, Vec::len), stack["trunk"].as_str().unwrap_or("")), Run::Stack));
         }
         if let Some(since) = &r.since {
@@ -979,73 +988,420 @@ pub fn open_layer(layer: &Value, bobby: &WeakEntity<crate::app::Bobby>, window: 
     bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": url }), format!("Opening #{number}…"), window, cx)).ok();
 }
 
-/// The stack: each PR in it, top first, with how it stands and how far you've got in it.
+/// The stack: each PR in it, top first, with how it stands and how far you've got in it; and, for a stack you keep in
+/// Bobby, editing it, retargeting its PRs on GitHub, and removing it (native/WEBAPP.md §8.3).
 pub fn open_stack(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    review.update(cx, |r, cx| r.load_stack(true, cx));
+    let input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Add a PR: its number or link"));
+    let view = cx.new(|cx| {
+        cx.observe(&review, |_, _, cx| cx.notify()).detach();
+        StackView { review, bobby, screen: StackScreen::List, input, on_top: true, error: None, busy: false }
+    });
+    let first = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let _ = (first.replace(false), &window);
+        let title = view.read(cx).title(cx);
+        dialog.title(title).w(px(700.)).child(view.clone())
+    });
+}
+
+enum StackScreen {
+    List,
+    /// The PRs, top first, being edited.
+    Edit(Vec<u64>),
+    /// The PRs to retarget: number, from, to.
+    Retarget(Vec<(u64, String, String)>),
+    /// What retargeting did.
+    Retargeted(Vec<String>),
+}
+
+pub struct StackView {
+    review: Entity<Review>,
+    bobby: WeakEntity<crate::app::Bobby>,
+    screen: StackScreen,
+    input: Entity<gpui_kit::component::input::InputState>,
+    on_top: bool,
+    error: Option<String>,
+    busy: bool,
+}
+
+/// The layers each PR could be retargeted to: open, on an open PR below whose head isn't its base yet.
+fn retargets(stack: &Value) -> Vec<(u64, String, String)> {
+    let layers = stack["layers"].as_array().cloned().unwrap_or_default();
+    layers
+        .windows(2)
+        .filter(|w| w[0]["state"] == "OPEN" && w[1]["state"] == "OPEN" && w[1]["base"] != w[0]["head"])
+        .map(|w| (w[1]["number"].as_u64().unwrap_or(0), w[1]["base"].as_str().unwrap_or("").to_string(), w[0]["head"].as_str().unwrap_or("").to_string()))
+        .collect()
+}
+
+/// `1234`, `#1234` or a link to a PR of this repository.
+fn pr_number(text: &str, owner: &str, repo: &str) -> Option<u64> {
+    let t = text.trim().trim_start_matches('#');
+    if let Ok(n) = t.parse() {
+        return Some(n);
+    }
+    let link = regex::Regex::new(r"github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)").ok()?;
+    let c = link.captures(text)?;
+    (c[1].eq_ignore_ascii_case(owner) && c[2].eq_ignore_ascii_case(repo)).then(|| c[3].parse().ok()).flatten()
+}
+
+impl StackView {
+    fn title(&self, cx: &App) -> &'static str {
+        match &self.screen {
+            StackScreen::List => "Stack",
+            StackScreen::Edit(_) if self.review.read(cx).stack.is_none() => "Define a stack",
+            StackScreen::Edit(_) => "Edit stack",
+            StackScreen::Retarget(_) | StackScreen::Retargeted(_) => "Retarget on GitHub",
+        }
+    }
+
+    fn save(&mut self, numbers_top_first: Vec<u64>, cx: &mut Context<Self>) {
+        let (client, id) = { let r = self.review.read(cx); (r.client.clone(), r.id.clone()) };
+        let numbers: Vec<u64> = numbers_top_first.into_iter().rev().collect();
+        self.busy = true;
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_spawn(async move { client.send_raw(&id, "stack", json!({ "numbers": numbers })) }).await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match answer {
+                    Ok(v) if v.get("error").is_none() => {
+                        this.error = None;
+                        this.screen = StackScreen::List;
+                        // The answer is the stack as it now stands; what its PRs do with this one's code follows.
+                        let stack = v.get("stack").cloned().filter(|s| s["layers"].as_array().is_some_and(|l| l.len() > 1));
+                        this.review.update(cx, |r, cx| {
+                            r.stack = stack;
+                            r.stack_ctx = None;
+                            r.load_stack(false, cx);
+                            cx.notify();
+                        });
+                    }
+                    Ok(v) => this.error = Some(v["error"].as_str().unwrap_or("Couldn't save the stack").to_string()),
+                    Err(e) => this.error = Some(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn retarget(&mut self, cx: &mut Context<Self>) {
+        let (client, id) = { let r = self.review.read(cx); (r.client.clone(), r.id.clone()) };
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_spawn(async move { client.send_raw(&id, "stack/retarget", json!({})) }).await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match answer {
+                    Ok(v) if v.get("error").is_none() => {
+                        let mut lines: Vec<String> = v["done"].as_array().into_iter().flatten().map(|d| format!("#{} now targets {}", d["number"], d["to"].as_str().unwrap_or(""))).collect();
+                        lines.extend(v["failed"].as_array().into_iter().flatten().map(|f| format!("#{} couldn't be changed: {}", f["number"], f["error"].as_str().unwrap_or(""))));
+                        this.screen = StackScreen::Retargeted(lines);
+                        this.review.update(cx, |r, cx| r.load_stack(true, cx));
+                    }
+                    Ok(v) => this.review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't retarget: {}", v["error"].as_str().unwrap_or(""))))),
+                    Err(e) => this.review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't retarget: {e}")))),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = crate::ui::look(cx);
-        let r = review.read(cx);
-        let Some(stack) = r.stack.clone() else { return dialog.title("Stack").child("This PR isn't in a stack.") };
+        let r = self.review.read(cx);
+        let (pr, me) = (r.graph.pr.clone(), r.graph.pr.number);
+        let Some(stack) = r.stack.clone() else {
+            return v_flex()
+                .gap_3()
+                .child(div().font_family(l.prose.clone()).text_color(l.muted).child(format!("#{me} isn't in a stack: GitHub has none for it, and no open PR's branch leads to or from it. If it belongs with other PRs, define its stack: Bobby then shows each PR beside its neighbours.")))
+                .child(h_flex().gap_2().justify_end().child(Button::new("define").primary().label("Define a stack").on_click(cx.listener(move |this, _, _, cx| {
+                    this.screen = StackScreen::Edit(vec![me]);
+                    cx.notify();
+                }))).child(Button::new("done").label("Done").on_click(|_, window, cx| window.close_dialog(cx))))
+                .into_any_element();
+        };
         let layers = stack["layers"].as_array().cloned().unwrap_or_default();
         let at = stack["at"].as_u64().unwrap_or(0) as usize;
-        let source = match stack["source"].as_str().unwrap_or("") {
-            "github" => "GitHub's stack",
-            "yours" => "defined by you",
-            _ => "followed through branches",
-        };
-        let mut list = v_flex().gap_1().child(div().text_sm().text_color(l.muted).child(format!("{} PRs on {}, {source}", layers.len(), stack["trunk"].as_str().unwrap_or(""))));
+        let source = stack["source"].as_str().unwrap_or("").to_string();
+        let trunk = stack["trunk"].as_str().unwrap_or("").to_string();
+        let mut list = v_flex().gap_1();
         for (i, layer) in layers.iter().enumerate().rev() {
             let here = i == at;
-            let (layer, bobby) = (layer.clone(), bobby.clone());
-            let state = match (layer["state"].as_str().unwrap_or(""), layer["draft"].as_bool().unwrap_or(false)) {
-                ("MERGED", _) => "merged",
-                ("CLOSED", _) => "closed",
-                (_, true) => "draft",
-                _ => "open",
+            let open_state = layer["state"] == "OPEN";
+            let (state, dot) = match (layer["state"].as_str().unwrap_or(""), layer["draft"].as_bool().unwrap_or(false)) {
+                ("MERGED", _) => ("Merged", Some(gpui_kit::rgb(0xa371f7).into())),
+                ("CLOSED", _) => ("Closed", Some(l.risk)),
+                (_, true) => ("Draft", None),
+                _ => ("Open", Some(l.ok)),
             };
-            let decision = match layer["decision"].as_str() {
-                Some("APPROVED") => Some(("approved", l.ok)),
-                Some("CHANGES_REQUESTED") => Some(("changes requested", l.risk)),
-                _ => None,
+            let how = if here {
+                "you're here".to_string()
+            } else {
+                match layer["progress"].as_object() {
+                    Some(p) => {
+                        let drafts = layer["drafts"].as_u64().unwrap_or(0);
+                        format!("{}/{} reviewed{}", p["done"], p["total"], if drafts > 0 { format!(" · {drafts} draft{}", if drafts == 1 { "" } else { "s" }) } else { String::new() })
+                    }
+                    None => "not opened in Bobby".into(),
+                }
             };
-            let checks = match layer["checks"].as_str() {
-                Some("SUCCESS") => Some(("✓", l.ok)),
-                Some("FAILURE") => Some(("✕", l.risk)),
-                Some("PENDING") => Some(("●", l.warn)),
-                _ => None,
-            };
-            let progress = layer["progress"].as_object().map(|p| format!("{}/{}", p["done"], p["total"]));
-            let unresolved = layer["unresolved"].as_u64().unwrap_or(0);
+            let mut flags: Vec<(String, Hsla)> = Vec::new();
+            if open_state {
+                if layer["restack"].as_bool().unwrap_or(false) {
+                    flags.push(("needs restack".into(), l.risk));
+                }
+                match layer["decision"].as_str() {
+                    Some("APPROVED") => flags.push(("approved".into(), l.ok)),
+                    Some("CHANGES_REQUESTED") => flags.push(("changes requested".into(), l.risk)),
+                    Some("REVIEW_REQUIRED") => flags.push(("review required".into(), l.muted)),
+                    _ => {}
+                }
+                if let Some(n) = layer["unresolved"].as_u64().filter(|n| *n > 0) {
+                    flags.push((format!("{n} unresolved"), l.muted));
+                }
+                match layer["checks"].as_str() {
+                    Some("FAILURE") => flags.push(("checks failing".into(), l.risk)),
+                    Some("PENDING") => flags.push(("checks running".into(), l.muted)),
+                    Some("SUCCESS") => flags.push(("checks pass".into(), l.ok)),
+                    _ => {}
+                }
+            }
+            let url = layer["url"].as_str().unwrap_or("").to_string();
+            let review = self.review.clone();
             list = list.child(
                 h_flex()
-                    .id(("layer", i))
                     .gap_2()
                     .px_2()
                     .py_1p5()
                     .rounded_md()
                     .border_l_2()
-                    .border_color(if here { l.signal } else { l.bg })
+                    .border_color(if here { l.signal } else { l.bg.opacity(0.) })
                     .when(here, |row| row.bg(l.signal_soft))
-                    .hover(|row| row.bg(l.raised))
-                    .cursor_pointer()
-                    .text_sm()
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        if !here {
-                            open_layer(&layer, &bobby, window, cx);
-                        }
-                    })
-                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format!("#{}", layers[i]["number"])))
-                    .child(div().flex_1().min_w_0().truncate().child(layers[i]["title"].as_str().unwrap_or("").to_string()))
-                    .children(checks.map(|(glyph, colour)| div().flex_none().text_color(colour).child(glyph)))
-                    .children(decision.map(|(text, colour)| div().flex_none().text_xs().text_color(colour).child(text)))
-                    .when(unresolved > 0, |row| row.child(div().flex_none().text_xs().text_color(l.muted).child(format!("{unresolved} unresolved"))))
-                    .children(progress.map(|p| div().flex_none().text_xs().text_color(l.muted).child(p)))
-                    .child(div().flex_none().text_xs().text_color(l.muted).child(state))
-                    .when(layers[i]["restack"].as_bool().unwrap_or(false), |row| row.child(div().flex_none().text_xs().text_color(l.warn).child("needs restack"))),
+                    .child(div().flex_none().size(px(9.)).rounded_full().when_some(dot, |d, c| d.bg(c)).when(dot.is_none(), |d| d.border_1().border_color(l.muted)).id(("dot", i)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(state).build(window, cx)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(h_flex().gap_2().text_sm().child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format!("#{}", layer["number"]))).child(div().flex_1().min_w_0().truncate().child(layer["title"].as_str().unwrap_or("").to_string())))
+                            .child(div().text_xs().text_color(l.muted).truncate().child(format!("{} · {} · {how}", layer["author"].as_str().unwrap_or(""), layer["head"].as_str().unwrap_or("")))),
+                    )
+                    .children(flags.into_iter().map(|(text, colour)| div().flex_none().text_xs().text_color(colour).child(text)))
+                    .when(!here, |row| {
+                        row.child(Button::new(("open", i)).xsmall().outline().label("Open").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let url = url.clone();
+                            review.update(cx, |_, cx| cx.emit(Changed::OpenPr(url)));
+                        }))
+                    }),
             );
         }
-        dialog.title("Stack").w(px(680.)).child(list.child(div().pt_1().text_xs().text_color(l.faint).child(format!("↓ {}", stack["trunk"].as_str().unwrap_or("")))))
-    });
+        list = list.child(h_flex().gap_2().px_2().pt_1().text_xs().text_color(l.faint).child("↓").child(div().font_family(l.mono.clone()).child(trunk.clone())));
+        // Next to merge: the lowest open PR, and what's in its way.
+        let next = (source != "yours" || pr.onto.is_some()).then(|| layers.iter().find(|x| x["state"] == "OPEN")).flatten().map(|x| {
+            let mut why: Vec<String> = Vec::new();
+            if x["draft"].as_bool().unwrap_or(false) { why.push("it's a draft".into()); }
+            if x["restack"].as_bool().unwrap_or(false) { why.push("it needs a restack".into()); }
+            match x["decision"].as_str() {
+                Some("CHANGES_REQUESTED") => why.push("changes were requested".into()),
+                Some("REVIEW_REQUIRED") => why.push("it needs a review".into()),
+                _ => {}
+            }
+            if let Some(n) = x["unresolved"].as_u64().filter(|n| *n > 0) {
+                why.push(format!("{n} thread{} unresolved", if n == 1 { " is" } else { "s are" }));
+            }
+            match x["checks"].as_str() {
+                Some("FAILURE") => why.push("its checks fail".into()),
+                Some("PENDING") => why.push("its checks are running".into()),
+                _ => {}
+            }
+            format!("Next to merge: #{}, the lowest open PR. {}", x["number"], if why.is_empty() { "Nothing in its way.".to_string() } else { format!("Waiting because {}.", why.join(", ")) })
+        });
+        let hint = match source.as_str() {
+            "github" => "From GitHub's stack. Change it on GitHub, or with gh stack.".to_string(),
+            "yours" => "Defined by you, in Bobby only: GitHub doesn't see it.".to_string(),
+            _ => "Followed through branches: each PR's base is the branch of the one below.".to_string(),
+        };
+        // How this PR is compared, for a stack you defined.
+        let layering = (source == "yours" && at > 0).then(|| {
+            let (below, this) = (&layers[at - 1], &layers[at]);
+            if below["head"] == this["base"] {
+                None
+            } else if let Some(onto) = pr.onto {
+                Some(format!("#{me} is compared with the head of #{onto}, the PR below it, so you review only its own layer; on GitHub it still targets {}.", this["base"].as_str().unwrap_or("")))
+            } else {
+                Some(format!("#{me} isn't built on #{}'s commits, so it's compared with its base, as on GitHub.", below["number"]))
+            }
+        }).flatten();
+        let moves = retargets(&stack);
+        let edit_list: Vec<u64> = layers.iter().rev().filter_map(|x| x["number"].as_u64()).collect();
+        v_flex()
+            .gap_3()
+            .child(list)
+            .children(next.map(|text| div().text_sm().font_family(l.prose.clone()).child(text)))
+            .child(div().text_xs().text_color(l.muted).font_family(l.prose.clone()).child(hint).children(layering.map(|t| div().pt_1().child(t))))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .when(source != "github", |row| {
+                        row.child(Button::new("edit").label("Edit stack").on_click(cx.listener(move |this, _, _, cx| {
+                            this.screen = StackScreen::Edit(edit_list.clone());
+                            this.error = None;
+                            cx.notify();
+                        })))
+                    })
+                    .when(source == "yours" && !moves.is_empty(), |row| {
+                        row.child(Button::new("retarget").label("Retarget on GitHub…").on_click(cx.listener(move |this, _, _, cx| {
+                            this.screen = StackScreen::Retarget(moves.clone());
+                            cx.notify();
+                        })))
+                    })
+                    .when(source == "yours", |row| row.child(Button::new("remove").danger().label("Remove").on_click(cx.listener(|this, _, _, cx| this.save(Vec::new(), cx)))))
+                    .child(Button::new("done").primary().label("Done").on_click(|_, window, cx| window.close_dialog(cx))),
+            )
+            .into_any_element()
+    }
+
+    fn edit(&self, numbers: &[u64], cx: &mut Context<Self>) -> AnyElement {
+        let l = crate::ui::look(cx);
+        let r = self.review.read(cx);
+        let (me, owner, repo) = (r.graph.pr.number, r.graph.pr.owner.clone(), r.graph.pr.repo.clone());
+        let base = r.stack.as_ref().and_then(|s| s["trunk"].as_str().map(str::to_string)).or(r.graph.pr.base_ref.clone()).unwrap_or_else(|| "the base".into());
+        let title_of = |n: u64| -> String {
+            if n == me {
+                format!("{} · this PR", r.graph.pr.title)
+            } else {
+                r.layer(n).and_then(|x| x["title"].as_str()).map(str::to_string).unwrap_or_default()
+            }
+        };
+        let rows: Vec<(usize, u64, String)> = numbers.iter().enumerate().map(|(i, n)| (i, *n, title_of(*n))).collect();
+        let count = numbers.len();
+        v_flex()
+            .gap_3()
+            .child(div().text_sm().text_color(l.muted).font_family(l.prose.clone()).child(format!("Top first, the PR nearest {base} last. Kept in Bobby only: GitHub doesn't see it.")))
+            .child(v_flex().gap_1().children(rows.into_iter().map(|(i, n, title)| {
+                let shift = move |by: isize| move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    if let StackScreen::Edit(list) = &mut this.screen {
+                        let j = i as isize + by;
+                        if j >= 0 && (j as usize) < list.len() {
+                            list.swap(i, j as usize);
+                            cx.notify();
+                        }
+                    }
+                };
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(l.line_soft)
+                    .text_sm()
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format!("#{n}")))
+                    .child(div().flex_1().min_w_0().truncate().text_color(l.muted).child(title))
+                    .child(Button::new(("up", i)).xsmall().ghost().label("↑").tooltip("Move up").disabled(i == 0).on_click(cx.listener(shift(-1))))
+                    .child(Button::new(("down", i)).xsmall().ghost().label("↓").tooltip("Move down").disabled(i + 1 == count).on_click(cx.listener(shift(1))))
+                    .when(n != me, |row| {
+                        row.child(Button::new(("out", i)).xsmall().ghost().label("✕").tooltip("Take out").on_click(cx.listener(move |this, _, _, cx| {
+                            if let StackScreen::Edit(list) = &mut this.screen {
+                                list.remove(i);
+                                cx.notify();
+                            }
+                        })))
+                    })
+            })))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(gpui_kit::component::input::Input::new(&self.input).small()))
+                    .child(Button::new("top").small().label("on top").when(self.on_top, |b| b.primary()).on_click(cx.listener(|this, _, _, cx| {
+                        this.on_top = true;
+                        cx.notify();
+                    })))
+                    .child(Button::new("below").small().label("below").when(!self.on_top, |b| b.primary()).on_click(cx.listener(|this, _, _, cx| {
+                        this.on_top = false;
+                        cx.notify();
+                    })))
+                    .child(Button::new("add").small().label("Add").on_click(cx.listener(move |this, _, window, cx| {
+                        let text = this.input.read(cx).value().to_string();
+                        let Some(n) = pr_number(&text, &owner, &repo) else {
+                            this.error = Some("A PR's number, or its link in this repository".into());
+                            return cx.notify();
+                        };
+                        if let StackScreen::Edit(list) = &mut this.screen {
+                            if list.contains(&n) {
+                                this.error = Some(format!("#{n} is in the stack already"));
+                            } else {
+                                if this.on_top { list.insert(0, n) } else { list.push(n) }
+                                this.error = None;
+                                this.input.update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                        }
+                        cx.notify();
+                    }))),
+            )
+            .children(self.error.clone().map(|e| div().text_sm().text_color(l.risk).child(e)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("cancel").label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                        this.screen = StackScreen::List;
+                        this.error = None;
+                        cx.notify();
+                    })))
+                    .child(Button::new("save").primary().label(if self.busy { "Saving…" } else { "Save" }).disabled(self.busy).on_click(cx.listener(|this, _, _, cx| {
+                        if let StackScreen::Edit(list) = &this.screen {
+                            let list = list.clone();
+                            this.save(list, cx);
+                        }
+                    }))),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for StackView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = crate::ui::look(cx);
+        match &self.screen {
+            StackScreen::List => self.list(cx),
+            StackScreen::Edit(numbers) => {
+                let numbers = numbers.clone();
+                self.edit(&numbers, cx)
+            }
+            StackScreen::Retarget(moves) => {
+                let k = moves.len();
+                v_flex()
+                    .gap_3()
+                    .child(div().text_sm().font_family(l.prose.clone()).child("Sets each PR's base on GitHub to the branch of the PR below it, so GitHub too shows each one's own changes, and merges them in order. Everyone sees the change; you need write access to each PR."))
+                    .child(v_flex().gap_1().children(moves.iter().map(|(n, from, to)| h_flex().gap_2().text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(format!("#{n}"))).child(div().font_family(l.mono.clone()).text_color(l.muted).child(format!("{from} → {to}"))))))
+                    .child(div().text_xs().text_color(l.muted).font_family(l.prose.clone()).child("Once they all are, the branches are the stack: Bobby follows them, and the stack you defined goes."))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(Button::new("cancel").label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                                this.screen = StackScreen::List;
+                                cx.notify();
+                            })))
+                            .child(Button::new("go").primary().disabled(self.busy).label(if self.busy { "Retargeting…".to_string() } else { format!("Retarget {k} PR{}", if k == 1 { "" } else { "s" }) }).on_click(cx.listener(|this, _, _, cx| this.retarget(cx)))),
+                    )
+                    .into_any_element()
+            }
+            StackScreen::Retargeted(lines) => v_flex()
+                .gap_3()
+                .children(lines.iter().map(|t| div().text_sm().child(t.clone())))
+                .child(h_flex().justify_end().child(Button::new("done").primary().label("Done").on_click(|_, window, cx| window.close_dialog(cx))))
+                .into_any_element(),
+        }
+    }
 }
 
 // ── Tour ────────────────────────────────────────────────────────────────────────────────────────────────────────────

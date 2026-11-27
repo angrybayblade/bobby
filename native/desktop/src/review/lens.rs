@@ -207,7 +207,7 @@ impl Render for LensView {
                                 h_flex()
                                     .gap_2()
                                     .child(div().text_color(if placed.pl.band == Band::Core { accent } else { muted }).child(glyph(placed.pl.band, change)))
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(placed.pl.title.clone()))
+                                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(placed.pl.title.clone()))
                                     .when(review.is_reviewed(&review.focus), |row| row.child(div().text_color(theme.green).child("✓"))),
                             )
                             .child(div().text_sm().text_color(muted).when(!paged, |t| t.font_family(crate::ui::look(cx).prose)).child(if paged { meta } else { placed.pl.why.clone() })),

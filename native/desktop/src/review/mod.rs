@@ -105,6 +105,13 @@ impl ReviewView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let mut subscriptions = vec![
+            cx.subscribe_in(&review, window, |this: &mut Self, _, change: &Changed, window, cx| {
+                if let Changed::OpenPr(url) = change {
+                    let number = url.rsplit('/').next().unwrap_or("").to_string();
+                    let url = url.clone();
+                    this.bobby.update(cx, |bobby, cx| bobby.open(serde_json::json!({ "arg": url }), format!("Opening #{number}…"), window, cx)).ok();
+                }
+            }),
             cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
                 match change {
                     Changed::Toast(text) => this.say(String::new(), text.clone(), 6, cx),

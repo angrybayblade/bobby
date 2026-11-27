@@ -26,6 +26,8 @@ pub enum Changed {
     Toast(String),
     /// A draft or a note was deleted, and `undo_delete` would bring it back: what to call it.
     Deleted(&'static str),
+    /// Open another PR, by its link: a layer of the stack.
+    OpenPr(String),
 }
 
 /// A placement and the core it's in.
@@ -79,6 +81,8 @@ pub struct Review {
     pub servers: Vec<Value>,
     /// The PRs this one sits on and the ones built on it, bottom first, with `at` its place: none when it's alone.
     pub stack: Option<Value>,
+    /// What the stack's other PRs do with this one's code (`/api/stack/context`): `below` and `above`, by node.
+    pub stack_ctx: Option<Value>,
     discussion_at: f64,
     saving_position: usize,
     /// What was last deleted, for undoing it.
@@ -138,6 +142,7 @@ impl Review {
             recents: Vec::new(),
             servers: session.servers,
             stack: None,
+            stack_ctx: None,
             discussion_at: 0.,
             saving_position: 0,
             deleted: None,
@@ -583,6 +588,122 @@ impl Review {
         cx.notify();
     }
 
+    /// Reads the stack (`fresh` asks GitHub again), and then what its other PRs do with this one's code: the server
+    /// may answer `pending` while it works that out, so it's asked again every 3 s, at most 20 times.
+    pub fn load_stack(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        if self.graph.pr.local() {
+            return;
+        }
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let (c, i) = (client.clone(), id.clone());
+            let route = if fresh { "stack?fresh" } else { "stack" };
+            let Ok(answer) = cx.background_spawn(async move { c.review::<Value>(&i, route) }).await else { return };
+            let stacked = this
+                .update(cx, |this, cx| {
+                    this.stack = answer.get("stack").filter(|s| s["layers"].as_array().is_some_and(|l| l.len() > 1)).cloned();
+                    cx.notify();
+                    this.stack.is_some()
+                })
+                .unwrap_or(false);
+            if !stacked {
+                return;
+            }
+            for _ in 0..20 {
+                let (c, i) = (client.clone(), id.clone());
+                let Ok(ctx) = cx.background_spawn(async move { c.review::<Value>(&i, "stack/context") }).await else { return };
+                if ctx.get("pending").and_then(Value::as_bool) != Some(true) {
+                    this.update(cx, |this, cx| {
+                        this.stack_ctx = Some(ctx);
+                        cx.emit(Changed::Comments);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+            }
+        })
+        .detach();
+    }
+
+/// What the stack's other PRs do with a page's code: its note's heading, its lines, and the PRs to open.
+    pub fn stack_note(&self, pid: &str) -> Option<(String, Vec<String>, Vec<u64>)> {
+        let ctx = self.stack_ctx.as_ref()?;
+        let node = self.get(pid).map(|p| p.pl.node.clone())?;
+        let trunk = self.stack.as_ref().and_then(|s| s["trunk"].as_str()).unwrap_or("the base").to_string();
+        if let Some(below) = ctx["below"].get(&node) {
+            let layer = below["layer"].as_u64()?;
+            let lines: Vec<u64> = below["lines"].as_array()?.iter().filter_map(Value::as_u64).collect();
+            let (a, b) = (lines.iter().min()?, lines.iter().max()?);
+            let which = if a == b { format!("line {a}") } else { format!("lines {a}–{b}") };
+            let open = self.layer(layer).is_some_and(|l| l["state"] == "OPEN");
+            let text = if open {
+                format!("lower in the stack and still open: {which} of this code are that PR's, so they're under review there, not on {trunk} yet.")
+            } else {
+                format!("lower in the stack: {which} of this code are that PR's, already merged.")
+            };
+            return Some((format!("From #{layer}, {text}"), Vec::new(), vec![layer]));
+        }
+        let above = ctx["above"].get(&node)?.as_array()?;
+        if above.is_empty() {
+            return None;
+        }
+        let mut layers: Vec<u64> = Vec::new();
+        let lines = above
+            .iter()
+            .map(|hit| {
+                let layer = hit["layer"].as_u64().unwrap_or(0);
+                if !layers.contains(&layer) {
+                    layers.push(layer);
+                }
+                let file = hit["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                let (line, text) = (hit["line"].as_u64().unwrap_or(0), hit["text"].as_str().unwrap_or("").trim().to_string());
+                match hit["kind"].as_str() {
+                    Some("uses") => format!("#{layer} uses {} in {file}:{line}  {text}", hit["name"].as_str().unwrap_or("it")),
+                    _ => format!("#{layer} changes this further, at {file}:{line}  {text}"),
+                }
+            })
+            .collect();
+        Some(("Later in the stack".into(), lines, layers))
+    }
+
+    /// A section's chip: `from #n`, or `#a, #b builds on this`, and what it means.
+    pub fn stack_chip(&self, pid: &str) -> Option<(String, String)> {
+        let ctx = self.stack_ctx.as_ref()?;
+        let node = self.get(pid).map(|p| p.pl.node.clone())?;
+        if let Some(below) = ctx["below"].get(&node) {
+            let layer = below["layer"].as_u64()?;
+            let n = below["lines"].as_array().map_or(0, Vec::len);
+            return Some((format!("from #{layer}"), format!("{n} line{} of this code are #{layer}'s, lower in the stack", if n == 1 { "" } else { "s" })));
+        }
+        let above = ctx["above"].get(&node)?.as_array()?;
+        let mut layers: Vec<String> = Vec::new();
+        let mut tip: Vec<String> = Vec::new();
+        for hit in above {
+            let layer = format!("#{}", hit["layer"]);
+            if !layers.contains(&layer) {
+                layers.push(layer.clone());
+            }
+            let at = format!("{}:{}", hit["path"].as_str().unwrap_or(""), hit["line"]);
+            tip.push(match hit["kind"].as_str() {
+                Some("uses") => format!("{layer} uses {} at {at}", hit["name"].as_str().unwrap_or("it")),
+                _ => format!("{layer} changes this further at {at}"),
+            });
+        }
+        (!layers.is_empty()).then(|| (format!("{} builds on this", layers.join(", ")), tip.join("\n")))
+    }
+
+    /// The stack's layer by its number.
+    pub fn layer(&self, number: u64) -> Option<&Value> {
+        self.stack.as_ref()?["layers"].as_array()?.iter().find(|l| l["number"].as_u64() == Some(number))
+    }
+
+    /// A layer's link, for opening it.
+    pub fn layer_url(&self, number: u64) -> String {
+        self.layer(number).and_then(|l| l["url"].as_str()).map(str::to_string).unwrap_or_else(|| format!("https://github.com/{}/{}/pull/{number}", self.graph.pr.owner, self.graph.pr.repo))
+    }
+
     pub fn set_view(&mut self, view: &str, cx: &mut Context<Self>) {
         if self.view != view {
             self.view = view.to_string();
@@ -799,14 +920,7 @@ impl Review {
                 })
                 .ok();
             }
-            let (c, i) = (client.clone(), id.clone());
-            if let Ok(answer) = cx.background_spawn(async move { c.review::<Value>(&i, "stack") }).await {
-                this.update(cx, |this, cx| {
-                    this.stack = answer.get("stack").filter(|s| s["layers"].as_array().is_some_and(|l| l.len() > 1)).cloned();
-                    cx.notify();
-                })
-                .ok();
-            }
+            this.update(cx, |this, cx| this.load_stack(false, cx)).ok();
             if !whole {
                 return;
             }

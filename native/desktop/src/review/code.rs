@@ -62,6 +62,8 @@ struct Reply {
 #[derive(Clone)]
 enum Card {
     Why(String),
+    /// What the stack's other PRs do with this code: a heading, its lines, and the PRs to open.
+    Stack(String, Vec<String>, Vec<u64>),
     /// `edit`: the comment of yours being edited, and its text; `confirm`: the one a second click deletes.
     Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String>, full: std::collections::HashSet<String> },
     Draft(Comment),
@@ -631,6 +633,9 @@ impl CodePane {
             if let Some(why) = why {
                 add(format!("why:{}", file.path()), None, Some(file.path().clone()), Card::Why(why));
             }
+            if let Some((title, lines, layers)) = self.sections.get(file.path()).and_then(|s| review.stack_note(&s.pid)) {
+                add(format!("stack:{}", file.path()), None, Some(file.path().clone()), Card::Stack(title, lines, layers));
+            }
         }
         // Threads whose lines the diff no longer has can't sit in the code: a line over the file says they exist.
         let mut seen_files: std::collections::HashSet<&str> = Default::default();
@@ -947,6 +952,33 @@ impl CodePane {
         let (muted, border) = (theme.muted_foreground, theme.border);
         let boxed = |accent: Hsla| v_flex().m_2().gap_1().px_3().py_2().rounded_md().border_1().border_color(border).border_l_2().border_color(accent).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
         match card {
+            Card::Stack(title, lines, layers) => {
+                let l = crate::ui::look(cx);
+                v_flex()
+                    .mx_3()
+                    .my_1()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .border_l_2()
+                    .border_color(l.signal)
+                    .bg(l.signal_soft)
+                    .rounded_r(px(3.))
+                    .text_sm()
+                    .font_family(l.prose.clone())
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                    .children(lines.iter().map(|line| div().text_xs().font_family(l.mono.clone()).text_color(l.muted).truncate().child(line.clone())))
+                    .child(h_flex().gap_2().pt_1().children(layers.iter().map(|n| {
+                        let (n, review) = (*n, review.clone());
+                        Button::new(SharedString::from(format!("{id}:open:{n}"))).xsmall().outline().label(format!("Open #{n}")).on_click(move |_, _, cx| {
+                            review.update(cx, |r, cx| {
+                                let url = r.layer_url(n);
+                                cx.emit(Changed::OpenPr(url));
+                            })
+                        })
+                    })))
+                    .into_any_element()
+            }
             Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(crate::ui::look(cx).prose).child(why.clone()).into_any_element(),
             Card::Thread { comments, open, reply, edit, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), confirm.clone(), full, cx),
             Card::Draft(draft) => {
@@ -1171,7 +1203,11 @@ impl CodePane {
         let (review, sections) = (self.review.clone(), self.sections.clone());
         let (mut annotations, cards) = self.cards(cx);
         // A folded section is its header alone: what sits under its lines waits until it's opened.
-        annotations.retain(|a| !self.diff.read(cx).is_file_collapsed(a.path()));
+        // The page's own notes (its why, the stack's) stay: they're about the page, not the code folded away.
+        annotations.retain(|a| {
+            let id = a.id().to_string();
+            id.starts_with("why:") || id.starts_with("stack:") || !self.diff.read(cx).is_file_collapsed(a.path())
+        });
         let cards = Rc::new(cards);
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());
         let header_pane = cx.weak_entity();
@@ -1306,6 +1342,9 @@ impl CodePane {
                     .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else if reviewed { l.faint } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))
                     .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().overflow_hidden().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).into_any_element() })
                     .children(band.filter(|_| !in_file).map(|b| div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.line).text_size(rems(0.62)).text_color(l.muted).child(b.label().to_uppercase())))
+                    .children(model.stack_chip(&section.pid).map(|(chip, tip)| {
+                        div().id(SharedString::from(format!("chip:{}", section.key))).flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.signal).text_size(rems(0.62)).text_color(l.signal).child(chip).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    }))
                     .when(file.additions() + file.deletions() > 0, |row| {
                         row.child(h_flex().flex_none().gap(rems(0.3)).font_family(l.mono.clone()).text_size(rems(0.72)).child(div().text_color(l.ok).child(format!("+{}", file.additions()))).child(div().text_color(l.risk).child(format!("−{}", file.deletions()))))
                     })

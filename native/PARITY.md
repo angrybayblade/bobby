@@ -167,7 +167,7 @@ something this list missed; a line is never reworded to pass.
 ## Other (§8)
 - [x] Commits picker and commit-range reviews
 - [x] "Since your last review"
-- [~] Stacks: crumb, dialog, define, retarget, notes on code
+- [x] Stacks: crumb, dialog, define, retarget, notes on code
 - [x] Viewed files sent to GitHub
 - [x] Viewed state read from GitHub on load
 - [x] Theme: system, dark, light
