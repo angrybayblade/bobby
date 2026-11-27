@@ -4,7 +4,6 @@ use crate::api::{ago, Check, Conversation, Reaction, Thread, TimelineItem};
 use crate::model::{Changed, Review};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,8 +24,10 @@ pub struct ConversationView {
     posting: bool,
     /// Threads you've opened or folded yourself; the rest are open unless resolved or outdated.
     folds: HashMap<String, bool>,
-    /// The thread's scroll, and the item j and k last went to.
-    scroll: ScrollHandle,
+    /// The thread, drawn an item at a time as it scrolls by: only what's on screen is laid out. `rows` are its items.
+    list: ListState,
+    rows: Vec<Row>,
+    /// The item j and k last went to.
     item: usize,
     /// A comment of yours being edited (its id), and one a second click deletes.
     editing: Option<(String, Entity<TextareaState>)>,
@@ -51,7 +52,7 @@ impl ConversationView {
                 }
             }),
         ];
-        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), scroll: ScrollHandle::new(), item: 0, editing: None, confirm: None, picking: None, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, _subscriptions: subscriptions };
         view.load(false, cx);
         // GitHub moves on while you read: ask again every half minute.
         cx.spawn(async move |this, cx| loop {
@@ -66,9 +67,9 @@ impl ConversationView {
 
     /// j and k: to the next or previous item of the thread, its top at the top.
     pub fn step(&mut self, by: i32, cx: &mut Context<Self>) {
-        let last = self.scroll.children_count().saturating_sub(1);
+        let last = self.list.item_count().saturating_sub(1);
         self.item = (self.item as i32 + by).clamp(0, last as i32) as usize;
-        self.scroll.scroll_to_item(self.item);
+        self.list.scroll_to(ListOffset { item_ix: self.item, offset_in_item: px(0.) });
         cx.notify();
     }
 
@@ -451,127 +452,201 @@ impl ConversationView {
             }))))
             .child(div().border_t_1().border_color(border).child(section(mglyph, mcolour, mtitle.into(), msub.into())))
     }
-}
 
-impl Render for ConversationView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The `ix`th item of the thread, in the column the page reads down.
+    fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
+        let last = ix + 1 == self.rows.len();
+        let item = self.row_body(row, cx);
+        h_flex().w_full().justify_center().child(div().w_full().max_w(px(880.)).px_4().when(ix == 0, |d| d.pt_6()).pb(if last { px(96.) } else { px(16.) }).child(item)).into_any_element()
+    }
+
+    fn row_body(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, ok, danger, accent, background, mono) = (theme.muted_foreground, theme.border, theme.green, theme.red, theme.blue, theme.background, theme.mono_font_family.clone());
+        let (muted, border, ok, danger, accent, background, mono, panel) = (theme.muted_foreground, theme.border, theme.green, theme.red, theme.blue, theme.background, theme.mono_font_family.clone(), theme.muted);
         let pr = review.graph.pr.clone();
         let me = review.me.clone();
-        let mut column = v_flex().w_full().max_w(px(880.)).mx_auto().px_4().pt_6().pb_24().gap_4().child(h_flex().gap_2().items_baseline().child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(pr.title.clone())).child(div().text_2xl().text_color(muted).child(format!("#{}", pr.number))));
-        let Some(data) = self.data.clone() else {
+        let event = |glyph: &'static str, colour: Hsla, text: String| h_flex().gap_2().pl(px(8.)).text_sm().child(div().w(px(16.)).text_color(colour).child(glyph)).child(div().text_color(muted).child(text));
+        if let Row::Title = row {
+            return h_flex().gap_2().items_baseline().child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(pr.title.clone())).child(div().text_2xl().text_color(muted).child(format!("#{}", pr.number))).into_any_element();
+        }
+        if let Row::Waiting = row {
             let text = match &self.error {
                 Some(error) => format!("Couldn't read the conversation: {error}"),
                 None => "Reading the conversation from GitHub…".into(),
             };
-            return div().id("conversation").size_full().overflow_y_scrollbar().child(column.child(div().text_color(if self.error.is_some() { danger } else { muted }).child(text))).into_any_element();
-        };
-        let (badge, colour) = match (data.state.as_str(), data.draft) {
-            ("MERGED", _) => ("Merged", accent),
-            ("CLOSED", _) => ("Closed", muted),
-            (_, true) => ("Draft", muted),
-            _ => ("Open", ok),
-        };
-        column = column.child(
-            h_flex()
-                .gap_2()
-                .text_sm()
-                .child(div().flex_none().px_2().py_0p5().rounded_full().bg(colour).text_color(background).font_weight(FontWeight::SEMIBOLD).child(badge))
-                .child(self.avatar(&data.author.login, &data.author.avatar, 20., cx))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(data.author.login.clone()))
-                .child(div().flex_1().min_w_0().truncate().text_color(muted).child(format!("wants to merge {} into {} · opened {}", data.head, data.base, ago(&data.created_at)))),
-        );
-        column = column.child(self.card("description", &data.author.login, &data.author.avatar, "opened this", &data.created_at, &data.body, &data.node, &data.reactions, cx));
-        let event = |glyph: &'static str, colour: Hsla, text: String| h_flex().gap_2().pl(px(8.)).text_sm().child(div().w(px(16.)).text_color(colour).child(glyph)).child(div().text_color(muted).child(text));
-        let mut shown: Vec<&str> = Vec::new();
-        let mut i = 0;
-        while i < data.timeline.len() {
-            let item: &TimelineItem = &data.timeline[i];
-            match item.kind.as_str() {
-                "commit" => {
-                    // A push: the commits that follow one another, as one event.
-                    let mut end = i;
-                    while end + 1 < data.timeline.len() && data.timeline[end + 1].kind == "commit" {
-                        end += 1;
-                    }
-                    let commits = &data.timeline[i..=end];
-                    let mut who: Vec<&str> = commits.iter().map(|c| c.author.login.as_str()).collect();
-                    who.dedup();
-                    column = column.child(
-                        v_flex().gap_0p5().child(event("⎔", muted, format!("{} added {} commit{} {}", who.join(", "), commits.len(), if commits.len() == 1 { "" } else { "s" }, ago(&commits[commits.len() - 1].created_at)))).children(commits.iter().map(|c| {
-                            let sha = c.sha.clone().unwrap_or_default();
-                            h_flex().pl(px(32.)).gap_2().text_sm().child(div().flex_1().min_w_0().truncate().child(c.subject.clone().unwrap_or_default())).child(div().flex_none().font_family(mono.clone()).text_xs().text_color(muted).child(sha[..sha.len().min(7)].to_string()))
-                        })),
-                    );
-                    i = end;
-                }
-                "comment" => {
-                    let (actions, text) = (self.own_actions("issue", &item.id, &item.author.login, &item.body, cx), self.body_of("issue", &item.id, &item.body, cx));
-                    let (line, panel) = (border, cx.theme().muted);
-                    column = column.child(
-                        h_flex().items_start().gap_3().child(self.avatar(&item.author.login, &item.author.avatar, 32., cx)).child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(line)
-                                .child(h_flex().gap_1p5().px_3().py_2().bg(panel).rounded_t_md().border_b_1().border_color(line).text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(item.author.login.clone())).child(div().text_color(muted).child(format!("commented {}", ago(&item.created_at)))).child(div().flex_1()).children(actions))
-                                .child(v_flex().gap_2().px_3().py_2().child(text).child(self.reactions(&item.id, &item.node, &item.reactions, cx))),
-                        ),
+            return div().text_color(if self.error.is_some() { danger } else { muted }).child(text).into_any_element();
+        }
+        let Some(data) = self.data.take() else { return div().into_any_element() };
+        let element = match row {
+            Row::Title | Row::Waiting => div().into_any_element(),
+            Row::Meta => {
+                let (badge, colour) = match (data.state.as_str(), data.draft) {
+                    ("MERGED", _) => ("Merged", accent),
+                    ("CLOSED", _) => ("Closed", muted),
+                    (_, true) => ("Draft", muted),
+                    _ => ("Open", ok),
+                };
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().flex_none().px_2().py_0p5().rounded_full().bg(colour).text_color(background).font_weight(FontWeight::SEMIBOLD).child(badge))
+                    .child(self.avatar(&data.author.login, &data.author.avatar, 20., cx))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(data.author.login.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_color(muted).child(format!("wants to merge {} into {} · opened {}", data.head, data.base, ago(&data.created_at))))
+                    .into_any_element()
+            }
+            Row::Description => self.card("description", &data.author.login, &data.author.avatar, "opened this", &data.created_at, &data.body, &data.node, &data.reactions, cx).into_any_element(),
+            Row::Commits(i, end) => {
+                let commits = &data.timeline[i..=end];
+                let mut who: Vec<&str> = commits.iter().map(|c| c.author.login.as_str()).collect();
+                who.dedup();
+                v_flex()
+                    .gap_0p5()
+                    .child(event("⎔", muted, format!("{} added {} commit{} {}", who.join(", "), commits.len(), if commits.len() == 1 { "" } else { "s" }, ago(&commits[commits.len() - 1].created_at))))
+                    .children(commits.iter().map(|c| {
+                        let sha = c.sha.clone().unwrap_or_default();
+                        h_flex().pl(px(32.)).gap_2().text_sm().child(div().flex_1().min_w_0().truncate().child(c.subject.clone().unwrap_or_default())).child(div().flex_none().font_family(mono.clone()).text_xs().text_color(muted).child(sha[..sha.len().min(7)].to_string()))
+                    }))
+                    .into_any_element()
+            }
+            Row::Comment(i) => {
+                let item: &TimelineItem = &data.timeline[i];
+                let (actions, text) = (self.own_actions("issue", &item.id, &item.author.login, &item.body, cx), self.body_of("issue", &item.id, &item.body, cx));
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .child(self.avatar(&item.author.login, &item.author.avatar, 32., cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border)
+                            .child(h_flex().gap_1p5().px_3().py_2().bg(panel).rounded_t_md().border_b_1().border_color(border).text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(item.author.login.clone())).child(div().text_color(muted).child(format!("commented {}", ago(&item.created_at)))).child(div().flex_1()).children(actions))
+                            .child(v_flex().gap_2().px_3().py_2().child(text).child(self.reactions(&item.id, &item.node, &item.reactions, cx))),
                     )
+                    .into_any_element()
+            }
+            Row::Verdict(i) => {
+                let item = &data.timeline[i];
+                let (glyph, colour, verb) = match item.state.as_deref().unwrap_or("COMMENTED") {
+                    "APPROVED" => ("✓", ok, "approved these changes"),
+                    "CHANGES_REQUESTED" => ("±", danger, "requested changes"),
+                    "DISMISSED" => ("◌", muted, "reviewed (dismissed)"),
+                    _ => ("◉", muted, "reviewed"),
+                };
+                event(glyph, colour, format!("{} {verb} {}", item.author.login, ago(&item.created_at))).into_any_element()
+            }
+            Row::ReviewBody(i) => {
+                let item = &data.timeline[i];
+                div().pl(px(44.)).child(v_flex().gap_2().px_3().py_2().rounded_md().border_1().border_color(border).child(TextView::markdown(SharedString::from(format!("body:{}", item.id)), item.body.clone()).selectable(true)).child(self.reactions(&item.id, &item.node, &item.reactions, cx))).into_any_element()
+            }
+            Row::Thread(t) => div().pl(px(44.)).child(self.thread(&data.threads[t], cx)).into_any_element(),
+            Row::Pending => event("◌", muted, "In a review still pending on GitHub".into()).into_any_element(),
+            Row::Composer => {
+                let login = me.as_ref().map(|m| m.login.clone()).unwrap_or_else(|| "you".into());
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .child(self.avatar(&login, &None, 32., cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_2()
+                            .p_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border)
+                            .child(h_flex().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Add a comment")).child(Button::new("review").small().outline().label("Review changes…").tooltip("Your drafts on lines, with approve or request changes").on_click(cx.listener(|this, _, window, cx| super::dialogs::Submit::open(this.review.clone(), window, cx)))))
+                            .child(Textarea::new(&self.comment))
+                            .child(h_flex().gap_2().child(div().flex_1().text_xs().text_color(muted).child("Markdown · ⌘+enter posts")).child(Button::new("comment").small().primary().label(if self.posting { "Posting…" } else { "Comment" }).on_click(cx.listener(|this, _, _, cx| this.post_comment(cx))))),
+                    )
+                    .into_any_element()
+            }
+            Row::StatusTitle => div().pt_4().text_lg().font_weight(FontWeight::SEMIBOLD).child("Status").into_any_element(),
+            Row::Status => self.status(&data, cx).into_any_element(),
+        };
+        self.data = Some(data);
+        element
+    }
+}
+
+impl Render for ConversationView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.data.as_ref().map_or_else(|| vec![Row::Title, Row::Waiting], rows);
+        if rows.len() != self.list.item_count() {
+            self.list.splice(0..self.list.item_count(), rows.len());
+        }
+        self.rows = rows;
+        list(self.list.clone(), cx.processor(|this: &mut Self, ix: usize, _, cx| this.row(ix, cx))).size_full().into_any_element()
+    }
+}
+
+/// One item of the thread as the list draws it, read from the conversation when it's on screen.
+#[derive(Clone)]
+enum Row {
+    Title,
+    /// Still reading, or why it couldn't.
+    Waiting,
+    /// The state, the author, and where it merges.
+    Meta,
+    Description,
+    /// A push: the commits from one index of the timeline to another.
+    Commits(usize, usize),
+    Comment(usize),
+    /// A review's verdict, and its own text when it has some.
+    Verdict(usize),
+    ReviewBody(usize),
+    Thread(usize),
+    Pending,
+    Composer,
+    StatusTitle,
+    Status,
+}
+
+/// The thread's items, in order: what the list counts.
+fn rows(data: &Conversation) -> Vec<Row> {
+    let mut rows = vec![Row::Title, Row::Meta, Row::Description];
+    let mut shown: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < data.timeline.len() {
+        let item = &data.timeline[i];
+        match item.kind.as_str() {
+            "commit" => {
+                let mut end = i;
+                while end + 1 < data.timeline.len() && data.timeline[end + 1].kind == "commit" {
+                    end += 1;
                 }
-                _ => {
-                    let threads: Vec<&Thread> = data.threads.iter().filter(|t| t.review_id.as_deref() == Some(item.id.as_str())).collect();
-                    let state = item.state.as_deref().unwrap_or("COMMENTED");
-                    // A bare "commented" review with nothing of its own is a reply made in someone's thread.
-                    if !(state == "COMMENTED" && item.body.trim().is_empty() && threads.is_empty()) {
-                        let (glyph, colour, verb) = match state {
-                            "APPROVED" => ("✓", ok, "approved these changes"),
-                            "CHANGES_REQUESTED" => ("±", danger, "requested changes"),
-                            "DISMISSED" => ("◌", muted, "reviewed (dismissed)"),
-                            _ => ("◉", muted, "reviewed"),
-                        };
-                        column = column.child(event(glyph, colour, format!("{} {verb} {}", item.author.login, ago(&item.created_at))));
-                        if !item.body.trim().is_empty() {
-                            column = column.child(div().pl(px(44.)).child(v_flex().gap_2().px_3().py_2().rounded_md().border_1().border_color(border).child(TextView::markdown(SharedString::from(format!("body:{}", item.id)), item.body.clone()).selectable(true)).child(self.reactions(&item.id, &item.node, &item.reactions, cx))));
-                        }
-                        for thread in threads {
-                            shown.push(&thread.id);
-                            column = column.child(div().pl(px(44.)).child(self.thread(thread, cx)));
-                        }
+                rows.push(Row::Commits(i, end));
+                i = end;
+            }
+            "comment" => rows.push(Row::Comment(i)),
+            _ => {
+                let threads: Vec<usize> = (0..data.threads.len()).filter(|&t| data.threads[t].review_id.as_deref() == Some(item.id.as_str())).collect();
+                let state = item.state.as_deref().unwrap_or("COMMENTED");
+                // A bare "commented" review with nothing of its own is a reply made in someone's thread.
+                if !(state == "COMMENTED" && item.body.trim().is_empty() && threads.is_empty()) {
+                    rows.push(Row::Verdict(i));
+                    if !item.body.trim().is_empty() {
+                        rows.push(Row::ReviewBody(i));
+                    }
+                    for t in threads {
+                        shown.push(&data.threads[t].id);
+                        rows.push(Row::Thread(t));
                     }
                 }
             }
-            i += 1;
         }
-        let pending: Vec<&Thread> = data.threads.iter().filter(|t| !shown.contains(&t.id.as_str())).collect();
-        if !pending.is_empty() {
-            column = column.child(event("◌", muted, "In a review still pending on GitHub".into()));
-            for thread in pending {
-                column = column.child(div().pl(px(44.)).child(self.thread(thread, cx)));
-            }
-        }
-        let login = me.as_ref().map(|m| m.login.clone()).unwrap_or_else(|| "you".into());
-        column = column
-            .child(
-                h_flex().items_start().gap_3().child(self.avatar(&login, &None, 32., cx)).child(
-                    v_flex()
-                        .flex_1()
-                        .gap_2()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(border)
-                        .child(h_flex().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Add a comment")).child(Button::new("review").small().outline().label("Review changes…").tooltip("Your drafts on lines, with approve or request changes").on_click(cx.listener(|this, _, window, cx| super::dialogs::Submit::open(this.review.clone(), window, cx)))))
-                        .child(Textarea::new(&self.comment))
-                        .child(h_flex().gap_2().child(div().flex_1().text_xs().text_color(muted).child("Markdown · ⌘+enter posts")).child(Button::new("comment").small().primary().label(if self.posting { "Posting…" } else { "Comment" }).on_click(cx.listener(|this, _, _, cx| this.post_comment(cx))))),
-                ),
-            )
-            .child(div().pt_4().text_lg().font_weight(FontWeight::SEMIBOLD).child("Status"))
-            .child(self.status(&data, cx));
-        h_flex().size_full().justify_center().items_start().child(column.id("conversation").h_full().overflow_y_scroll().track_scroll(&self.scroll)).into_any_element()
+        i += 1;
     }
+    let pending: Vec<usize> = (0..data.threads.len()).filter(|&t| !shown.contains(&data.threads[t].id.as_str())).collect();
+    if !pending.is_empty() {
+        rows.push(Row::Pending);
+        rows.extend(pending.into_iter().map(Row::Thread));
+    }
+    rows.extend([Row::Composer, Row::StatusTitle, Row::Status]);
+    rows
 }
