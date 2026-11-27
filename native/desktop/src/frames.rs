@@ -34,7 +34,8 @@ pub fn note(text: impl AsRef<str>) {
     }
 }
 
-/// Watches the main thread: a tick every 5 ms that comes late means something held the thread that long.
+/// Watches the main thread: a tick every 5 ms that comes late means something held the thread that long. Only while
+/// a window has focus: behind other windows macOS slows an app's timers on purpose (to 100 or 200 ms), which isn't a stall.
 pub fn watch(cx: &mut App) {
     if !on() {
         return;
@@ -45,14 +46,33 @@ pub fn watch(cx: &mut App) {
         loop {
             cx.background_executor().timer(Duration::from_millis(5)).await;
             let late = last.elapsed().as_secs_f64() * 1000. - 5.;
-            if late > STALL_MS {
+            if late > STALL_MS && cx.update(|cx| cx.active_window().is_some()) {
                 note(format!("STALL  main thread held {late:.0} ms"));
             }
             last = Instant::now();
         }
     })
     .detach();
-    cx.observe_keystrokes(|event, _, _| note(format!("key    {}", event.keystroke.key))).detach();
+    cx.observe_keystrokes(|event, _, _| {
+        note(format!("key    {}", event.keystroke.key));
+        if let Ok(mut key) = KEY.lock() {
+            *key = Some(Instant::now());
+        }
+    })
+    .detach();
+}
+
+/// When the last key came, until the frame that answers it is painted: the wait you see, whatever it was spent on.
+static KEY: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Notes the first of a run of wheel or pinch events: one line per gesture, not one per event.
+fn burst(what: &str) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
+        note(format!("{what:6} …"));
+    }
+    *last = Some(Instant::now());
 }
 
 /// Its child, timed: layout (the views' render included), prepaint and paint.
@@ -90,10 +110,31 @@ impl Element for Timed {
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         self.child.paint(window, cx);
+        window.on_mouse_event(|e: &MouseDownEvent, phase, _, _| {
+            if phase == DispatchPhase::Capture {
+                note(format!("click  {:.0},{:.0}", f32::from(e.position.x), f32::from(e.position.y)));
+            }
+        });
+        window.on_mouse_event(|_: &ScrollEvent, phase, _, _| {
+            if phase == DispatchPhase::Capture {
+                burst("wheel");
+            }
+        });
+        window.on_mouse_event(|_: &PinchEvent, phase, _, _| {
+            if phase == DispatchPhase::Capture {
+                burst("pinch");
+            }
+        });
         if let (Some(start), Some(laid), Some(prepainted)) = (self.start, self.laid, self.prepainted) {
             let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1000.;
             let end = Instant::now();
             let total = ms(start, end);
+            if let Some(key) = KEY.lock().ok().and_then(|mut key| key.take()) {
+                let wait = ms(key, end);
+                if wait > SLOW_MS {
+                    note(format!("answer {wait:5.1} ms after the key"));
+                }
+            }
             if total > SLOW_MS {
                 note(format!("frame  {total:5.1} ms  (layout {:.1} · prepaint {:.1} · paint {:.1})", ms(start, laid), ms(laid, prepainted), ms(prepainted, end)));
             }
