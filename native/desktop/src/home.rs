@@ -36,6 +36,8 @@ pub struct HomeView {
     focus_handle: FocusHandle,
     /// How GitHub's CLI stands, once asked.
     gh: Option<serde_json::Value>,
+    /// The first launch's welcome is over: you've started reviewing.
+    welcomed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -63,6 +65,7 @@ impl HomeView {
             typing: 0,
             focus_handle: cx.focus_handle(),
             gh: None,
+            welcomed: false,
             _subscriptions: vec![subscription],
         };
         view.load(cx);
@@ -315,8 +318,72 @@ fn tag(text: &'static str, cx: &App) -> Div {
     div().px_1p5().rounded_full().border_1().border_color(cx.theme().border).text_xs().text_color(cx.theme().muted_foreground).child(text)
 }
 
+impl HomeView {
+    /// The first launch: nothing set up yet, and you haven't said to skip it.
+    fn needs_welcome(&self) -> bool {
+        if self.welcomed {
+            return false;
+        }
+        if std::env::var_os("BOBBY_SHOT_WELCOME").is_some() {
+            return true;
+        }
+        let (Some(home), Some(gh)) = (&self.home, &self.gh) else { return false };
+        home.settings.get("onboarded").is_none_or(|v| v.is_null()) && !crate::gh::ready(gh) && home.settings.get("gh").and_then(|v| v.as_str()) != Some("never")
+    }
+
+    /// Welcome to Bobby: the two things to set up, once.
+    fn welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = crate::ui::look(cx);
+        let gh = self.gh.clone().unwrap_or_default();
+        let ready = crate::gh::ready(&gh);
+        let step = |n: &'static str, done: bool, title: &'static str, about: &'static str, tag: String| {
+            h_flex()
+                .gap_3()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(l.line)
+                .child(div().flex_none().size(px(24.)).rounded_full().border_1().border_color(if done { l.ok } else { l.line }).flex().items_center().justify_center().text_xs().text_color(if done { l.ok } else { l.muted }).child(if done { "✓" } else { n }))
+                .child(v_flex().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_sm().text_color(l.muted).child(about)))
+                .child(div().flex_none().text_xs().text_color(l.muted).child(tag))
+        };
+        let status = gh.clone();
+        v_flex()
+            .size_full()
+            .items_center()
+            .pt_20()
+            .child(
+                v_flex()
+                    .w(px(640.))
+                    .gap_4()
+                    .child(h_flex().gap_2().child(img(format!("{}/bobby.svg", self.client.base())).size(px(22.))).child(div().font_weight(FontWeight::BOLD).child("bobby")))
+                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Welcome to Bobby"))
+                    .child(div().text_color(l.muted).child("Two things to set up, once. Bobby installs each for you, with no sudo, and you sign in with your own accounts."))
+                    .child(step("1", ready, "GitHub", "Reads PRs and posts your reviews, through GitHub's CLI, gh", if ready { format!("Signed in as {}", gh["login"].as_str().unwrap_or("you")) } else { String::new() }).when(!ready, |row| {
+                        row.child(Button::new("gh").small().primary().label("Set up").on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx))))
+                    }))
+                    .child(step("2", false, "Claude Code", "Organises each PR into a few core changes, and answers your questions", "Set up in the web app".into()))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(Button::new("start").primary().label("Start reviewing").on_click(cx.listener(|this, _, _, cx| {
+                                this.welcomed = true;
+                                cx.notify();
+                                let client = this.client.clone();
+                                cx.background_spawn(async move { client.global("onboarding/done", Some(json!({}))) }).detach();
+                            })))
+                            .child(div().text_sm().text_color(l.muted).child("Set either up later from the home page, or the command palette (⌘K).")),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for HomeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.needs_welcome() {
+            return self.welcome(cx);
+        }
         let theme = cx.theme();
         let (muted, border, hover, accent, ok, danger, bar) = (theme.muted_foreground, theme.border, theme.list_hover, theme.list_active, theme.green, theme.red, theme.secondary_active);
         let mono = theme.mono_font_family.clone();
@@ -549,5 +616,6 @@ impl Render for HomeView {
             .child(
                 div().w_full().px_6().py_2().border_t_1().border_color(border).text_xs().text_color(muted).child("/ search or paste a link · ↑ ↓ move · enter open · o on GitHub"),
             )
+            .into_any_element()
     }
 }

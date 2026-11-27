@@ -150,8 +150,8 @@ something this list missed; a line is never reworded to pass.
 ## Flow (§4.3)
 - [x] PR card, core cards, low-signal card; edges
 - [x] A core's tree with focus and code
-- [ ] Concerns (cores grouped by module); folding with +N more
-- [ ] Card sizes by nearness; pan and zoom; camera per level
+- [~] Concerns (cores grouped by module); folding with +N more
+- [~] Card sizes by nearness; pan and zoom; camera per level
 
 ## Outline (§4.4)
 - [x] Rail: cores with progress dots; the open core's tree with via and band
@@ -172,4 +172,4 @@ something this list missed; a line is never reworded to pass.
 - [~] Viewed state read from GitHub on load
 - [x] Theme: system, dark, light
 - [~] Palettes warm and silverpoint; fonts; text size; word spacing; motion
-- [ ] Onboarding / welcome
+- [x] Onboarding / welcome

@@ -18,6 +18,8 @@ const PAD: f32 = 28.;
 pub struct FlowView {
     review: Entity<Review>,
     page: Entity<CodePane>,
+    /// Cards whose folded children you've opened.
+    expanded: std::collections::HashSet<String>,
     _subscription: Subscription,
 }
 
@@ -32,6 +34,10 @@ struct Cell {
 
 enum CellKind {
     Pr,
+    /// A concern: the cores whose changes are in one module, by its name.
+    Concern(String, Vec<usize>),
+    /// The children of a card that are folded away: how many, and whose.
+    More(usize, String),
     Core(usize),
     Page(String),
     Low,
@@ -53,7 +59,7 @@ impl FlowView {
             }
             cx.notify();
         });
-        Self { review, page, _subscription: subscription }
+        Self { review, page, expanded: Default::default(), _subscription: subscription }
     }
 
     /// The cards, and the edges between them as pairs of cells (from the left one to the right one).
@@ -67,9 +73,18 @@ impl FlowView {
             None => {
                 cells.push(Cell { x: PAD, y: PAD, w: 300., h: 96., kind: CellKind::Pr });
                 let x = PAD + 300. + GUTTER;
-                for (row, ci) in cores.iter().enumerate() {
-                    edges.push((0, cells.len(), false));
-                    cells.push(Cell { x, y: PAD + row as f32 * (58. + GAP), w: 300., h: 58., kind: CellKind::Core(*ci) });
+                // Many cores read better by where they are: a card per module, of the cores whose changes are in it.
+                let concerns = concerns(review, &cores);
+                if concerns.len() < cores.len() && cores.len() > 6 {
+                    for (row, (name, members)) in concerns.into_iter().enumerate() {
+                        edges.push((0, cells.len(), false));
+                        cells.push(Cell { x, y: PAD + row as f32 * (64. + GAP), w: 320., h: 64., kind: CellKind::Concern(name, members) });
+                    }
+                } else {
+                    for (row, ci) in cores.iter().enumerate() {
+                        edges.push((0, cells.len(), false));
+                        cells.push(Cell { x, y: PAD + row as f32 * (58. + GAP), w: 300., h: 58., kind: CellKind::Core(*ci) });
+                    }
                 }
                 if !review.graph.low_signal.is_empty() {
                     cells.push(Cell { x: PAD, y: PAD + 96. + 80., w: 260., h: 38., kind: CellKind::Low });
@@ -87,26 +102,74 @@ impl FlowView {
                 let mut next_row: std::collections::HashMap<i32, usize> = Default::default();
                 // The cell of the last card seen at each depth: a card's parent is the last one a level up.
                 let mut parents: Vec<usize> = Vec::new();
-                for (pid, depth, _) in &tree {
+                // A card with more than six children shows five and a "+N more", unless you're among the rest.
+                let mut parent_of: Vec<Option<usize>> = Vec::new();
+                let mut stack: Vec<usize> = Vec::new();
+                for (i, row) in tree.iter().enumerate() {
+                    stack.truncate(row.1);
+                    parent_of.push(stack.last().copied());
+                    stack.push(i);
+                }
+                let under = |root: usize, mut i: usize| loop {
+                    if i == root {
+                        return true;
+                    }
+                    match parent_of[i] {
+                        Some(p) => i = p,
+                        None => return false,
+                    }
+                };
+                let focus_row = tree.iter().position(|row| review.canonical(&row.0) == review.focus);
+                let mut hidden: std::collections::HashSet<usize> = Default::default();
+                let mut more: std::collections::HashMap<usize, usize> = Default::default(); // a parent's row: how many of its children are folded
+                for parent in 0..tree.len() {
+                    let kids: Vec<usize> = (0..tree.len()).filter(|i| parent_of[*i] == Some(parent)).collect();
+                    if kids.len() <= 6 || self.expanded.contains(&tree[parent].0) {
+                        continue;
+                    }
+                    let rest: Vec<usize> = kids[5..].iter().copied().filter(|k| !focus_row.is_some_and(|f| under(*k, f))).collect();
+                    for i in 0..tree.len() {
+                        if rest.iter().any(|k| under(*k, i)) {
+                            hidden.insert(i);
+                        }
+                    }
+                    more.insert(parent, rest.len());
+                }
+                let (near_up, near_down) = review.neighbours(&review.focus);
+                let near: std::collections::HashSet<String> = near_up.iter().map(|e| review.canonical(&e.from)).chain(near_down.iter().map(|e| review.canonical(&e.to))).collect();
+                for (row_ix, (pid, depth, _)) in tree.iter().enumerate() {
+                    if hidden.contains(&row_ix) {
+                        continue;
+                    }
                     let col = column(pid, *depth);
                     parents.truncate(*depth);
                     let parent = parents.last().copied();
                     let row = next_row.get(&col).copied().unwrap_or(0).max(parent.map_or(0, |p| ((cells[p].y - PAD) / (CARD.1 + GAP)).round() as usize));
                     next_row.insert(col, row + 1);
                     let cell = cells.len();
-                    cells.push(Cell { x: PAD + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: CARD.0, h: CARD.1, kind: CellKind::Page(pid.clone()) });
+                    // The card you're on and the ones an edge away say more; the rest are a title.
+                    let canon = review.canonical(pid);
+                    let h = if canon == review.focus || near.contains(&canon) { CARD.1 } else { 38. };
+                    cells.push(Cell { x: PAD + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: CARD.0, h, kind: CellKind::Page(pid.clone()) });
                     if let Some(parent) = parent {
                         let hot = review.focus == review.canonical(pid) || matches!(&cells[parent].kind, CellKind::Page(p) if review.canonical(p) == review.focus);
                         edges.push(if cells[parent].x < cells[cell].x { (parent, cell, hot) } else { (cell, parent, hot) });
                     }
                     parents.push(cell);
+                    if let Some(n) = more.get(&row_ix).filter(|n| **n > 0) {
+                        let kid_col = col + if col < 0 { -1 } else { 1 };
+                        let row = next_row.get(&kid_col).copied().unwrap_or(0).max(row) + 5;
+                        next_row.insert(kid_col, row + 1);
+                        edges.push((cell, cells.len(), false));
+                        cells.push(Cell { x: PAD + (kid_col - min).max(0) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: 230., h: 34., kind: CellKind::More(*n, pid.clone()) });
+                    }
                 }
             }
         }
         (cells, edges)
     }
 
-    fn card(&self, i: usize, cell: &Cell, cx: &App) -> AnyElement {
+    fn card(&self, i: usize, cell: &Cell, this: WeakEntity<Self>, cx: &App) -> AnyElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
         let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.blue, theme.list_hover, theme.green);
@@ -120,6 +183,40 @@ impl FlowView {
                     .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_level(0, cx)))
                     .child(div().h(px(44.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(review.graph.intent.clone()))
                     .child(div().text_xs().text_color(muted).child(format!("{}/{} reviewed · {cores} core change{}", progress.done, progress.total, if cores == 1 { "" } else { "s" })))
+                    .into_any_element()
+            }
+            CellKind::Concern(name, members) => {
+                let members = members.clone();
+                let pages: Vec<&String> = review.ix.walk.iter().filter(|p| review.get(p).is_some_and(|x| members.contains(&x.ci))).collect();
+                let done = pages.iter().filter(|p| review.is_reviewed(p)).count();
+                let current = review.get(&review.focus).is_some_and(|p| members.contains(&p.ci));
+                let lead = review.graph.cores[members[0]].title.clone();
+                let short: String = name.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+                base.when(current, |card| card.border_color(accent))
+                    .when(done == pages.len(), |card| card.opacity(0.55))
+                    .on_click(move |_, _, cx| {
+                        model.update(cx, |r, cx| {
+                            let pages: Vec<String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| members.contains(&x.ci))).cloned().collect();
+                            if let Some(page) = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first()).cloned() {
+                                r.set_focus(&page, Some(1), cx);
+                            }
+                        })
+                    })
+                    .child(h_flex().gap_2().child(div().text_xs().text_color(accent).child("◆")).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(short)).child(div().flex_none().text_xs().text_color(muted).child(format!("{} change{}", cell_members(&cell.kind), if cell_members(&cell.kind) == 1 { "" } else { "s" }))))
+                    .child(div().truncate().text_xs().text_color(muted).child(format!("{lead}{} · {done}/{} reviewed", if cell_members(&cell.kind) > 1 { format!(" +{}", cell_members(&cell.kind) - 1) } else { String::new() }, pages.len())))
+                    .into_any_element()
+            }
+            CellKind::More(n, parent) => {
+                let parent = parent.clone();
+                base.border_dashed()
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.expanded.insert(parent.clone());
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .child(div().text_sm().text_color(muted).child(format!("+{n} more")))
                     .into_any_element()
             }
             CellKind::Core(ci) => {
@@ -173,8 +270,7 @@ impl FlowView {
                             .when(reviewed, |row| row.child(div().flex_none().text_color(ok).child("✓")))
                             .when(placed.pl.repeat_of.is_some(), |row| row.child(div().flex_none().text_color(muted).child("↺"))),
                     )
-                    .child(div().truncate().text_xs().text_color(muted).child(placed.pl.why.clone()))
-                    .child(h_flex().gap_2().text_xs().text_color(muted).child(div().flex_1().min_w_0().truncate().child(meta)).child(div().flex_none().child(placed.pl.band.label())))
+                    .when(cell.h > 40., |card| card.child(div().truncate().text_xs().text_color(muted).child(placed.pl.why.clone())).child(h_flex().gap_2().text_xs().text_color(muted).child(div().flex_1().min_w_0().truncate().child(meta)).child(div().flex_none().child(placed.pl.band.label()))))
                     .into_any_element()
             }
         }
@@ -209,7 +305,7 @@ impl Render for FlowView {
         )
         .absolute()
         .size_full();
-        let world = div().relative().w(px(width)).h(px(height)).flex_none().child(wires).children(cells.iter().enumerate().map(|(i, cell)| self.card(i, cell, cx)));
+        let world = div().relative().w(px(width)).h(px(height)).flex_none().child(wires).children(cells.iter().enumerate().map(|(i, cell)| self.card(i, cell, cx.weak_entity(), cx)));
         let stage = div().id("flow").size_full().overflow_scrollbar().child(world);
         let paged = level > 0 && review.focus != crate::model::DONE;
         v_flex()
@@ -217,4 +313,44 @@ impl Render for FlowView {
             .child(div().w_full().when(!paged, |s| s.flex_1().min_h_0()).when(paged && level == 1, |s| s.h(relative(0.42)).flex_none()).when(paged && level == 2, |s| s.h(px(200.)).flex_none()).child(stage))
             .when(paged, |view| view.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.page.clone())))
     }
+}
+
+fn cell_members(kind: &CellKind) -> usize {
+    match kind {
+        CellKind::Concern(_, members) => members.len(),
+        _ => 0,
+    }
+}
+
+/// The cores by module: each core under the folder its core change is in, cut at the depth that leaves at most
+/// fifteen groups.
+fn concerns(review: &Review, cores: &[usize]) -> Vec<(String, Vec<usize>)> {
+    let dir_of = |ci: usize| -> Vec<String> {
+        let core = &review.graph.cores[ci];
+        let pl = review.band(core, Band::Core).next().or_else(|| review.core_placements(core).next());
+        let path = pl.and_then(|pl| review.node_of(&pl.id)).map(|n| n.path().to_string()).unwrap_or_default();
+        let mut parts: Vec<String> = path.split('/').map(str::to_string).collect();
+        parts.pop();
+        parts
+    };
+    let dirs: Vec<Vec<String>> = cores.iter().map(|ci| dir_of(*ci)).collect();
+    let common = (0..).take_while(|d| dirs.iter().all(|p| p.len() > *d && p[*d] == dirs[0][*d])).count();
+    let key = |parts: &[String], d: usize| if parts.is_empty() { ".".to_string() } else { parts[..d.min(parts.len())].join("/") };
+    let mut depth = common + 1;
+    loop {
+        let keys: std::collections::HashSet<String> = dirs.iter().map(|p| key(p, depth + 1)).collect();
+        if keys.len() > 15 || dirs.iter().all(|p| p.len() <= depth) {
+            break;
+        }
+        depth += 1;
+    }
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (ci, parts) in cores.iter().zip(&dirs) {
+        let k = key(parts, depth);
+        match groups.iter_mut().find(|g| g.0 == k) {
+            Some(group) => group.1.push(*ci),
+            None => groups.push((k, vec![*ci])),
+        }
+    }
+    groups
 }
