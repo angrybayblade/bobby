@@ -1,7 +1,7 @@
 //! Diff's canvas: a diff viewer per file, placed as a left-to-right graph, each file one column right of the files
 //! that lead into it, on a stage you pan and zoom. The file you're reading draws labelled edges to the files it's
 //! tied to; the rest are faint lines (native/WEBAPP.md §4.1).
-use super::code::CodePane;
+use super::code::{CodePane, Drawn, FAR};
 use super::layered::layered;
 use crate::api::{Band, GNode, BANDS};
 use crate::model::{Changed, Review};
@@ -9,7 +9,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// The gap between columns, the gap between viewers in a column, and the room above each viewer.
 const GX: f32 = 200.;
@@ -25,6 +27,8 @@ const MIN_CODE: f32 = 0.5;
 const MAX_TEXT: f32 = 1.1;
 /// How long the camera takes to glide somewhere, in seconds: the web app's --dur.
 const GLIDE: f32 = 0.32;
+/// Past this many ties between pages, the faint lines are one per pair of files.
+const BG_CAP: usize = 300;
 
 /// Draws its child with the rem that many pixels wide: everything the child sizes in rems, the diff viewer's
 /// code included, scales with it. This is how the canvas zooms.
@@ -92,9 +96,12 @@ struct Camera {
 pub struct DiffCanvas {
     review: Entity<Review>,
     files: Vec<FileBox>,
-    /// Ties between files (from, to), with the label of the first edge that makes each.
-    /// … and the sections the tie is between, to anchor its edge at them.
-    links: Vec<(usize, usize, Option<String>, String, String)>,
+    /// Ties between files (from, to): what lays them out.
+    links: Vec<(usize, usize)>,
+    /// Ties between pages (from, to, label), each once: what the edges are drawn for.
+    pairs: Rc<Vec<(String, String, Option<String>)>>,
+    /// Each page's file, and its place among the file's pages.
+    at: Rc<HashMap<String, (usize, usize)>>,
     /// A heading over each group of files: where it sits in the world, and what it says.
     headings: Vec<(f32, String)>,
     panes: HashMap<String, Entity<CodePane>>,
@@ -159,6 +166,8 @@ impl DiffCanvas {
             review,
             files: Vec::new(),
             links: Vec::new(),
+            pairs: Default::default(),
+            at: Default::default(),
             headings: Vec::new(),
             panes: HashMap::new(),
             camera: Camera { tx: 0., ty: 0., s: 1. },
@@ -286,21 +295,32 @@ impl DiffCanvas {
         // Ties between files: every edge whose ends are sections of two different files.
         let section = |pid: &str| review.get(pid).and_then(|p| first.get(p.pl.node.as_str())).map(|c| c.to_string());
         let canon = |pid: &str| section(pid).and_then(|c| section_file.get(&c).copied());
-        let mut links: Vec<(usize, usize, Option<String>, String, String)> = Vec::new();
+        let mut links: Vec<(usize, usize)> = Vec::new();
         let mut seen: HashSet<(usize, usize)> = HashSet::new();
         for edge in &review.graph.edges {
             if let (Some(a), Some(b)) = (canon(&edge.from), canon(&edge.to)) {
                 if a != b && seen.insert((a, b)) {
-                    links.push((a, b, edge.label.clone().filter(|l| !l.is_empty()), section(&edge.from).unwrap_or_default(), section(&edge.to).unwrap_or_default()));
+                    links.push((a, b));
                 }
             }
         }
+        // … and between pages, a file's own included: each once, by its first edge's label.
+        let mut pairs: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut tied: HashSet<(String, String)> = HashSet::new();
+        for edge in &review.graph.edges {
+            if let (Some(a), Some(b)) = (section(&edge.from), section(&edge.to)) {
+                if a != b && section_file.contains_key(&a) && section_file.contains_key(&b) && tied.insert((a.clone(), b.clone())) {
+                    pairs.push((a, b, edge.label.clone().filter(|l| !l.is_empty())));
+                }
+            }
+        }
+        let at: HashMap<String, (usize, usize)> = files.iter().enumerate().flat_map(|(f, file)| file.sections.iter().enumerate().map(move |(i, pid)| (pid.clone(), (f, i)))).collect();
         // Preferred order: by band, then by the walk.
         let mut by: Vec<usize> = (0..files.len()).collect();
         by.sort_by_key(|&f| (BANDS.iter().position(|b| *b == files[f].band).unwrap_or(2), f));
         let rank_of: HashMap<usize, usize> = by.iter().enumerate().map(|(i, &f)| (f, i)).collect();
         let heights: Vec<f32> = by.iter().map(|&f| files[f].h).collect();
-        let edges: Vec<(usize, usize)> = links.iter().map(|(a, b, ..)| (rank_of[a], rank_of[b])).collect();
+        let edges: Vec<(usize, usize)> = links.iter().map(|(a, b)| (rank_of[a], rank_of[b])).collect();
         let placed = layered(by.len(), &edges, &heights, GY, GY * 2. + TOP);
         for (i, &f) in by.iter().enumerate() {
             files[f].x = placed.rank[i] as f32 * (w + GX);
@@ -334,6 +354,8 @@ impl DiffCanvas {
         let pages: Vec<(String, Vec<String>)> = files.iter().map(|f| (f.path.clone(), f.sections.clone())).collect();
         self.files = files;
         self.links = links;
+        self.pairs = Rc::new(pairs);
+        self.at = Rc::new(at);
         self.headings = headings;
         self.framed = false;
         for (path, sections) in pages {
@@ -436,15 +458,23 @@ impl DiffCanvas {
         let mut reveal: Vec<String> = if review.from_code { Vec::new() } else { vec![focus] };
         reveal.extend(up.iter().map(|e| review.canonical(&e.from)));
         reveal.extend(down.iter().map(|e| review.canonical(&e.to)));
+        let focus_at = self.at.get(&review.focus).map(|a| a.0);
         for pid in reveal {
-            let file = self.files.iter().find(|f| f.sections.contains(&pid)).map(|f| f.path.clone());
-            if let Some(path) = &file {
-                self.revealed.insert(path.clone(), pid.clone());
+            let Some(&(f, i)) = self.at.get(&pid) else { continue };
+            let Some(pane) = self.panes.get(&self.files[f].path).cloned() else {
+                self.revealed.insert(self.files[f].path.clone(), pid.clone());
+                continue;
+            };
+            // Another file's page already in sight stays where it is.
+            if Some(f) != focus_at {
+                let mut drawn = pane.read(cx).drawn.borrow_mut();
+                let (top, bottom) = (f32::from(drawn.body.top()), f32::from(drawn.body.bottom()));
+                if drawn.spans(self.files[f].sections.len()).get(i).is_some_and(|(start, end)| *start < bottom - 28. && *end > top + 28.) {
+                    continue;
+                }
             }
-            let pane = file.and_then(|path| self.panes.get(&path)).cloned();
-            if let Some(pane) = pane {
-                pane.update(cx, |pane, cx| pane.reveal(&pid, cx));
-            }
+            self.revealed.insert(self.files[f].path.clone(), pid.clone());
+            pane.update(cx, |pane, cx| pane.reveal(&pid, cx));
         }
     }
 
@@ -472,7 +502,7 @@ impl DiffCanvas {
         let Some(a) = self.active(cx) else { return false };
         let here = &self.files[a];
         let target = if dx != 0 {
-            let mut ends: Vec<usize> = self.links.iter().filter_map(|(x, y, ..)| if dx < 0 && *y == a { Some(*x) } else if dx > 0 && *x == a { Some(*y) } else { None }).collect();
+            let mut ends: Vec<usize> = self.links.iter().filter_map(|(x, y)| if dx < 0 && *y == a { Some(*x) } else if dx > 0 && *x == a { Some(*y) } else { None }).collect();
             // The nearest in height first; with no tie that way, the nearest file in the next column over.
             ends.sort_by(|p, q| (self.files[*p].y - here.y).abs().partial_cmp(&(self.files[*q].y - here.y).abs()).unwrap_or(std::cmp::Ordering::Equal));
             ends.first().copied().or_else(|| {
@@ -714,6 +744,170 @@ impl DiffCanvas {
     }
 }
 
+/// A viewer, for drawing edges: where it is on the stage; where each page's heading is down it by estimate, in the
+/// world's pixels; and, when its code is drawn this frame, where the headings really are.
+struct Place {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    s: f32,
+    est: Vec<f32>,
+    drawn: Option<Rc<RefCell<Drawn>>>,
+}
+
+/// An edge to paint: its curve in the window, how thick and faint, and whether it has an arrowhead and a label.
+struct Line {
+    points: [Point<Pixels>; 4],
+    width: f32,
+    opacity: f32,
+    arrow: bool,
+    label: Option<String>,
+}
+
+/// What the edges are worked out from, when they're painted.
+struct Edges {
+    places: Rc<Vec<Place>>,
+    pairs: Rc<Vec<(String, String, Option<String>)>>,
+    at: Rc<HashMap<String, (usize, usize)>>,
+    /// The file you're in, whose pages in sight draw their ties; none in Details.
+    active: Option<usize>,
+    /// Whether the faint lines for every other tie are drawn: not while you're in a file, nor in Details.
+    background: bool,
+}
+
+impl Edges {
+    /// The edges, on a stage at `stage` in the window (native/WEBAPP.md §4.1.9): from each page in sight in the
+    /// file you're in to each page it's tied to, with an arrow downstream and its label; then, faintly, every
+    /// other tie. A tie whose end is scrolled out of its viewer pins to that viewer's border, and ties that pin
+    /// alike become one line, thicker with how many.
+    fn lines(&self, stage: Bounds<Pixels>) -> Vec<Line> {
+        let (ox, oy) = (f32::from(stage.origin.x), f32::from(stage.origin.y));
+        let places = &self.places;
+        // Where each drawn viewer's pages run, its body's top and bottom, and how tall a heading is.
+        let runs: Vec<Option<(Vec<(f32, f32)>, f32, f32, f32)>> = places
+            .iter()
+            .map(|p| {
+                p.drawn.as_ref().map(|drawn| {
+                    let mut d = drawn.borrow_mut();
+                    let spans = d.spans(p.est.len());
+                    let head = d.heads.first().map_or(28. * p.s, |h| f32::from(h.1.size.height));
+                    (spans, f32::from(d.body.top()), f32::from(d.body.bottom()), head)
+                })
+            })
+            .collect();
+        // A page's heading: its height down the window, kept inside its viewer, and whether it's pinned to the top
+        // (-1) or bottom (1), scrolled out of sight.
+        let anchor = |f: usize, i: usize| -> (f32, i8) {
+            let p = &places[f];
+            let hi = oy + p.y + p.h - 10. * p.s;
+            let (y, lo) = match &runs[f] {
+                Some((spans, top, _, head)) => {
+                    let (start, end) = spans.get(i).copied().unwrap_or((FAR, FAR));
+                    let half = head.min(40. * p.s) / 2.;
+                    let y = if start.abs() < FAR {
+                        start + half
+                    } else if start < 0. && end > *top {
+                        // You're inside it: its heading stays at the top, till the next one pushes it out.
+                        (top + half).min(end - half)
+                    } else {
+                        start
+                    };
+                    (y, top + 10. * p.s)
+                }
+                None => (oy + p.y + p.est.get(i).copied().unwrap_or(0.) * p.s, oy + p.y + (HEAD + 10.) * p.s),
+            };
+            if y < lo {
+                (lo, -1)
+            } else if y > hi {
+                (hi.max(lo), 1)
+            } else {
+                (y, 0)
+            }
+        };
+        // A page in sight: at least 28 pixels of it showing, a sliver at the edge doesn't count.
+        let seen = |f: usize, i: usize| match &runs[f] {
+            Some((spans, top, bottom, _)) => spans.get(i).is_some_and(|(start, end)| end.min(*bottom) - start.max(*top) >= 28. * places[f].s),
+            None => anchor(f, i).1 == 0,
+        };
+        // Between two viewers: out of facing sides, or round the right of a column.
+        let curve = |fa: usize, ya: f32, fb: usize, yb: f32| -> [Point<Pixels>; 4] {
+            let (a, b) = (&places[fa], &places[fb]);
+            let pt = |x: f32, y: f32| point(px(x), px(y));
+            if (a.x - b.x).abs() < a.w / 2. {
+                let (x1, x2) = (ox + a.x + a.w, ox + b.x + b.w);
+                let bx = x1.max(x2) + 70. * a.s;
+                [pt(x1, ya), pt(bx, ya), pt(bx, yb), pt(x2, yb)]
+            } else {
+                let (x1, x2) = if b.x > a.x { (ox + a.x + a.w, ox + b.x) } else { (ox + a.x, ox + b.x + b.w) };
+                let mx = (x1 + x2) / 2.;
+                [pt(x1, ya), pt(mx, ya), pt(mx, yb), pt(x2, yb)]
+            }
+        };
+        let ends = |a: &str, b: &str| Some((*self.at.get(a)?, *self.at.get(b)?));
+        let mut out = Vec::new();
+        let mut focused: HashSet<usize> = HashSet::new();
+        let mut hot = Vec::new();
+        if let Some(act) = self.active {
+            let sights: Vec<bool> = (0..places[act].est.len()).map(|i| seen(act, i)).collect();
+            for (k, (a, b, label)) in self.pairs.iter().enumerate() {
+                let Some(((fa, ia), (fb, ib))) = ends(a, b) else { continue };
+                if !((fa == act && sights[ia]) || (fb == act && sights[ib])) {
+                    continue;
+                }
+                focused.insert(k);
+                let ((ya, _), (yb, _)) = (anchor(fa, ia), anchor(fb, ib));
+                hot.push(Line { points: curve(fa, ya, fb, yb), width: 2., opacity: 1., arrow: true, label: label.as_ref().map(|l| l.replace('`', "")) });
+            }
+        }
+        if self.background {
+            // Each end: a page, or a viewer's top or bottom border.
+            let mut groups: HashMap<((usize, i8, usize), (usize, i8, usize)), (usize, f32, f32)> = HashMap::new();
+            let by_file = self.pairs.len() > BG_CAP;
+            for (k, (a, b, _)) in self.pairs.iter().enumerate() {
+                let Some(((fa, ia), (fb, ib))) = ends(a, b) else { continue };
+                if focused.contains(&k) {
+                    continue;
+                }
+                if by_file {
+                    if fa == fb {
+                        continue;
+                    }
+                    let (x, y) = (fa.min(fb), fa.max(fb));
+                    let (yx, yy) = (oy + places[x].y + 18. * places[x].s, oy + places[y].y + 18. * places[y].s);
+                    groups.entry(((x, 2, 0), (y, 2, 0))).or_insert((0, yx, yy)).0 += 1;
+                    continue;
+                }
+                let ((ya, pa), (yb, pb)) = (anchor(fa, ia), anchor(fb, ib));
+                if pa == 0 && pb == 0 {
+                    out.push(Line { points: curve(fa, ya, fb, yb), width: 1.5, opacity: 0.16, arrow: false, label: None });
+                    continue;
+                }
+                let key = |f: usize, i: usize, pin: i8| if pin == 0 { (f, 0, i) } else { (f, pin, 0) };
+                let (mut ka, mut kb, mut y1, mut y2) = (key(fa, ia, pa), key(fb, ib, pb), ya, yb);
+                if ka == kb {
+                    continue;
+                }
+                if ka > kb {
+                    (ka, kb, y1, y2) = (kb, ka, y2, y1);
+                }
+                groups.entry((ka, kb)).or_insert((0, y1, y2)).0 += 1;
+            }
+            for ((ka, kb), (n, ya, yb)) in groups {
+                out.push(Line { points: curve(ka.0, ya, kb.0, yb), width: 1.5 + (n as f32).ln(), opacity: 0.24, arrow: false, label: None });
+            }
+        }
+        out.extend(hot);
+        // An edge wholly off the stage isn't drawn: a curve is costly to make.
+        let (l, t, r, b) = (ox, oy, ox + f32::from(stage.size.width), oy + f32::from(stage.size.height));
+        out.retain(|line| {
+            let (xs, ys) = (line.points.map(|p| f32::from(p.x)), line.points.map(|p| f32::from(p.y)));
+            xs.iter().any(|x| *x >= l) && xs.iter().any(|x| *x <= r) && ys.iter().any(|y| *y >= t) && ys.iter().any(|y| *y <= b)
+        });
+        out
+    }
+}
+
 /// The window's own rem, in pixels: what a zoom of one draws at.
 fn window_rem() -> f32 {
     16.
@@ -732,48 +926,42 @@ impl Render for DiffCanvas {
         }
         let active = self.active(cx);
         let (sw, sh) = self.stage_size();
-        let theme = cx.theme();
-        let (line, hot, label_bg, label_fg, border) = (theme.border, theme.muted_foreground, theme.background, theme.muted_foreground, theme.border);
         let heading_fg = crate::ui::look(cx).faint;
         let level = self.review.read(cx).level;
-        let related: HashSet<usize> = active.map_or_else(HashSet::new, |a| self.links.iter().filter(|(x, y, ..)| *x == a || *y == a).map(|(x, y, ..)| if *x == a { *y } else { *x }).collect());
-        // Edges: from a file's right side to the next file's left, at the height of their headers; two files of
-        // one column are tied round their right sides.
-        let c = self.camera;
-        let mut curves: Vec<(Point<Pixels>, Point<Pixels>, Point<Pixels>, Point<Pixels>, bool)> = Vec::new();
-        let mut labels: Vec<(f32, f32, String)> = Vec::new();
-        // Where down a viewer a section's heading is: by its estimated start, less that of the section the viewer
-        // was last scrolled to; kept inside the viewer, so a section scrolled out pins its edge to that border.
-        let anchor = |f: usize, pid: &str| {
-            let file = &self.files[f];
-            let top = |pid: &str| file.sections.iter().position(|s| s == pid).and_then(|i| file.tops.get(i)).copied();
-            let scrolled = self.revealed.get(&file.path).and_then(|pid| top(pid)).unwrap_or(0.);
-            (HEAD + 22. + top(pid).unwrap_or(0.) - scrolled).clamp(HEAD / 2., file.h - 10.)
-        };
-        for (a, b, label, from_pid, to_pid) in &self.links {
-            let is_hot = self.engaged && (Some(*a) == active || Some(*b) == active);
-            let ((ax, ay, aw, _), (bx, by, _, _)) = (self.on_stage(*a), self.on_stage(*b));
-            let (ay, by) = (ay + anchor(*a, from_pid) * c.s, by + anchor(*b, to_pid) * c.s);
-            let head = 0.;
-            let (from, to, c1, c2) = if (self.files[*a].x - self.files[*b].x).abs() < self.files[*a].w / 2. {
-                let bulge = ax + aw + 70. * c.s;
-                (point(px(ax + aw), px(ay + head)), point(px(ax + aw), px(by + head)), point(px(bulge), px(ay + head)), point(px(bulge), px(by + head)))
-            } else {
-                let mid = (ax + aw + bx) / 2.;
-                (point(px(ax + aw), px(ay + head)), point(px(bx), px(by + head)), point(px(mid), px(ay + head)), point(px(mid), px(by + head)))
-            };
-            if let (true, Some(label)) = (is_hot, label) {
-                labels.push(((f32::from(from.x) + f32::from(to.x)) / 2., (f32::from(from.y) + f32::from(to.y)) / 2., label.replace('`', "")));
-            }
-            // An edge wholly off the stage isn't drawn: a curve is costly to make.
-            let (xs, ys) = ([from.x, to.x, c1.x, c2.x].map(f32::from), [from.y, to.y, c1.y, c2.y].map(f32::from));
-            let (lo, hi) = (|v: &[f32; 4]| v.iter().copied().fold(f32::MAX, f32::min), |v: &[f32; 4]| v.iter().copied().fold(f32::MIN, f32::max));
-            if hi(&xs) < 0. || lo(&xs) > sw || hi(&ys) < 0. || lo(&ys) > sh {
-                continue;
-            }
-            curves.push((from, to, c1, c2, is_hot));
+        let related: HashSet<usize> = active.map_or_else(HashSet::new, |a| self.links.iter().filter(|(x, y)| *x == a || *y == a).map(|(x, y)| if *x == a { *y } else { *x }).collect());
+        let visible: Vec<usize> = (0..self.files.len())
+            .filter(|&f| {
+                let (x, y, w, h) = self.on_stage(f);
+                x < sw && x + w > 0. && y < sh && y + h > 0.
+            })
+            .collect();
+        (self.fresh, self.waiting) = (0, false);
+        let viewers: Vec<AnyElement> = visible.iter().map(|&f| self.viewer(f, Some(f) == active && self.engaged, related.contains(&f), cx)).collect();
+        if self.waiting {
+            window.request_animation_frame();
         }
+        // Each viewer for the edges: where it is, where its pages' headings are by estimate, and, when its code is
+        // drawn this frame, where they really are. The edges are worked out as they're painted, after the frame is
+        // laid out, so they're where the code is drawn, scroll and all.
+        let c = self.camera;
+        let shown: HashSet<usize> = visible.iter().copied().filter(|_| c.s >= MIN_CODE).collect();
+        let places: Rc<Vec<Place>> = Rc::new(
+            self.files
+                .iter()
+                .enumerate()
+                .map(|(f, file)| {
+                    let (x, y, w, h) = self.on_stage(f);
+                    let top = |pid: &str| file.sections.iter().position(|s| s == pid).and_then(|i| file.tops.get(i)).copied();
+                    let scrolled = self.revealed.get(&file.path).and_then(|pid| top(pid)).unwrap_or(0.);
+                    let drawn = shown.contains(&f).then(|| self.panes.get(&file.path).map(|pane| pane.read(cx).drawn.clone())).flatten();
+                    Place { x, y, w, h, s: c.s, est: file.tops.iter().map(|t| HEAD + 22. + t - scrolled).collect(), drawn }
+                })
+                .collect(),
+        );
+        let edges = Edges { places, pairs: self.pairs.clone(), at: self.at.clone(), active: active.filter(|_| level < 2), background: level != 2 && !self.engaged };
+        let labels: Rc<RefCell<Vec<(Point<Pixels>, String)>>> = Default::default();
         let this = cx.entity();
+        let (stroke, painted) = (cx.theme().muted_foreground, labels.clone());
         let wires = canvas(
             // The stage's place in the window, for turning the pointer's position into the stage's.
             move |bounds, _, cx| {
@@ -793,33 +981,67 @@ impl Render for DiffCanvas {
                 })
             },
             move |bounds, _, window, _| {
+                let lines = edges.lines(bounds);
                 // Paths aren't clipped to the stage by themselves, and a long edge would run over the file tree.
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                for (from, to, c1, c2, is_hot) in curves {
-                    let o = bounds.origin;
-                    let mut path = PathBuilder::stroke(px(if is_hot { 2. } else { 1.5 }));
-                    path.move_to(o + from);
-                    path.cubic_bezier_to(o + to, o + c1, o + c2);
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, if is_hot { hot } else { line.opacity(0.6) });
+                    for line in lines {
+                        let [p0, p1, p2, p3] = line.points;
+                        let mut path = PathBuilder::stroke(px(line.width));
+                        path.move_to(p0);
+                        path.cubic_bezier_to(p3, p1, p2);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, stroke.opacity(line.opacity));
+                        }
+                        if line.arrow {
+                            // An arrowhead at the downstream end, along the curve's last stretch.
+                            let (dx, dy) = (f32::from(p3.x - p2.x), f32::from(p3.y - p2.y));
+                            let n = (dx * dx + dy * dy).sqrt().max(0.001);
+                            let (ux, uy) = (dx / n, dy / n);
+                            let back = |by: f32, side: f32| point(p3.x - px(ux * by - uy * side), p3.y - px(uy * by + ux * side));
+                            let mut head = PathBuilder::fill();
+                            head.move_to(p3);
+                            head.line_to(back(9., 4.5));
+                            head.line_to(back(9., -4.5));
+                            head.close();
+                            if let Ok(head) = head.build() {
+                                window.paint_path(head, stroke);
+                            }
+                        }
+                        if let Some(label) = line.label {
+                            let mid = point((p0.x + p1.x * 3. + p2.x * 3. + p3.x) / 8., (p0.y + p1.y * 3. + p2.y * 3. + p3.y) / 8.);
+                            painted.borrow_mut().push((mid, label));
+                        }
                     }
-                }
                 });
             },
         )
         .absolute()
         .size_full();
-        let visible: Vec<usize> = (0..self.files.len())
-            .filter(|&f| {
-                let (x, y, w, h) = self.on_stage(f);
-                x < sw && x + w > 0. && y < sh && y + h > 0.
-            })
-            .collect();
-        (self.fresh, self.waiting) = (0, false);
-        let viewers: Vec<AnyElement> = visible.into_iter().map(|f| self.viewer(f, Some(f) == active && self.engaged, related.contains(&f), cx)).collect();
-        if self.waiting {
-            window.request_animation_frame();
-        }
+        // The edges' labels, over the viewers: painted once the edges have said where they go.
+        let (label_bg, label_line, label_fg, label_font) = (cx.theme().background, cx.theme().border, cx.theme().muted_foreground, crate::ui::look(cx).sans.clone());
+        let tags = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for (at, label) in labels.borrow_mut().drain(..) {
+                        let run = |len| TextRun { len, font: font(label_font.clone()), color: label_fg, background_color: None, underline: None, strikethrough: None };
+                        let mut text = label;
+                        let mut line = window.text_system().shape_line(text.clone().into(), px(11.5), &[run(text.len())], None);
+                        while line.width() > px(240.) && text.chars().count() > 2 {
+                            text.pop();
+                            let cut = format!("{}…", text.trim_end());
+                            line = window.text_system().shape_line(cut.clone().into(), px(11.5), &[run(cut.len())], None);
+                        }
+                        let size = size(line.width() + px(14.), px(18.));
+                        let origin = point(at.x - size.width / 2., at.y - size.height / 2.);
+                        window.paint_quad(fill(Bounds::new(origin, size), label_bg).border_widths(px(1.)).border_color(label_line).corner_radii(px(1.)));
+                        line.paint(point(origin.x + px(7.), origin.y + px(1.)), px(16.), TextAlign::Left, None, window, cx).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         let active_rect = active.filter(|_| self.engaged).map(|f| self.on_stage(f));
         div()
             .id("canvas")
@@ -898,9 +1120,7 @@ impl Render for DiffCanvas {
                 div().absolute().left(px(4. * c.s + c.tx)).top(px(*top * c.s + c.ty + 6. * c.s)).whitespace_nowrap().text_size(px((11. * c.s).max(7.))).text_color(heading_fg).child(text.to_uppercase())
             }))
             .children(viewers)
-            .children(labels.into_iter().filter(|_| level < 2).map(|(x, y, label)| {
-                div().absolute().left(px(x - 70.)).top(px(y - 9.)).w(px(140.)).flex().justify_center().child(div().px_1p5().rounded_sm().border_1().border_color(border).bg(label_bg).text_xs().text_color(label_fg).max_w(px(140.)).truncate().child(label))
-            }))
+            .child(tags)
             .into_any_element()
     }
 }
