@@ -865,7 +865,7 @@ impl CodePane {
                         let (pane, id) = (pane.clone(), c.id.clone());
                         v_flex()
                             .gap_1()
-                            .child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), short).selectable(true))
+                            .child(div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), short).selectable(true)))
                             .child(h_flex().child(Button::new(SharedString::from(format!("more:{}", c.id))).xsmall().outline().label("Show more").on_click(move |_, _, cx| {
                                 pane.update(cx, |this, cx| {
                                     this.full.insert(id.clone());
@@ -875,7 +875,7 @@ impl CodePane {
                             })))
                             .into_any_element()
                     } else {
-                        TextView::markdown(SharedString::from(format!("body:{}", c.id)), body).selectable(true).into_any_element()
+                        div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), body).selectable(true)).into_any_element()
                     }
                 }
             };
@@ -950,7 +950,7 @@ impl CodePane {
         let (muted, border) = (theme.muted_foreground, theme.border);
         let boxed = |accent: Hsla| v_flex().m_2().gap_1().px_3().py_2().rounded_md().border_1().border_color(border).border_l_2().border_color(accent).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
         match card {
-            Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(theme.font_family.clone()).child(why.clone()).into_any_element(),
+            Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(crate::ui::look(cx).prose).child(why.clone()).into_any_element(),
             Card::Thread { comments, open, reply, edit, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), confirm.clone(), full, cx),
             Card::Draft(draft) => {
                 let (review, draft_id) = (review.clone(), draft.id.clone());
@@ -975,7 +975,7 @@ impl CodePane {
                             })
                             .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().label("Delete").tooltip("Discard this draft").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_draft(&draft_id, cx)))),
                     )
-                    .child(TextView::markdown(SharedString::from(format!("body:{id}")), draft.body.clone()))
+                    .child(div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{id}")), draft.body.clone())))
                     .into_any_element()
             }
             Card::Note(note) => {
@@ -989,7 +989,7 @@ impl CodePane {
                             .child(div().flex_1())
                             .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().icon(IconName::Close).tooltip("Delete note").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_note(&note_id, cx)))),
                     )
-                    .child(TextView::markdown(SharedString::from(format!("body:{id}")), note.body.clone()))
+                    .child(div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{id}")), note.body.clone())))
                     .into_any_element()
             }
             Card::Hunk(head) => {

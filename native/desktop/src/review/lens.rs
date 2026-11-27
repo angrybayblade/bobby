@@ -210,7 +210,7 @@ impl Render for LensView {
                                     .child(div().font_weight(FontWeight::SEMIBOLD).child(placed.pl.title.clone()))
                                     .when(review.is_reviewed(&review.focus), |row| row.child(div().text_color(theme.green).child("✓"))),
                             )
-                            .child(div().text_sm().text_color(muted).child(if paged { meta } else { placed.pl.why.clone() })),
+                            .child(div().text_sm().text_color(muted).when(!paged, |t| t.font_family(crate::ui::look(cx).prose)).child(if paged { meta } else { placed.pl.why.clone() })),
                     )
                     .when(!paged, |card| card.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.page.clone()))),
             );

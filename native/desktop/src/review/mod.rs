@@ -1116,7 +1116,7 @@ impl Render for ReviewView {
                     .shadow_lg()
                     .text_size(px(14.))
                     .when(!title.is_empty(), |toast| toast.child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
-                    .when(!text.is_empty(), |toast| toast.child(div().text_color(l.muted).child(text)))
+                    .when(!text.is_empty(), |toast| toast.child(div().text_color(l.muted).font_family(l.prose.clone()).child(text)))
                     .when(undo, |toast| {
                         toast.child(Button::new("undo").small().outline().label("Undo").on_click(cx.listener(|this, _, _, cx| {
                             this.toast = None;

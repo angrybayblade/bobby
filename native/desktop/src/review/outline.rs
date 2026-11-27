@@ -347,7 +347,7 @@ impl OutlineView {
                                 .when(review.is_reviewed(&pl.id), |row| row.child(div().text_color(ok).child("✓")))
                                 .when(pl.repeat_of.is_some(), |row| row.child(div().text_color(muted).child("↺"))),
                         )
-                        .child(div().text_sm().text_color(muted).child(pl.why.clone())),
+                        .child(div().text_sm().text_color(muted).font_family(crate::ui::look(cx).prose).child(pl.why.clone())),
                 );
                 if current {
                     story = story.child(div().h(px(460.)).flex_none().rounded_md().border_1().border_color(border).overflow_hidden().child(self.page.clone()));

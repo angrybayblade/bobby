@@ -229,7 +229,7 @@ impl ConversationView {
     /// A comment's text; or, while you're editing it, the box and its Save.
     fn body_of(&self, kind: &'static str, id: &str, body: &str, cx: &mut Context<Self>) -> AnyElement {
         let Some((_, input)) = self.editing.clone().filter(|e| e.0 == id) else {
-            return TextView::markdown(SharedString::from(format!("body:{id}")), body.to_string()).selectable(true).into_any_element();
+            return div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{id}")), body.to_string()).selectable(true)).into_any_element();
         };
         let (id, saved) = (id.to_string(), input.clone());
         v_flex()
