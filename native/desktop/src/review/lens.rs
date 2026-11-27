@@ -15,6 +15,11 @@ pub struct LensView {
 }
 
 impl LensView {
+    /// The focused page's code.
+    pub fn pane(&self) -> Entity<CodePane> {
+        self.page.clone()
+    }
+
     pub fn new(review: Entity<Review>, cx: &mut Context<Self>) -> Self {
         let focus = review.read(cx).focus.clone();
         let page = cx.new(|cx| CodePane::new(review.clone(), vec![focus], cx));

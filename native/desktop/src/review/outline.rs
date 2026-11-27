@@ -12,6 +12,8 @@ pub struct OutlineView {
     review: Entity<Review>,
     /// The focused page's code.
     page: Entity<CodePane>,
+    /// The reading pane takes the whole width.
+    pub filled: bool,
     _subscription: Subscription,
 }
 
@@ -50,6 +52,11 @@ pub fn tree_of(review: &Review, ci: usize) -> Vec<(String, usize, Option<String>
 }
 
 impl OutlineView {
+    /// The focused page's code.
+    pub fn pane(&self) -> Entity<CodePane> {
+        self.page.clone()
+    }
+
     pub fn new(review: Entity<Review>, cx: &mut Context<Self>) -> Self {
         let focus = review.read(cx).focus.clone();
         let page = cx.new(|cx| CodePane::new(review.clone(), vec![focus], cx));
@@ -60,7 +67,7 @@ impl OutlineView {
             }
             cx.notify();
         });
-        Self { review, page, _subscription: subscription }
+        Self { review, page, filled: false, _subscription: subscription }
     }
 
     fn rail(&self, cx: &App) -> impl IntoElement {
@@ -285,7 +292,7 @@ impl Render for OutlineView {
         h_flex()
             .size_full()
             .items_start()
-            .child(div().w(px(340.)).flex_none().h_full().border_r_1().border_color(theme.border).bg(theme.sidebar).child(div().id("outline-rail").size_full().overflow_y_scrollbar().child(self.rail(cx))))
+            .when(!self.filled, |row| row.child(div().w(px(340.)).flex_none().h_full().border_r_1().border_color(theme.border).bg(theme.sidebar).child(div().id("outline-rail").size_full().overflow_y_scrollbar().child(self.rail(cx)))))
             .child(div().flex_1().min_w_0().h_full().child(pane))
     }
 }

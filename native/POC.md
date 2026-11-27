@@ -33,8 +33,11 @@ Goal (user, 2026-11-26): the closest POC to current Bobby as a native app, witho
 - **Comments:** GitHub threads (reply, resolve, reactions, folded when resolved), drafts, private notes, the
   composer on a line or a range; submit with where each draft lands.
 - **Dialogs:** submit, notes, park a thought, settings, keys; the command palette on ⌘K.
-- **Keys:** the walk (j k J K n ! F), zoom (enter esc), views (v), layout (l), switches (t T G U), marks (a u x),
-  dialogs (s M p , ?).
+- **Keys:** the web app's whole default map (WEBAPP.md §7.2) bar the LLM ones: the walk, the arrows as each view
+  reads them, the trail (shift-← →), zoom, fill / fit / details, expand, views (v, ctrl-1…6), layout, switches,
+  marks, line selection (] [ } {), comment and note (c m), dialogs. The help sheet (?) lists them.
+- **Look:** Bobby's GitHub palette by its stylesheet's names (ui.rs), its segmented controls, key caps, pills,
+  glyphs and check boxes; the bars, tree and viewer headers follow the web app's sizes.
 
 ## Checked, and not
 
@@ -49,8 +52,10 @@ Goal (user, 2026-11-26): the closest POC to current Bobby as a native app, witho
 - On Diff's canvas (built: graph placement, pan, wheel and pinch zoom, ⌘= ⌘- ⌘0, fit on `d`, labelled edges from
   the file you're in, dimming, click a file to enter it): dragging a viewer by its header, edges anchored at
   sections rather than file headers, fill mode (`f`), the history trail, group headings, a camera that glides.
-- Scroll → focus (the page you scroll to becomes the focus); arrow-key navigation per view.
-- Unfinished ("wip") drafts on esc, `c`/`m` to start a comment from the keyboard, editing and deleting posted
+- Scroll → focus (the page you scroll to becomes the focus). The keys editor (rebinding).
+- The code viewer's own rows: hunk headers read `@@ -1,6 +1,6 @@` (the library's), not Bobby's `L117 · fn`;
+  no coloured bar beside changed lines; "more above / below" is the library's "N unchanged lines".
+- Unfinished ("wip") drafts on esc, editing and deleting posted
   comments, suggestions, outdated-thread links, comment collapse settings.
 - Inspector (⌘-click a name), references, language-server chips.
 - Commits picker, "since your last review", stacks.

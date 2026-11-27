@@ -19,10 +19,10 @@ pub fn install(cx: &mut App) {
         if let Some(dark) = dark {
             theme.dark_theme = dark;
         }
-        theme.font_size = px(14.);
+        theme.font_size = px(15.);
         theme.mono_font_size = px(12.);
-        theme.radius = px(6.);
-        theme.radius_lg = px(8.);
+        theme.radius = px(3.);
+        theme.radius_lg = px(4.);
     });
 }
 

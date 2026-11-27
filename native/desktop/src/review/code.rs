@@ -345,6 +345,54 @@ impl CodePane {
         }
     }
 
+    /// The line a key acts on when none is selected: the page's first changed line, else its own line.
+    fn target(&self, pid: &str, cx: &App) -> Option<DiffLineRange> {
+        let review = self.review.read(cx);
+        let path = review.node_of(pid)?.path().to_string();
+        let key = self.sections.values().find(|s| s.pid == pid && s.path == path)?.key.clone();
+        let (side, line) = match review.node_of(pid)? {
+            GNode::Context { location, .. } => (DiffSide::Modified, location.line),
+            _ => review.hunks_of(pid).iter().flat_map(|h| &h.lines).find(|l| l.t != " ").map(|l| if l.t == "-" { (DiffSide::Original, l.o.unwrap_or(1)) } else { (DiffSide::Modified, l.n.unwrap_or(1)) })?,
+        };
+        Some(DiffLineRange::new(key, side, line as usize, line as usize))
+    }
+
+    /// `c` and `m`: a comment or a note on the selected lines, else on the page's likeliest line.
+    pub fn compose_on(&mut self, pid: &str, note: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.diff.read(cx).selected_lines().or_else(|| self.target(pid, cx));
+        if let Some(range) = range {
+            self.diff.update(cx, |diff, cx| diff.scroll_to_line(DiffLinePosition::new(range.path().clone(), range.end_side(), range.end()), cx));
+            self.compose(&range, note, window, cx);
+        }
+    }
+
+    /// `]` `[` and, growing the selection, `}` `{`: selects the next or previous line of the page.
+    pub fn move_line(&mut self, pid: &str, by: i32, extend: bool, cx: &mut Context<Self>) {
+        let Some(current) = self.diff.read(cx).selected_lines().or_else(|| self.target(pid, cx)) else { return };
+        let fresh = self.diff.read(cx).selected_lines().is_none();
+        let end = if fresh { current.end() as i32 } else { current.end() as i32 + by };
+        let at = DiffLinePosition::new(current.path().clone(), current.end_side(), end.max(1) as usize);
+        if !self.diff.read(cx).has_line(&at) {
+            return;
+        }
+        let range = if extend && !fresh { DiffLineRange::new(current.path().clone(), current.side(), current.start().min(at.line()), current.start().max(at.line())) } else { DiffLineRange::new(current.path().clone(), current.end_side(), at.line(), at.line()) };
+        self.diff.update(cx, |diff, cx| {
+            diff.set_selected_lines(Some(range), cx);
+            diff.scroll_to_line(at, cx);
+        });
+        cx.notify();
+    }
+
+    /// `e`: the page's file whole, or back to its changed lines.
+    pub fn expand(&mut self, pid: &str, cx: &mut Context<Self>) {
+        let review = self.review.read(cx);
+        let path = review.node_of(pid).map(|n| n.path().to_string());
+        let can = review.caps.files && path.as_ref().is_some_and(|p| review.graph.files.iter().find(|f| &f.path == p).is_none_or(|f| f.status != "deleted" && !f.binary));
+        if let (true, Some(path)) = (can, path) {
+            self.toggle_whole(path, cx);
+        }
+    }
+
     // ── What's under the lines ──────────────────────────────────────────────────────────────────────────────────────
 
     /// Everything drawn under a line or a header: why a page is here, GitHub's threads, your drafts and notes, and
@@ -361,7 +409,7 @@ impl CodePane {
             }
             cards.insert(id, card);
         };
-        for file in self.diff.read(cx).files() {
+        for file in self.diff.read(cx).files().iter().filter(|_| !self.in_file) {
             let why = self.sections.get(file.path()).and_then(|s| review.get(&s.pid)).map(|p| p.pl.why.clone()).filter(|w| !w.is_empty());
             if let Some(why) = why {
                 add(format!("why:{}", file.path()), None, Some(file.path().clone()), Card::Why(why));
@@ -369,7 +417,7 @@ impl CodePane {
         }
         for thread in review.threads() {
             let root = thread[0];
-            let open = self.folds.get(&root.id).copied().unwrap_or(!thread.iter().any(|c| c.resolved));
+            let open = self.folds.get(&root.id).copied().unwrap_or(!thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
             let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
             let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply };
             if root.file {
@@ -629,8 +677,6 @@ impl Render for CodePane {
             .render_header(move |file, _, cx| {
                 let Some(section) = sections.get(file.path()).cloned() else { return div().into_any_element() };
                 let model = review.read(cx);
-                let theme = cx.theme();
-                let (muted, ok, danger, focus) = (theme.muted_foreground, theme.green, theme.red, theme.blue);
                 let placed = model.get(&section.pid);
                 let (title, band, change) = match placed {
                     Some(p) => (p.pl.title.clone(), Some(p.pl.band), model.node_of(&section.pid).is_some_and(GNode::is_change)),
@@ -645,42 +691,35 @@ impl Render for CodePane {
                 let (dir, name) = section.path.rsplit_once('/').map(|(d, n)| (format!("{d}/"), n.to_string())).unwrap_or((String::new(), section.path.clone()));
                 let (pid, mark_review) = (section.pid.clone(), review.clone());
                 let (focus_pid, focus_review) = (section.pid.clone(), review.clone());
+                let l = crate::ui::look(cx);
                 h_flex()
                     .id(SharedString::from(format!("head:{}", section.key)))
                     .flex_1()
                     .min_w_0()
-                    .gap_2()
-                    .font_family(theme.font_family.clone())
-                    .text_sm()
+                    .gap(rems(0.5))
+                    .font_family(l.sans.clone())
+                    .text_size(rems(0.8))
                     .cursor_pointer()
                     .on_click(move |_, _, cx| focus_review.update(cx, |r, cx| r.set_focus(&focus_pid, None, cx)))
-                    .child(div().text_color(if current { focus } else { muted }).child(glyph(band.unwrap_or(Band::Core), change)))
-                    .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().text_xs().font_family(theme.mono_font_family.clone()).child(div().truncate().text_color(muted).child(dir)).child(div().flex_none().child(name)).into_any_element() })
-                    .children(band.map(|b| div().flex_none().px_1p5().rounded_full().border_1().border_color(theme.border).text_xs().text_color(muted).child(b.label())))
+                    .child(crate::ui::glyph(band.unwrap_or(Band::Core), change, &l))
+                    .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))
+                    .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).into_any_element() })
+                    .children(band.filter(|_| !in_file).map(|b| div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.line).text_size(rems(0.62)).text_color(l.muted).child(b.label().to_uppercase())))
                     .when(file.additions() + file.deletions() > 0, |row| {
-                        row.child(h_flex().flex_none().gap_1().text_xs().child(div().text_color(ok).child(format!("+{}", file.additions()))).child(div().text_color(danger).child(format!("−{}", file.deletions()))))
+                        row.child(h_flex().flex_none().gap(rems(0.3)).font_family(l.mono.clone()).text_size(rems(0.72)).child(div().text_color(l.ok).child(format!("+{}", file.additions()))).child(div().text_color(l.risk).child(format!("−{}", file.deletions()))))
                     })
-                    .when(flagged, |row| row.child(div().flex_none().text_color(theme.yellow).child("⚑")))
+                    .when(flagged, |row| row.child(div().flex_none().text_color(l.warn).child("⚑")))
                     .when(can_unfold, |row| {
                         let (pane, path) = (header_pane.clone(), section.path.clone());
-                        row.child(Button::new(SharedString::from(format!("whole:{}", section.key))).xsmall().ghost().icon(if is_whole { IconName::Minimize } else { IconName::Maximize }).tooltip(if is_whole { "Back to the changed lines alone" } else { "Show the whole file, to open the code between the changes" }).on_click(move |_, _, cx| {
+                        row.child(Button::new(SharedString::from(format!("whole:{}", section.key))).xsmall().ghost().icon(if is_whole { IconName::Minimize } else { IconName::Maximize }).tooltip(if is_whole { "Back to the changed lines alone (e)" } else { "Show the whole file, to open the code between the changes (e)" }).on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             pane.update(cx, |this, cx| this.toggle_whole(path.clone(), cx)).ok();
                         }))
                     })
-                    .child(
-                        Button::new(SharedString::from(format!("mark:{}", section.key)))
-                            .xsmall()
-                            .icon(IconName::Check)
-                            .when(reviewed, |b| b.success())
-                            .when(!reviewed, |b| b.outline())
-                            .tooltip(if reviewed { "Reviewed. Click to unmark" } else { "Mark this page reviewed" })
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                mark_review.update(cx, |r, cx| r.mark(&pid, (!reviewed).then_some("reviewed"), cx))
-                            }),
-                    )
+                    .child(div().id(SharedString::from(format!("mark:{}", section.key))).child(crate::ui::check("Viewed", reviewed, &l)).on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        mark_review.update(cx, |r, cx| r.mark(&pid, (!reviewed).then_some("reviewed"), cx))
+                    }))
                     .into_any_element()
             })
     }

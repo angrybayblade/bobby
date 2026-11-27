@@ -11,6 +11,7 @@ mod home;
 mod model;
 mod review;
 mod theme;
+mod ui;
 
 use gpui_kit::*;
 
@@ -66,7 +67,7 @@ fn launch() -> Launch {
 
 fn main() {
     let launch = launch();
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::install(cx);
         // Avatars come over HTTP, from the Bobby server's cache of them.

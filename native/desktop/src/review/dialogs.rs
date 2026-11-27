@@ -389,9 +389,58 @@ impl Render for Settings {
 
 /// Every key, by group, as the help sheet lists them.
 pub const KEYS: [(&str, &[(&str, &str)]); 4] = [
-    ("Moving", &[("j, space", "Next page"), ("k", "Previous page"), ("J", "Next core"), ("K", "Previous core"), ("!", "Back to the entry point, where a load starts"), ("n", "Next unreviewed page"), ("F", "Next flagged page"), ("enter, =", "Zoom in: overview → core → page"), ("esc, -", "Zoom out")]),
-    ("Reading", &[("v, ctrl .", "Next view: Conversation, Lens, Outline, Flow, Diff"), ("ctrl ,", "Previous view"), ("l", "Diff layout: inline or split"), ("t", "Show or hide the file tree"), ("T", "Show or hide test files, in every view"), ("G", "Show or hide generated files, in every view"), ("U", "Show or hide unchanged code the changes rely on or affect")]),
-    ("Reviewing", &[("a", "Looks good: mark reviewed and move on"), ("u", "Un-mark this page"), ("x", "Flag or unflag, to come back to"), ("M", "Your notes"), ("p", "Park a thought, shown when you return"), ("s", "Submit review")]),
+    (
+        "Moving",
+        &[
+            ("j, space", "Next page"),
+            ("k", "Previous page"),
+            ("← →", "Back or on along an edge: in Diff, a file that leads into this one, or that it leads into (Outline: parent, first nested page)"),
+            ("↑ ↓", "Previous or next page at the same level (Outline: row; Diff: the file above or below)"),
+            ("shift ← →", "Back to where you were before, and forth again"),
+            ("J", "Next core"),
+            ("K", "Previous core"),
+            ("!", "Back to the entry point, where a load starts"),
+            ("n", "Next unreviewed page"),
+            ("F", "Next flagged page"),
+            ("N", "Next unresolved GitHub thread"),
+            ("enter, +, =", "Zoom in: overview → core → page"),
+            ("esc, -, _", "Zoom out (esc also closes what's open first)"),
+        ],
+    ),
+    (
+        "Reading",
+        &[
+            ("f", "Focus mode: what you're on fills the screen; again to go back"),
+            ("d", "Fit: the file you're on, as wide as it goes with its top at the top; again to go back"),
+            ("g", "Details: the page on its own, with what it relies on and affects; again to go back"),
+            ("e", "Open collapsed code: the whole file around the changes"),
+            ("v, ctrl .", "Next view, to the right: Conversation, Lens, Outline, Flow, Diff"),
+            ("ctrl ,", "Previous view, to the left"),
+            ("ctrl 1 3 4 5 6", "Switch to Conversation, Lens, Outline, Flow, Diff"),
+            ("l", "Diff layout: inline or split"),
+            ("t", "Show or hide the file tree"),
+            ("T", "Show or hide test files, in every view"),
+            ("G", "Show or hide generated files, in every view"),
+            ("U", "Show or hide unchanged code the changes rely on or affect, in every view"),
+            ("C", "Show or collapse every comment in the PR"),
+            ("⌘= ⌘- ⌘0", "Zoom the Diff canvas in, out, and back to its usual frame"),
+        ],
+    ),
+    (
+        "Reviewing",
+        &[
+            ("a", "Looks good: mark reviewed and move on"),
+            ("u", "Un-mark this page"),
+            ("x", "Flag or unflag, to come back to"),
+            ("] [", "Select the next or previous line, to comment on"),
+            ("} {", "Grow the selection down or up"),
+            ("c", "Comment on a line (the selected ones, else the likeliest)"),
+            ("m", "Private note on a line: only you see it"),
+            ("M", "Your notes"),
+            ("p", "Park a thought, shown when you return"),
+            ("s", "Submit review"),
+        ],
+    ),
     ("Bobby", &[("⌘K", "Command palette: search every command, core, file and page"), (",", "Settings"), ("?", "All keys"), ("⌘[", "Home")]),
 ];
 
@@ -409,7 +458,7 @@ pub fn open_help(window: &mut Window, cx: &mut App) {
                 .children(KEYS.iter().flat_map(|(group, keys)| {
                     let mono = mono.clone();
                     std::iter::once(div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(group.to_uppercase()).into_any_element()).chain(keys.iter().map(move |(key, what)| {
-                        h_flex().gap_3().text_sm().child(div().w(px(96.)).flex_none().child(div().px_1().rounded_sm().border_1().border_color(border).font_family(mono.clone()).text_xs().child(*key))).child(*what).into_any_element()
+                        h_flex().gap_3().items_start().text_sm().child(div().w(px(120.)).flex_none().child(div().px_1().rounded_sm().border_1().border_color(border).font_family(mono.clone()).text_xs().child(*key))).child(*what).into_any_element()
                     }))
                 })),
         )

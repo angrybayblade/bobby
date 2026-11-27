@@ -37,6 +37,20 @@ impl DiffView {
         self.canvas.update(cx, |canvas, cx| canvas.fit(cx));
     }
 
+    /// The code you're reading: the file you're in on the canvas, or the one in details.
+    pub fn pane(&self, cx: &App) -> Option<Entity<CodePane>> {
+        if self.review.read(cx).level < 2 { self.canvas.read(cx).active_pane(cx) } else { Some(self.one.clone()) }
+    }
+
+    /// The arrows on the canvas; false when there's nowhere that way.
+    pub fn move_file(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) -> bool {
+        self.canvas.update(cx, |canvas, cx| canvas.move_file(dx, dy, cx))
+    }
+
+    pub fn fill(&mut self, cx: &mut Context<Self>) {
+        self.canvas.update(cx, |canvas, cx| canvas.fill(cx));
+    }
+
     /// Zooms the canvas in or out about its middle; `None` frames it afresh.
     pub fn zoom(&mut self, k: Option<f32>, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, cx| canvas.zoom_by(k, cx));

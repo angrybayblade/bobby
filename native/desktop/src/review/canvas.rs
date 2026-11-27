@@ -1,7 +1,7 @@
 //! Diff's canvas: a diff viewer per file, placed as a left-to-right graph, each file one column right of the files
 //! that lead into it, on a stage you pan and zoom. The file you're reading draws labelled edges to the files it's
 //! tied to; the rest are faint lines (native/WEBAPP.md §4.1).
-use super::code::{glyph, CodePane};
+use super::code::CodePane;
 use super::layered::layered;
 use crate::api::{Band, GNode, BANDS};
 use crate::model::{Changed, Review};
@@ -19,7 +19,7 @@ const FRAME_PAD: f32 = 40.;
 /// A viewer's own header, in the world's pixels.
 const HEAD: f32 = 36.;
 /// Below this zoom a viewer's code is too small to read: its header and a note of its size are drawn instead.
-const MIN_CODE: f32 = 0.42;
+const MIN_CODE: f32 = 0.3;
 /// The most the text of a viewer is magnified.
 const MAX_TEXT: f32 = 1.1;
 
@@ -335,6 +335,61 @@ impl DiffCanvas {
         cx.notify();
     }
 
+    /// The viewer of the file you're in, once it has been drawn.
+    pub fn active_pane(&self, cx: &App) -> Option<Entity<CodePane>> {
+        self.active(cx).and_then(|f| self.panes.get(&self.files[f].path)).cloned()
+    }
+
+    /// The arrows: to a file that leads into this one (left) or that it leads into (right), or the file above or
+    /// below in its column. Answers whether there was one.
+    pub fn move_file(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) -> bool {
+        let Some(a) = self.active(cx) else { return false };
+        let here = &self.files[a];
+        let target = if dx != 0 {
+            let mut ends: Vec<usize> = self.links.iter().filter_map(|(x, y, _)| if dx < 0 && *y == a { Some(*x) } else if dx > 0 && *x == a { Some(*y) } else { None }).collect();
+            // The nearest in height first; with no tie that way, the nearest file in the next column over.
+            ends.sort_by(|p, q| (self.files[*p].y - here.y).abs().partial_cmp(&(self.files[*q].y - here.y).abs()).unwrap_or(std::cmp::Ordering::Equal));
+            ends.first().copied().or_else(|| {
+                (0..self.files.len())
+                    .filter(|&f| if dx < 0 { self.files[f].x < here.x - 1. } else { self.files[f].x > here.x + 1. })
+                    .min_by(|&p, &q| {
+                        let d = |f: usize| ((self.files[f].x - here.x).abs(), (self.files[f].y - here.y).abs());
+                        d(p).partial_cmp(&d(q)).unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            })
+        } else {
+            (0..self.files.len())
+                .filter(|&f| f != a && (self.files[f].x - here.x).abs() < 1. && if dy < 0 { self.files[f].y < here.y } else { self.files[f].y > here.y })
+                .min_by(|&p, &q| (self.files[p].y - here.y).abs().partial_cmp(&(self.files[q].y - here.y).abs()).unwrap_or(std::cmp::Ordering::Equal))
+        };
+        let Some(f) = target else { return false };
+        let review = self.review.read(cx);
+        let pid = self.files[f].sections.iter().find(|pid| !review.is_reviewed(pid)).or(self.files[f].sections.first()).cloned();
+        if let Some(pid) = pid {
+            self.review.update(cx, |r, cx| {
+                let level = r.level.max(1);
+                r.set_focus(&pid, Some(level), cx)
+            });
+        }
+        true
+    }
+
+    /// Fill: the file you're on across the whole stage, flush with its top-left. Again, back to where you were.
+    pub fn fill(&mut self, cx: &mut Context<Self>) {
+        if let Some(before) = self.before_fit.take() {
+            self.camera = before;
+            return cx.notify();
+        }
+        let Some(f) = self.active(cx) else { return };
+        let (sw, _) = self.stage_size();
+        let (file, before) = (&self.files[f], self.camera);
+        let s = sw / file.w;
+        self.camera = Camera { s, tx: -file.x * s, ty: -file.y * s };
+        self.before_fit = Some(before);
+        self.engaged = true;
+        cx.notify();
+    }
+
     /// Zooms by `k` about the middle of the stage; `None` frames the level's usual view again.
     pub fn zoom_by(&mut self, k: Option<f32>, cx: &mut Context<Self>) {
         match (k, self.stage) {
@@ -396,24 +451,25 @@ impl DiffCanvas {
         let (mark_review, mark_path) = (self.review.clone(), file.path.clone());
         let details_review = self.review.clone();
         let first = file.sections.iter().find(|pid| !review.is_reviewed(pid)).or(file.sections.first()).cloned();
+        let l = crate::ui::look(cx);
         let header = h_flex()
             .h(r(HEAD))
             .flex_none()
-            .px(r(10.))
+            .pl(r(10.))
+            .pr(r(6.))
             .gap(r(8.))
-            .bg(panel)
+            .bg(l.raised)
             .border_b_1()
-            .border_color(border)
+            .border_color(l.line)
+            .font_family(l.mono.clone())
             .text_size(r(12.))
-            .child(div().flex_none().text_color(if file.core { accent } else { muted }).child(glyph(if file.core { Band::Core } else { Band::UpChanged }, file.changed)))
-            .child(h_flex().flex_1().min_w_0().font_family(theme.mono_font_family.clone()).child(div().truncate().text_color(muted).child(dir)).child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name)))
-            .child(div().flex_none().px(r(6.)).rounded_full().border_1().border_color(if file.band == Band::Core { accent } else { border }).text_size(r(10.)).text_color(muted).child(file.band.label().to_uppercase()))
-            .child(if file.changed { h_flex().flex_none().gap(r(4.)).child(div().text_color(ok).child(format!("+{}", file.added))).child(div().text_color(danger).child(format!("−{}", file.removed))).into_any_element() } else { div().flex_none().text_color(muted).child("untouched").into_any_element() })
-            .when(active && with_code, |row| {
-                row.child(Button::new(("viewed", f)).xsmall().icon(IconName::Check).when(read, |b| b.success()).when(!read, |b| b.outline()).tooltip("Mark the whole file viewed").on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
-                    .child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own (enter)").on_click(move |_, _, cx| details_review.update(cx, |r, cx| r.set_level(2, cx))))
-            })
-            .when(!active && read, |row| row.child(div().flex_none().text_color(ok).child("✓")));
+            .child(div().flex_none().size(r(9.)).rounded_full().when(file.changed, |g| g.bg(l.muted)).when(!file.changed, |g| g.border_1().border_color(l.muted)))
+            .child(h_flex().flex_1().min_w_0().child(div().truncate().child(dir)).child(div().flex_none().font_weight(FontWeight::BOLD).child(name)))
+            .child(div().flex_none().px(r(5.)).rounded(px(2.)).border_1().border_color(if file.band == Band::Core { l.text } else { l.line }).text_size(r(10.)).text_color(if file.band == Band::Core { l.text } else { l.muted }).child(file.band.label().to_uppercase()))
+            .child(if file.changed { h_flex().flex_none().gap(r(5.)).child(div().text_color(l.ok).child(format!("+{}", file.added))).child(div().text_color(l.risk).child(format!("−{}", file.removed))).into_any_element() } else { div().flex_none().text_color(l.muted).child("untouched").into_any_element() })
+            .child(div().id(("viewed", f)).font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
+            .when(active && with_code, |row| row.child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or g").on_click(move |_, _, cx| details_review.update(cx, |r, cx| r.set_level(2, cx)))));
+        let _ = (muted, border, accent, ok, danger, panel);
         let body = match pane {
             Some(pane) => div().flex_1().min_h_0().child(pane).into_any_element(),
             None => v_flex().flex_1().items_center().justify_center().text_size(r(22.)).text_color(muted).child(format!("{} section{}", file.sections.len(), if file.sections.len() == 1 { "" } else { "s" })).into_any_element(),
