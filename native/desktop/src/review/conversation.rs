@@ -25,6 +25,9 @@ pub struct ConversationView {
     posting: bool,
     /// Threads you've opened or folded yourself; the rest are open unless resolved or outdated.
     folds: HashMap<String, bool>,
+    /// The thread's scroll, and the item j and k last went to.
+    scroll: ScrollHandle,
+    item: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,7 +46,7 @@ impl ConversationView {
                 }
             }),
         ];
-        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), scroll: ScrollHandle::new(), item: 0, _subscriptions: subscriptions };
         view.load(false, cx);
         // GitHub moves on while you read: ask again every half minute.
         cx.spawn(async move |this, cx| loop {
@@ -54,6 +57,14 @@ impl ConversationView {
         })
         .detach();
         view
+    }
+
+    /// j and k: to the next or previous item of the thread, its top at the top.
+    pub fn step(&mut self, by: i32, cx: &mut Context<Self>) {
+        let last = self.scroll.children_count().saturating_sub(1);
+        self.item = (self.item as i32 + by).clamp(0, last as i32) as usize;
+        self.scroll.scroll_to_item(self.item);
+        cx.notify();
     }
 
     fn load(&mut self, fresh: bool, cx: &mut Context<Self>) {
@@ -445,6 +456,6 @@ impl Render for ConversationView {
             )
             .child(div().pt_4().text_lg().font_weight(FontWeight::SEMIBOLD).child("Status"))
             .child(self.status(&data, cx));
-        div().id("conversation").size_full().overflow_y_scrollbar().child(column).into_any_element()
+        h_flex().size_full().justify_center().items_start().child(column.id("conversation").h_full().overflow_y_scroll().track_scroll(&self.scroll)).into_any_element()
     }
 }

@@ -214,6 +214,7 @@ impl ReviewView {
                         }
                         this.tracing = false;
                         this.seen = focus;
+                        this.save_trail(cx);
                     }
                     _ => {}
                 }
@@ -246,6 +247,14 @@ impl ReviewView {
         })
         .detach();
         let seen = review.read(cx).focus.clone();
+        // Last sitting's trail: where you ended is one step back.
+        let mut back: Vec<String> = Vec::new();
+        if let Some(saved) = Self::trail_file(&review.read(cx).id).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
+            back = saved["back"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            if let Some(at) = saved["at"].as_str().filter(|at| *at != seen) {
+                back.push(at.to_string());
+            }
+        }
         let done_cores = Self::cores_done(review.read(cx));
         // How a review greets you: back where you'd started one, or at the entry point of a new one.
         {
@@ -266,7 +275,7 @@ impl ReviewView {
                 .detach();
             }
         }
-        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back: Vec::new(), forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), _subscriptions: subscriptions }
+        Self { review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -371,6 +380,31 @@ impl ReviewView {
                 });
             }
         }
+    }
+
+    /// j and k: along the walk; in Conversation, along the PR's thread.
+    fn walk(&mut self, by: i32, cx: &mut Context<Self>) {
+        if self.review.read(cx).view == "conversation" {
+            return self.conversation.update(cx, |conversation, cx| conversation.step(by, cx));
+        }
+        self.review.update(cx, |r, cx| r.step(by, cx))
+    }
+
+    /// Where this review's trail is kept between sittings; nowhere for a screenshot run.
+    fn trail_file(id: &str) -> Option<std::path::PathBuf> {
+        if std::env::args().any(|a| a == "--shot") {
+            return None;
+        }
+        let home = std::env::var_os("HOME")?;
+        Some(std::path::Path::new(&home).join(".bobby-desktop").join("trails").join(format!("{}.json", id.replace('/', "_"))))
+    }
+
+    fn save_trail(&self, cx: &App) {
+        let Some(file) = Self::trail_file(&self.review.read(cx).id) else { return };
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).ok();
+        }
+        std::fs::write(file, json!({ "back": self.back, "at": self.seen }).to_string()).ok();
     }
 
     /// The arrows, as the view you're in reads them.
@@ -893,8 +927,8 @@ impl Render for ReviewView {
             .size_full()
             .key_context("Review")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.review.update(cx, |r, cx| r.step(1, cx))))
-            .on_action(cx.listener(|this, _: &Prev, _, cx| this.review.update(cx, |r, cx| r.step(-1, cx))))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.walk(1, cx)))
+            .on_action(cx.listener(|this, _: &Prev, _, cx| this.walk(-1, cx)))
             .on_action(cx.listener(|this, _: &Left, _, cx| this.arrow(-1, 0, cx)))
             .on_action(cx.listener(|this, _: &Right, _, cx| this.arrow(1, 0, cx)))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.arrow(0, -1, cx)))

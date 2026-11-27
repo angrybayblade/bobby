@@ -92,7 +92,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Low-signal page collapsed with reasons
 - [x] Why a page is here (outside file viewers)
 - [~] Line selection by click, shift-click, drag; the + on a line
-- [ ] Selection popover (comment, note)
+- [x] Selection popover (comment, note)
 - [~] Per-file layout override
 - [x] Inspector: ⌘-click a name (definition, hover, code)
 - [~] References: ⌘⇧-click
@@ -134,7 +134,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Fill and fit
 - [x] Drag a viewer by its header
 - [x] Group headings (core names, not linked)
-- [ ] History trail persisted per PR
+- [~] History trail persisted per PR
 - [x] Camera glides
 
 ## Conversation (§4.2)
@@ -144,7 +144,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Comment, reply, resolve, reactions
 - [~] Edit and delete own comments; Review changes button
 - [x] Threads fold; code excerpt; View code →
-- [ ] j / k step between items
+- [x] j / k step between items
 - [x] Refreshes every 30 s
 
 ## Flow (§4.3)

@@ -58,6 +58,8 @@ enum Card {
     Outdated(usize, usize),
     /// A note on the file, being written.
     FileNote(Entity<TextareaState>),
+    /// What to do with the lines you've selected: how many they are.
+    Selection(usize),
 }
 
 pub struct CodePane {
@@ -203,7 +205,13 @@ impl CodePane {
             Changed::Marks | Changed::Comments => cx.notify(),
             _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, file_note: None, _subscriptions: vec![subscription] };
+        // Selecting lines offers what to do with them.
+        let selection = cx.subscribe(&diff, |_: &mut Self, _, event: &gpui_kit::component::diff::DiffEvent, cx| {
+            if matches!(event, gpui_kit::component::diff::DiffEvent::SelectionEnded(_) | gpui_kit::component::diff::DiffEvent::SelectionChanged(_)) {
+                cx.notify();
+            }
+        });
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, file_note: None, _subscriptions: vec![subscription, selection] };
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
         if std::env::var_os("BOBBY_SHOT_WHOLE").is_some() {
@@ -551,6 +559,10 @@ impl CodePane {
                 None => add(format!("n:{}", note.id), None, self.sections.values().find(|s| &s.path == path).map(|s| s.key.clone()), Card::Note(note.clone())),
             }
         }
+        if let (None, Some(range)) = (&self.composer, self.diff.read(cx).selected_lines()) {
+            let lines = if range.side() == range.end_side() { range.end().saturating_sub(range.start()) + 1 } else { 2 };
+            add("selection".into(), Some(DiffLinePosition::new(range.path().clone(), range.end_side(), range.end())), None, Card::Selection(lines));
+        }
         if let Some((key, input)) = &self.file_note {
             add("filenote".into(), None, Some(key.clone()), Card::FileNote(input.clone()));
         }
@@ -839,6 +851,27 @@ impl CodePane {
                             .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().icon(IconName::Close).tooltip("Delete note").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_note(&note_id, cx)))),
                     )
                     .child(TextView::markdown(SharedString::from(format!("body:{id}")), note.body.clone()))
+                    .into_any_element()
+            }
+            Card::Selection(lines) => {
+                let on = if *lines > 1 { format!(" on {lines} lines") } else { String::new() };
+                let start = |note: bool, pane: WeakEntity<Self>| {
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        pane.update(cx, |this, cx| {
+                            if let Some(range) = this.diff.read(cx).selected_lines() {
+                                this.compose(&range, note, window, cx);
+                            }
+                        })
+                        .ok();
+                    }
+                };
+                h_flex()
+                    .mx_2()
+                    .my_1()
+                    .gap_2()
+                    .font_family(theme.font_family.clone())
+                    .child(Button::new("sel-comment").xsmall().outline().label(format!("Comment{on}")).tooltip("A draft for your GitHub review (c)").on_click(start(false, pane.clone())))
+                    .child(Button::new("sel-note").xsmall().ghost().label(format!("Private note{on}")).tooltip("Only you see it, never posted (m)").on_click(start(true, pane.clone())))
                     .into_any_element()
             }
             Card::FileNote(input) => {
