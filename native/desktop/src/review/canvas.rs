@@ -102,6 +102,13 @@ pub struct DiffCanvas {
     pairs: Rc<Vec<(String, String, Option<String>)>>,
     /// Each page's file, and its place among the file's pages.
     at: Rc<HashMap<String, (usize, usize)>>,
+    /// Reading the focus from a scroll of the file you're in, a moment after the scroll stops.
+    reading: Option<Task<()>>,
+    /// Where the file you're in had scrolled to last frame: its path, the zoom, and its headings' places down its
+    /// body. A change the canvas didn't make is you scrolling.
+    scrolled: Option<(String, f32, Vec<(usize, i32)>)>,
+    /// Till when a change in scroll is the canvas's own doing: it just scrolled a viewer to a page.
+    quiet: Option<std::time::Instant>,
     /// A heading over each group of files: where it sits in the world, and what it says.
     headings: Vec<(f32, String)>,
     panes: HashMap<String, Entity<CodePane>>,
@@ -149,7 +156,10 @@ impl DiffCanvas {
                 }
                 Changed::Focus => {
                     this.engaged = true;
-                    this.track(cx);
+                    // Reading on in a file moves the focus, not the camera.
+                    if !review.read(cx).from_code {
+                        this.track(cx);
+                    }
                     this.follow(cx);
                 }
                 Changed::Level => {
@@ -168,6 +178,9 @@ impl DiffCanvas {
             links: Vec::new(),
             pairs: Default::default(),
             at: Default::default(),
+            reading: None,
+            scrolled: None,
+            quiet: None,
             headings: Vec::new(),
             panes: HashMap::new(),
             camera: Camera { tx: 0., ty: 0., s: 1. },
@@ -474,6 +487,7 @@ impl DiffCanvas {
                 }
             }
             self.revealed.insert(self.files[f].path.clone(), pid.clone());
+            self.quiet = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
             pane.update(cx, |pane, cx| pane.reveal(&pid, cx));
         }
     }
@@ -731,6 +745,50 @@ impl DiffCanvas {
         frame.into_any_element()
     }
 
+    /// Scrolling the file you're in moves the focus to the page you're reading, 90 ms after the scroll stops
+    /// (native/WEBAPP.md §4.1.7): the last page whose heading is at or above a third of the way down.
+    fn read_soon(&mut self, cx: &mut Context<Self>) {
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(90)).await;
+            this.update(cx, |this, cx| this.read_focus(cx)).ok();
+        }));
+    }
+
+    /// Tells a scroll of the file you're in from where its headings were drawn last frame (the wheel itself is
+    /// the code's own, never heard out here): moved, and not by the canvas, it reads the page you're on soon.
+    fn watch_scroll(&mut self, active: Option<usize>, cx: &mut Context<Self>) {
+        let now = active.filter(|_| self.engaged).and_then(|f| {
+            let pane = self.panes.get(&self.files[f].path)?;
+            let drawn = pane.read(cx).drawn.borrow();
+            let top = drawn.body.top();
+            let s = self.camera.s;
+            Some((self.files[f].path.clone(), s, drawn.heads.iter().map(|(i, b)| (*i, (f32::from(b.top() - top) / s).round() as i32)).collect::<Vec<_>>()))
+        });
+        let moved = match (&self.scrolled, &now) {
+            (Some((path, s, heads)), Some((now_path, now_s, now_heads))) => path == now_path && s == now_s && heads != now_heads,
+            _ => false,
+        };
+        let quiet = self.glide.is_some() || self.quiet.is_some_and(|until| std::time::Instant::now() < until);
+        self.scrolled = now;
+        if moved && !quiet {
+            self.read_soon(cx);
+        }
+    }
+
+    fn read_focus(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.active(cx) else { return };
+        let file = &self.files[f];
+        let Some(pane) = self.panes.get(&file.path) else { return };
+        let Some(i) = pane.read(cx).drawn.borrow_mut().reading(file.sections.len()) else { return };
+        let pid = file.sections[i].clone();
+        self.revealed.insert(file.path.clone(), pid.clone());
+        self.review.update(cx, |r, cx| {
+            if r.focus != pid {
+                r.focus_from_code(&pid, cx)
+            }
+        });
+    }
+
     fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(window.line_height());
         if event.modifiers.platform || event.modifiers.control {
@@ -926,6 +984,7 @@ impl Render for DiffCanvas {
         }
         let active = self.active(cx);
         let (sw, sh) = self.stage_size();
+        self.watch_scroll(active, cx);
         let heading_fg = crate::ui::look(cx).faint;
         let level = self.review.read(cx).level;
         let related: HashSet<usize> = active.map_or_else(HashSet::new, |a| self.links.iter().filter(|(x, y)| *x == a || *y == a).map(|(x, y)| if *x == a { *y } else { *x }).collect());
