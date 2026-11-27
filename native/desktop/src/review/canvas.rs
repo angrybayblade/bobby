@@ -113,6 +113,10 @@ pub struct DiffCanvas {
     before_fit: Option<Camera>,
     /// Counts the camera's moves: none yet means the first frame of a stage, which doesn't glide.
     moves: usize,
+    /// How many viewers' code was first drawn this frame, and whether more are waiting their turn: a file's first
+    /// drawing reads and colours its code, and a stage full of them at once is a frame you'd see.
+    fresh: usize,
+    waiting: bool,
     /// A glide under way: from, to, and when it set off.
     glide: Option<(Camera, Camera, std::time::Instant)>,
     /// Viewers you've dragged somewhere: where, in the world. Kept while the review is open.
@@ -166,6 +170,8 @@ impl DiffCanvas {
             before_fit: None,
             moves: 0,
             glide: None,
+            fresh: 0,
+            waiting: false,
             placed: HashMap::new(),
             moving: None,
             revealed: HashMap::new(),
@@ -545,10 +551,20 @@ impl DiffCanvas {
         let (x, y, w, h) = self.on_stage(f);
         let s = self.camera.s;
         let with_code = s >= MIN_CODE;
-        let pane = with_code.then(|| {
-            let (path, sections, review) = (self.files[f].path.clone(), self.files[f].sections.clone(), self.review.clone());
-            self.panes.entry(path).or_insert_with(|| cx.new(|cx| CodePane::new(review, sections, cx).in_file())).clone()
-        });
+        // The file you're in is drawn at once; of the others, two new ones a frame, the rest in miniature till then.
+        let pane = match self.panes.get(&self.files[f].path) {
+            _ if !with_code => None,
+            Some(pane) => Some(pane.clone()),
+            None if !active && self.fresh >= 2 => {
+                self.waiting = true;
+                None
+            }
+            None => {
+                self.fresh += 1;
+                let (path, sections, review) = (self.files[f].path.clone(), self.files[f].sections.clone(), self.review.clone());
+                Some(self.panes.entry(path).or_insert_with(|| cx.new(|cx| CodePane::new(review, sections, cx).in_file())).clone())
+            }
+        };
         let review = self.review.read(cx);
         let file = &self.files[f];
         let theme = cx.theme();
@@ -799,7 +815,11 @@ impl Render for DiffCanvas {
                 x < sw && x + w > 0. && y < sh && y + h > 0.
             })
             .collect();
+        (self.fresh, self.waiting) = (0, false);
         let viewers: Vec<AnyElement> = visible.into_iter().map(|f| self.viewer(f, Some(f) == active && self.engaged, related.contains(&f), cx)).collect();
+        if self.waiting {
+            window.request_animation_frame();
+        }
         let active_rect = active.filter(|_| self.engaged).map(|f| self.on_stage(f));
         div()
             .id("canvas")
