@@ -86,6 +86,8 @@ pub struct DiffCanvas {
     files: Vec<FileBox>,
     /// Ties between files (from, to), with the label of the first edge that makes each.
     links: Vec<(usize, usize, Option<String>)>,
+    /// A heading over each group of files: where it sits in the world, and what it says.
+    headings: Vec<(f32, String)>,
     panes: HashMap<String, Entity<CodePane>>,
     camera: Camera,
     /// Where the stage is in the window; nothing until it's first drawn.
@@ -134,6 +136,7 @@ impl DiffCanvas {
             review,
             files: Vec::new(),
             links: Vec::new(),
+            headings: Vec::new(),
             panes: HashMap::new(),
             camera: Camera { tx: 0., ty: 0., s: 1. },
             stage: None,
@@ -241,11 +244,31 @@ impl DiffCanvas {
             files[f].x = placed.rank[i] as f32 * (w + GX);
             files[f].y = placed.y[i] + TOP;
         }
+        // A heading over each group: the cores whose changes are in it, or that nothing links its files.
+        let mut headings = Vec::new();
+        for (top, linked, members) in &placed.groups {
+            if !*linked {
+                headings.push((*top, "Not linked to other files".to_string()));
+                continue;
+            }
+            let mut cores: Vec<usize> = members.iter().flat_map(|&i| files[by[i]].sections.iter()).filter_map(|pid| review.get(pid)).filter(|p| p.pl.band == Band::Core).map(|p| p.ci).collect();
+            cores.sort();
+            cores.dedup();
+            if cores.is_empty() {
+                continue;
+            }
+            let mut text = cores.iter().take(3).map(|ci| format!("core {} · {}", ci + 1, review.graph.cores[*ci].title)).collect::<Vec<_>>().join("   ·   ");
+            if cores.len() > 3 {
+                text.push_str(&format!("   +{}", cores.len() - 3));
+            }
+            headings.push((*top, text));
+        }
         let paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         self.panes.retain(|path, _| paths.contains(path.as_str()));
         let pages: Vec<(String, Vec<String>)> = files.iter().map(|f| (f.path.clone(), f.sections.clone())).collect();
         self.files = files;
         self.links = links;
+        self.headings = headings;
         self.framed = false;
         for (path, sections) in pages {
             if let Some(pane) = self.panes.get(&path) {
@@ -312,7 +335,7 @@ impl DiffCanvas {
         let review = self.review.read(cx);
         let focus = review.focus.clone();
         let (up, down) = review.neighbours(&focus);
-        let mut reveal: Vec<String> = vec![focus];
+        let mut reveal: Vec<String> = if review.from_code { Vec::new() } else { vec![focus] };
         reveal.extend(up.iter().map(|e| review.canonical(&e.from)));
         reveal.extend(down.iter().map(|e| review.canonical(&e.to)));
         for pid in reveal {
@@ -548,6 +571,7 @@ impl Render for DiffCanvas {
         let (sw, sh) = self.stage_size();
         let theme = cx.theme();
         let (line, hot, label_bg, label_fg, border) = (theme.border, theme.muted_foreground, theme.background, theme.muted_foreground, theme.border);
+        let heading_fg = crate::ui::look(cx).faint;
         let level = self.review.read(cx).level;
         let related: HashSet<usize> = active.map_or_else(HashSet::new, |a| self.links.iter().filter(|(x, y, _)| *x == a || *y == a).map(|(x, y, _)| if *x == a { *y } else { *x }).collect());
         // Edges: from a file's right side to the next file's left, at the height of their headers; two files of
@@ -669,6 +693,9 @@ impl Render for DiffCanvas {
                 }),
             )
             .child(wires)
+            .children(self.headings.iter().map(|(top, text)| {
+                div().absolute().left(px(4. * c.s + c.tx)).top(px(*top * c.s + c.ty + 6. * c.s)).whitespace_nowrap().text_size(px((11. * c.s).max(7.))).text_color(heading_fg).child(text.to_uppercase())
+            }))
             .children(viewers)
             .children(labels.into_iter().filter(|_| level < 2).map(|(x, y, label)| {
                 div().absolute().left(px(x - 70.)).top(px(y - 9.)).w(px(140.)).flex().justify_center().child(div().px_1p5().rounded_sm().border_1().border_color(border).bg(label_bg).text_xs().text_color(label_fg).max_w(px(140.)).truncate().child(label))

@@ -592,6 +592,8 @@ enum Run {
     Home,
     Commits,
     Since,
+    /// Another review: its id if the server holds it, else what to ask the server to open.
+    Other(Option<String>, Value, String),
 }
 
 /// ⌘K: every command, core, file and page, searched as you type.
@@ -673,6 +675,23 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                 .collect(),
         ));
     }
+    {
+        let r = review.read(cx);
+        groups.push((
+            "Reviews",
+            r.recents
+                .iter()
+                .map(|x| {
+                    let local = x.kind == "local";
+                    let title = if local { format!("⎇ {}", x.branch.clone().unwrap_or_default()) } else { format!("#{} {}", x.number, x.title) };
+                    let progress = x.progress.as_ref().map(|p| format!(" · {}/{} reviewed", p.done, p.total)).unwrap_or_default();
+                    let sub = if local { format!("local · {} vs {}", x.repo, x.base_ref.clone().unwrap_or_default()) } else { format!("{}/{} · {}{progress}{}", x.owner, x.repo, x.author.clone().unwrap_or_default(), if x.open { " · open" } else { "" }) };
+                    let body = if local { json!({ "repo": x.repo_dir, "base": x.base_ref }) } else { json!({ "arg": x.arg, "repo": x.repo_dir }) };
+                    (title.clone(), sub, Run::Other(x.open.then(|| x.id.clone()), body, title))
+                })
+                .collect(),
+        ));
+    }
     let runs: std::rc::Rc<Vec<Vec<Run>>> = std::rc::Rc::new(groups.iter().map(|g| g.1.iter().map(|x| x.2.clone()).collect()).collect());
     let groups = std::rc::Rc::new(groups);
     let first = Cell::new(true);
@@ -683,7 +702,7 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
         let (state, groups, runs, review, bobby) = (state.clone(), groups.clone(), runs.clone(), review.clone(), bobby.clone());
         dialog.close_button(false).w(px(680.)).p_0().content(move |content, _, _| {
             let (runs, review, bobby) = (runs.clone(), review.clone(), bobby.clone());
-            let mut command = Command::new(&state).bordered(false).placeholder("Search commands, cores, files, pages…").max_h(px(520.));
+            let mut command = Command::new(&state).bordered(false).placeholder("Search commands, cores, files, pages, PRs…").max_h(px(520.));
             for (name, items) in groups.iter() {
                 command = command.group(CommandGroup::new().label(*name).items(items.iter().map(|(title, sub, _)| {
                     let (title, sub) = (title.clone(), sub.clone());
@@ -715,6 +734,14 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                             r.set_focus(&pid, Some(1), cx)
                         }
                     }),
+                    Run::Other(id, body, title) => {
+                        bobby
+                            .update(cx, |bobby, cx| match id {
+                                Some(id) => bobby.open_id(id, title, window, cx),
+                                None => bobby.open(body, format!("Opening {title}…"), window, cx),
+                            })
+                            .ok();
+                    }
                     Run::Commits => {
                         let (review, bobby) = (review.clone(), bobby.clone());
                         window.defer(cx, move |window, cx| Commits::open(review, bobby, window, cx));

@@ -818,6 +818,19 @@ impl Render for CodePane {
                 }
             })
             .on_add_annotation(cx.listener(|this, range: &DiffLineRange, window, cx| this.compose(range, false, window, cx)))
+            // Reading a section makes it the one you're on.
+            .on_line_click({
+                let (sections, review) = (self.sections.clone(), self.review.clone());
+                move |position, _, _, cx| {
+                    if let Some(pid) = sections.get(position.path()).map(|s| s.pid.clone()) {
+                        review.update(cx, |r, cx| {
+                            if r.focus != pid {
+                                r.focus_from_code(&pid, cx)
+                            }
+                        });
+                    }
+                }
+            })
             .render_header(move |file, _, cx| {
                 let Some(section) = sections.get(file.path()).cloned() else { return div().into_any_element() };
                 let model = review.read(cx);

@@ -7,6 +7,8 @@ pub struct Placed {
     pub rank: Vec<usize>,
     /// Each box's top.
     pub y: Vec<f32>,
+    /// The groups, top to bottom: where each starts, whether its boxes are linked, and the boxes.
+    pub groups: Vec<(f32, bool, Vec<usize>)>,
 }
 
 /// `n` boxes in preferred order, `edges` between them (from, to), each `h` tall; `gap` between boxes in a column,
@@ -75,6 +77,7 @@ pub fn layered(n: usize, edges: &[(usize, usize)], h: &[f32], gap: f32, comp_gap
     }
     let (mut rank, mut y) = (vec![0usize; n], vec![0f32; n]);
     let mut top = 0f32;
+    let mut groups = Vec::new();
     for ids in comps.iter().filter(|ids| ids.len() > 1) {
         // Column: the longest path from a box nothing leads into.
         let mut left: HashMap<usize, usize> = ids.iter().map(|&a| (a, preds[a].len())).collect();
@@ -146,10 +149,14 @@ pub fn layered(n: usize, edges: &[(usize, usize)], h: &[f32], gap: f32, comp_gap
             y[a] += top - min;
             bottom = bottom.max(y[a] + h[a]);
         }
+        groups.push((top, true, ids.clone()));
         top = bottom + comp_gap;
     }
     // Boxes nothing links to: a grid, three across.
     let singles: Vec<usize> = comps.iter().filter(|ids| ids.len() == 1).map(|ids| ids[0]).collect();
+    if !singles.is_empty() {
+        groups.push((top, false, singles.clone()));
+    }
     for row in singles.chunks(WRAP) {
         let tallest = row.iter().map(|&a| h[a]).fold(0., f32::max);
         for (col, &a) in row.iter().enumerate() {
@@ -158,7 +165,7 @@ pub fn layered(n: usize, edges: &[(usize, usize)], h: &[f32], gap: f32, comp_gap
         }
         top += tallest + gap;
     }
-    Placed { rank, y }
+    Placed { rank, y, groups }
 }
 
 #[cfg(test)]

@@ -33,6 +33,7 @@ pub struct HomeView {
     selected: usize,
     /// Bumped by each filter change; the list load it started waits 400 ms and runs only if it's still the latest.
     typing: usize,
+    focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -58,10 +59,24 @@ impl HomeView {
             search,
             selected: 0,
             typing: 0,
+            focus_handle: cx.focus_handle(),
             _subscriptions: vec![subscription],
         };
         view.load(cx);
         view.load_lists("stale", cx);
+        // GitHub's lists again every three minutes; what you've opened, whenever the window comes back to the front.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(180)).await;
+            if this.update(cx, |this, cx| this.load_lists("", cx)).is_err() {
+                return;
+            }
+        })
+        .detach();
+        view._subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.load(cx);
+            }
+        }));
         view
     }
 
@@ -194,6 +209,14 @@ impl HomeView {
                 None => bobby.open(body, title, window, cx),
             })
             .ok();
+    }
+
+    /// A row's page on GitHub, if it has one.
+    fn url_of(&self, at: RowAt, cx: &App) -> Option<String> {
+        match at {
+            RowAt::Recent(i) => self.recents(cx).get(i).and_then(|r| r.url.clone()),
+            RowAt::Pr(s, i) => self.sections()[s].2.get(i).map(|pr| pr.url.clone()),
+        }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -431,9 +454,19 @@ impl Render for HomeView {
         v_flex()
             .id("home")
             .size_full()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let rows = this.rows(cx).len();
                 match event.keystroke.key.as_str() {
+                    "/" if !this.search.read(cx).focus_handle(cx).is_focused(window) => {
+                        this.search.update(cx, |state, cx| state.focus(window, cx));
+                        cx.stop_propagation();
+                    }
+                    "o" if !this.search.read(cx).focus_handle(cx).is_focused(window) => {
+                        if let Some(url) = this.rows(cx).get(this.selected).and_then(|at| this.url_of(*at, cx)) {
+                            cx.open_url(&url);
+                        }
+                    }
                     "down" if rows > 0 => this.selected = (this.selected + 1).min(rows - 1),
                     "up" => this.selected = this.selected.saturating_sub(1),
                     _ => return,
@@ -470,7 +503,7 @@ impl Render for HomeView {
             )
             .child(div().id("lists").flex_1().min_h_0().w_full().overflow_y_scrollbar().child(list))
             .child(
-                div().w_full().px_6().py_2().border_t_1().border_color(border).text_xs().text_color(muted).child("↑ ↓ move · enter open · paste a PR link to review it"),
+                div().w_full().px_6().py_2().border_t_1().border_color(border).text_xs().text_color(muted).child("/ search or paste a link · ↑ ↓ move · enter open · o on GitHub"),
             )
     }
 }

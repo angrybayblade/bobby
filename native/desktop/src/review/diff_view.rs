@@ -66,9 +66,9 @@ impl DiffView {
         let one = cx.new(|cx| CodePane::new(review.clone(), file, cx));
         one.update(cx, |pane, cx| pane.reveal(&focus, cx));
         let subscription = cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
-            let (walk, file, focus) = {
+            let (walk, file, focus, from_code) = {
                 let r = review.read(cx);
-                (walk_pages(r), file_pages(r), r.focus.clone())
+                (walk_pages(r), file_pages(r), r.focus.clone(), r.from_code)
             };
             match change {
                 Changed::Graph => {
@@ -80,7 +80,9 @@ impl DiffView {
                         if pane.pages() != file.as_slice() {
                             pane.set_pages(file, cx);
                         }
-                        pane.reveal(&focus, cx);
+                        if !from_code {
+                            pane.reveal(&focus, cx);
+                        }
                     });
                 }
                 _ => {}

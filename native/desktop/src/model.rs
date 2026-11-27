@@ -73,6 +73,8 @@ pub struct Review {
     pub commits: Vec<PrCommit>,
     /// What's new since your last review on GitHub, if there's any.
     pub since: Option<Since>,
+    /// The other reviews you've opened, for the palette.
+    pub recents: Vec<Recent>,
     discussion_at: f64,
     saving_position: usize,
     /// What was last deleted, for undoing it.
@@ -81,6 +83,9 @@ pub struct Review {
     pub resume: Option<String>,
     /// Whether the review opened at an entry point (rather than where you left off, or the first page).
     pub at_entry: bool,
+    /// The focus last moved because you clicked into that code: it's already in front of you, so nothing scrolls
+    /// to it.
+    pub from_code: bool,
 }
 
 impl EventEmitter<Changed> for Review {}
@@ -124,11 +129,13 @@ impl Review {
             update: None,
             commits: Vec::new(),
             since: None,
+            recents: Vec::new(),
             discussion_at: 0.,
             saving_position: 0,
             deleted: None,
             resume: None,
             at_entry: false,
+            from_code: false,
         };
         review.ix = review.index();
         review.view = review.setting("view", "diff").to_string();
@@ -427,7 +434,14 @@ impl Review {
 
     // ── Focus, level, the walk ──────────────────────────────────────────────────────────────────────────────────────
 
+    /// The focus follows a click into a page's code.
+    pub fn focus_from_code(&mut self, pid: &str, cx: &mut Context<Self>) {
+        self.set_focus(pid, None, cx);
+        self.from_code = true;
+    }
+
     pub fn set_focus(&mut self, pid: &str, level: Option<u8>, cx: &mut Context<Self>) {
+        self.from_code = false;
         let pid = self.canonical(pid);
         if !self.ix.walk_pos.contains_key(&pid) {
             return;
@@ -753,6 +767,10 @@ impl Review {
         }
         let (client, id, whole) = (self.client.clone(), self.id.clone(), self.graph.pr.commit.is_none());
         cx.spawn(async move |this, cx| {
+            let c = client.clone();
+            if let Ok(home) = cx.background_spawn(async move { c.home() }).await {
+                this.update(cx, |this, _| this.recents = home.recents.into_iter().filter(|r| r.id != this.id).collect()).ok();
+            }
             let (c, i) = (client.clone(), id.clone());
             if let Ok(answer) = cx.background_spawn(async move { c.review::<Commits>(&i, "commits") }).await {
                 this.update(cx, |this, cx| {

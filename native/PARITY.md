@@ -17,10 +17,10 @@ something this list missed; a line is never reworded to pass.
 - [~] Repo and author filters
 - [x] Stale lists first, then fresh; refresh button
 - [~] Arrow keys move, enter opens
-- [ ] `/` focuses the search; `o` opens on GitHub
+- [~] `/` focuses the search; `o` opens on GitHub
 - [ ] Row menu (open, open on GitHub, copy links)
 - [x] Tags: approved, open, draft
-- [ ] Lists refresh every 3 minutes, and recents on window focus
+- [~] Lists refresh every 3 minutes, and recents on window focus
 - [ ] gh setup offer and dialog (install, sign in)
 - [ ] SSH retry card when HTTPS clone fails
 - [x] Build screen with steps, elapsed, back home and try again
@@ -43,7 +43,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Layout switch and level meter
 - [~] Parked thought in the crumb bar
 - [x] Key-hint footer per level and view
-- [ ] Hints fade once learned (settings.hints, hintUses)
+- [~] Hints fade once learned (settings.hints, hintUses)
 - [x] File tree: folders merged, glyphs, level tags, counts, current file
 - [~] File tree: filter, viewed box, side switch, click to focus
 - [~] File tree: folders fold; comment counts; double-click fits the file
@@ -67,7 +67,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Notes dialog: PR notes, add, delete, jump to code notes
 - [~] Park a thought
 - [x] Command palette: commands, cores, files, pages
-- [ ] Command palette: other PRs, recent items first, typed PR links
+- [~] Command palette: other PRs, recent items first, typed PR links
 
 ## Keys (§7)
 - [x] Walk: j k J K n ! F, space
@@ -129,11 +129,11 @@ something this list missed; a line is never reworded to pass.
 - [x] Edges from the active file with labels; faint background edges
 - [ ] Edges anchored at sections, pinned when scrolled out, merged
 - [ ] Current section bar; reviewed sections dimmed
-- [ ] Scroll → focus; follow scrolls related viewers
+- [~] Scroll → focus; follow scrolls related viewers
 - [x] Arrow keys move along the graph
 - [x] Fill and fit
 - [ ] Drag a viewer by its header
-- [ ] Group headings (core names, not linked)
+- [x] Group headings (core names, not linked)
 - [ ] History trail persisted per PR
 - [ ] Camera glides
 

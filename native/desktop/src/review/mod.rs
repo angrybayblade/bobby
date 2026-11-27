@@ -801,6 +801,10 @@ impl ReviewView {
         if !diff {
             hints.retain(|h| h.1 != "fit");
         }
+        // Hidden: only how to find them.
+        if review.setting("hints", "fade") == "never" {
+            hints.clear();
+        }
         hints.extend([(&["?"][..], "all keys"), (&["⌘K"][..], "commands")]);
         h_flex().min_h(px(36.)).flex_none().px(px(20.)).gap(px(18.)).border_t_1().border_color(l.line_soft).text_size(px(12.)).text_color(l.faint).overflow_hidden().children(hints.into_iter().map(|(keys, what)| {
             h_flex().flex_none().gap(px(4.)).children(keys.iter().map(|key| kbd(*key, &l))).child(div().pl(px(2.)).child(what))
