@@ -14,11 +14,11 @@ something this list missed; a line is never reworded to pass.
 - [x] Recents with progress, drafts, last opened
 - [x] GitHub lists: review requested, mine, all, with counts and empty texts
 - [x] Search box filters, and opens a pasted PR link or owner/repo#n
-- [~] Repo and author filters
+- [x] Repo and author filters
 - [x] Stale lists first, then fresh; refresh button
 - [x] Arrow keys move, enter opens
 - [~] `/` focuses the search; `o` opens on GitHub
-- [~] Row menu (open, open on GitHub, copy links)
+- [x] Row menu (open, open on GitHub, copy links)
 - [x] Tags: approved, open, draft
 - [~] Lists refresh every 3 minutes, and recents on window focus
 - [~] gh setup offer and dialog (install, sign in)
@@ -165,7 +165,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Click neighbour, orbit dot, focus card
 
 ## Other (§8)
-- [~] Commits picker and commit-range reviews
+- [x] Commits picker and commit-range reviews
 - [x] "Since your last review"
 - [~] Stacks: crumb, dialog, define, retarget, notes on code
 - [x] Viewed files sent to GitHub
