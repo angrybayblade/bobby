@@ -469,7 +469,10 @@ impl ConversationView {
         let me = review.me.clone();
         let event = |glyph: &'static str, colour: Hsla, text: String| h_flex().gap_2().pl(px(8.)).text_sm().child(div().w(px(16.)).text_color(colour).child(glyph)).child(div().text_color(muted).child(text));
         if let Row::Title = row {
-            return h_flex().gap_2().items_baseline().child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(pr.title.clone())).child(div().text_2xl().text_color(muted).child(format!("#{}", pr.number))).into_any_element();
+            // One text, so a long title wraps with its number after it.
+            let text = format!("{}  #{}", pr.title, pr.number);
+            let number = pr.title.len() + 2..text.len();
+            return div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(StyledText::new(text).with_highlights([(number, HighlightStyle { color: Some(muted), font_weight: Some(FontWeight::NORMAL), ..Default::default() })])).into_any_element();
         }
         if let Row::Waiting = row {
             let text = match &self.error {
