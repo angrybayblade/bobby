@@ -1,0 +1,221 @@
+//! Lens: the page you're on in the middle, what it relies on to its left, what it affects to its right, and
+//! nothing else of the graph (native/WEBAPP.md §4.5).
+use super::code::{glyph, CodePane};
+use crate::api::{Band, GEdge, GNode};
+use crate::model::{Changed, Review};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+pub struct LensView {
+    review: Entity<Review>,
+    page: Entity<CodePane>,
+    _subscription: Subscription,
+}
+
+impl LensView {
+    pub fn new(review: Entity<Review>, cx: &mut Context<Self>) -> Self {
+        let focus = review.read(cx).focus.clone();
+        let page = cx.new(|cx| CodePane::new(review.clone(), vec![focus], cx));
+        let subscription = cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
+            if matches!(change, Changed::Focus | Changed::Graph) {
+                let focus = review.read(cx).focus.clone();
+                this.page.update(cx, |page, cx| page.set_pages(vec![focus], cx));
+            }
+            cx.notify();
+        });
+        Self { review, page, _subscription: subscription }
+    }
+
+    /// The overview: what the PR does, and a card per core.
+    fn planets(&self, cx: &App) -> AnyElement {
+        let review = self.review.read(cx);
+        let theme = cx.theme();
+        let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.link, theme.list_hover, theme.green);
+        let here = review.get(&review.focus).map(|p| p.ci);
+        let cards = (0..review.graph.cores.len()).filter(|ci| review.core_progress(*ci).1 > 0).map(|ci| {
+            let core = &review.graph.cores[ci];
+            let pages: Vec<&String> = review.ix.walk.iter().filter(|p| review.get(p).is_some_and(|x| x.ci == ci)).collect();
+            let model = self.review.clone();
+            v_flex()
+                .id(("core", ci))
+                .w(px(280.))
+                .gap_1()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(if here == Some(ci) { accent } else { border })
+                .cursor_pointer()
+                .hover(|card| card.bg(hover))
+                .on_click(move |_, _, cx| {
+                    model.update(cx, |r, cx| {
+                        let pages: Vec<String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| x.ci == ci)).cloned().collect();
+                        if let Some(page) = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first()).cloned() {
+                            r.set_focus(&page, Some(1), cx);
+                        }
+                    })
+                })
+                .child(h_flex().gap_2().child(div().text_xs().text_color(muted).child((ci + 1).to_string())).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(core.title.clone())))
+                .child(div().h(px(36.)).overflow_hidden().text_sm().text_color(muted).child(core.summary.clone()))
+                .child(h_flex().gap_1().flex_wrap().children(pages.iter().map(|p| div().size(px(7.)).rounded_full().bg(if review.is_reviewed(p) { ok } else { border }))))
+        });
+        v_flex()
+            .p_8()
+            .gap_6()
+            .items_center()
+            .child(v_flex().max_w(px(640.)).gap_1().items_center().child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("WHAT THIS PR DOES")).child(div().text_lg().child(review.graph.intent.clone())))
+            .child(h_flex().max_w(px(1180.)).gap_3().flex_wrap().justify_center().children(cards))
+            .into_any_element()
+    }
+
+    fn neighbour(&self, edge: &GEdge, upstream: bool, cx: &App) -> Option<AnyElement> {
+        let review = self.review.read(cx);
+        let theme = cx.theme();
+        let (muted, border, hover, ok) = (theme.muted_foreground, theme.border, theme.list_hover, theme.green);
+        let pid = if upstream { &edge.from } else { &edge.to };
+        let placed = review.get(pid)?;
+        let change = review.node_of(pid).is_some_and(GNode::is_change);
+        let reviewed = review.is_reviewed(pid);
+        let (model, target) = (self.review.clone(), pid.clone());
+        Some(
+            v_flex()
+                .id(SharedString::from(format!("nb:{pid}")))
+                .w_full()
+                .max_w(px(320.))
+                .gap_0p5()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(border)
+                .when(reviewed, |card| card.opacity(0.55))
+                .cursor_pointer()
+                .hover(|card| card.bg(hover))
+                .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_focus(&target, None, cx)))
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_sm()
+                        .child(div().text_xs().text_color(muted).child(glyph(placed.pl.band, change)))
+                        .child(div().flex_1().min_w_0().truncate().child(placed.pl.title.clone()))
+                        .when(reviewed, |row| row.child(div().text_color(ok).child("✓")))
+                        .when(placed.pl.repeat_of.is_some(), |row| row.child(div().text_color(muted).child("↺"))),
+                )
+                .when(review.level < 2, |card| card.child(div().h(px(34.)).overflow_hidden().text_xs().text_color(muted).child(placed.pl.why.clone())))
+                .children(edge.label.clone().filter(|l| !l.is_empty() && review.level < 2).map(|l| div().text_xs().text_color(theme.link).child(l)))
+                .into_any_element(),
+        )
+    }
+
+    fn side(&self, heading: &'static str, empty: &'static str, edges: Vec<&GEdge>, upstream: bool, cx: &App) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let cards: Vec<AnyElement> = edges.into_iter().filter_map(|e| self.neighbour(e, upstream, cx)).collect();
+        v_flex()
+            .w(px(300.))
+            .flex_none()
+            .gap_2()
+            .when(upstream, |side| side.items_end())
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(heading.to_uppercase()))
+            .when(cards.is_empty(), |side| side.child(div().text_sm().text_color(muted).child(empty)))
+            .children(cards)
+    }
+
+    /// A dot per placement of the core, in band order: where the focus sits among them.
+    fn orbit(&self, ci: usize, cx: &App) -> Div {
+        let review = self.review.read(cx);
+        let theme = cx.theme();
+        let (muted, accent) = (theme.muted_foreground, theme.link);
+        let core = &review.graph.cores[ci];
+        let mut orbit = h_flex().gap_1p5().justify_center().child(div().max_w(px(320.)).truncate().text_xs().text_color(muted).child(core.title.clone()));
+        for pl in review.core_placements(core) {
+            let pid = review.canonical(&pl.id);
+            let change = review.node_of(&pl.id).is_some_and(GNode::is_change);
+            let current = pid == review.focus;
+            let model = self.review.clone();
+            orbit = orbit.child(
+                div()
+                    .id(SharedString::from(format!("dot:{}", pl.id)))
+                    .size(px(9.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if current { accent } else { muted })
+                    .when(change || current, |dot| dot.bg(if current { accent } else { muted }))
+                    .when(review.is_reviewed(&pid), |dot| dot.opacity(0.35))
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_focus(&pid, None, cx))),
+            );
+        }
+        orbit
+    }
+}
+
+impl Render for LensView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let review = self.review.read(cx);
+        let theme = cx.theme();
+        let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.link);
+        let Some(placed) = review.get(&review.focus).filter(|_| review.level > 0) else {
+            return if review.level == 2 { div().size_full().child(self.page.clone()).into_any_element() } else { div().id("planets").size_full().overflow_y_scrollbar().child(self.planets(cx)).into_any_element() };
+        };
+        let (up, down) = review.neighbours(&review.focus);
+        let change = review.node_of(&review.focus).is_some_and(GNode::is_change);
+        let paged = review.level == 2;
+        let meta = match review.node_of(&review.focus) {
+            Some(GNode::Context { location, .. }) => format!("{}:{} · untouched", location.path, location.line),
+            Some(node) => {
+                let (a, d) = review.stat(&review.focus);
+                format!("{} · +{a} −{d}", node.path())
+            }
+            None => String::new(),
+        };
+        let model = self.review.clone();
+        let centre = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap_2()
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(format!("{} · CORE {}/{}", placed.pl.band.text().to_uppercase(), placed.ci + 1, review.graph.cores.len())))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded_md()
+                    .border_2()
+                    .border_color(if placed.pl.band == Band::Core { accent } else { border })
+                    .child(
+                        v_flex()
+                            .id("focus-card")
+                            .gap_1()
+                            .px_4()
+                            .py_3()
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_level(2, cx)))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().text_color(if placed.pl.band == Band::Core { accent } else { muted }).child(glyph(placed.pl.band, change)))
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(placed.pl.title.clone()))
+                                    .when(review.is_reviewed(&review.focus), |row| row.child(div().text_color(theme.green).child("✓"))),
+                            )
+                            .child(div().text_sm().text_color(muted).child(if paged { meta } else { placed.pl.why.clone() })),
+                    )
+                    .when(!paged, |card| card.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.page.clone()))),
+            );
+        let ring = h_flex()
+            .w_full()
+            .when(!paged, |ring| ring.flex_1().min_h_0())
+            .items_start()
+            .gap_6()
+            .px_6()
+            .pt_4()
+            .child(self.side("relies on", "nothing upstream in this core", up, true, cx).when(!paged, |s| s.pt_8()))
+            .child(centre)
+            .child(self.side("affects", "nothing downstream in this core", down, false, cx).when(!paged, |s| s.pt_8()));
+        v_flex()
+            .size_full()
+            .child(ring)
+            .child(div().flex_none().py_2().child(self.orbit(placed.ci, cx)))
+            .when(paged, |lens| lens.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.page.clone())))
+            .into_any_element()
+    }
+}

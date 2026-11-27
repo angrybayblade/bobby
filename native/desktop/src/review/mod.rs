@@ -2,6 +2,7 @@
 pub mod code;
 mod dialogs;
 mod diff_view;
+mod lens;
 mod outline;
 
 use crate::api::{Band, GNode};
@@ -9,6 +10,7 @@ use crate::app::Bobby;
 use crate::model::{Changed, Review, DONE, LEVELS, LOW};
 use code::glyph;
 use diff_view::DiffView;
+use lens::LensView;
 use outline::OutlineView;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -80,6 +82,7 @@ pub struct ReviewView {
     bobby: WeakEntity<Bobby>,
     diff: Entity<DiffView>,
     outline: Entity<OutlineView>,
+    lens: Entity<LensView>,
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
     toast: Option<(usize, String)>,
@@ -91,6 +94,7 @@ impl ReviewView {
     pub fn new(review: Entity<Review>, bobby: WeakEntity<Bobby>, act: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffView::new(review.clone(), cx));
         let outline = cx.new(|cx| OutlineView::new(review.clone(), cx));
+        let lens = cx.new(|cx| LensView::new(review.clone(), cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -117,7 +121,7 @@ impl ReviewView {
                 _ => dialogs::open_help(window, cx),
             });
         }
-        Self { review, bobby, diff, outline, filter, focus_handle, toast: None, toasts: 0, _subscriptions: subscriptions }
+        Self { review, bobby, diff, outline, lens, filter, focus_handle, toast: None, toasts: 0, _subscriptions: subscriptions }
     }
 
     /// Shows a line of text in the corner for a few seconds.
@@ -412,6 +416,7 @@ impl Render for ReviewView {
         let view = match review.view.as_str() {
             "diff" => self.diff.clone().into_any_element(),
             "outline" => self.outline.clone().into_any_element(),
+            "lens" => self.lens.clone().into_any_element(),
             other => code::empty(format!("The {other} view isn't built yet."), cx).into_any_element(),
         };
         let review = self.review.clone();
