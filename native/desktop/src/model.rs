@@ -556,6 +556,129 @@ impl Review {
         cx.notify();
     }
 
+    /// GitHub's review comments as threads, oldest first: each a root comment and its replies.
+    pub fn threads(&self) -> Vec<Vec<&GDiscussion>> {
+        let mut comments: Vec<&GDiscussion> = self.graph.discussion.iter().collect();
+        comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        let ids: HashSet<&str> = comments.iter().map(|c| c.id.as_str()).collect();
+        let mut threads: Vec<Vec<&GDiscussion>> = Vec::new();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        for c in comments {
+            let root = c.reply_to.as_deref().filter(|r| ids.contains(r)).unwrap_or(&c.id);
+            match at.get(root) {
+                Some(i) => threads[*i].push(c),
+                None => {
+                    at.insert(root, threads.len());
+                    threads.push(vec![c]);
+                }
+            }
+        }
+        threads
+    }
+
+    /// Runs a write on the background, then `then` with its answer; a failure is said as "`what`: why".
+    fn write<T: serde::de::DeserializeOwned + Send + 'static>(
+        &mut self,
+        what: &'static str,
+        route: &'static str,
+        body: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let sent = cx.background_spawn(async move { client.send::<T>(&id, route, body) }).await;
+            this.update(cx, |this, cx| match sent {
+                Ok(answer) => then(this, answer, cx),
+                Err(error) => cx.emit(Changed::Toast(format!("{what}: {error}"))),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves a draft comment (or, with `wip`, an unfinished one) for the review you'll submit.
+    pub fn add_draft(&mut self, draft: Comment, cx: &mut Context<Self>) {
+        let body = serde_json::to_value(&draft).unwrap_or_default();
+        self.write("Not saved", "comment", body, cx, |this, saved: Comment, cx| {
+            this.state.comments.push(saved);
+            cx.emit(Changed::Comments);
+            cx.notify();
+        });
+    }
+
+    pub fn delete_draft(&mut self, draft: &str, cx: &mut Context<Self>) {
+        self.state.comments.retain(|c| c.id != draft);
+        cx.emit(Changed::Comments);
+        cx.notify();
+        let (client, id, route) = (self.client.clone(), self.id.clone(), format!("comment/{draft}"));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = cx.background_spawn(async move { client.remove(&id, &route) }).await {
+                this.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Not deleted: {error}")))).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Adds a private note: on lines (path, line, side), on a file (path), or on the PR (neither).
+    pub fn add_note(&mut self, note: Value, cx: &mut Context<Self>) {
+        self.write("Not saved", "notes", note, cx, |this, saved: PrivateNote, cx| {
+            this.state.notes.push(saved);
+            cx.emit(Changed::Comments);
+            cx.notify();
+        });
+    }
+
+    pub fn delete_note(&mut self, note: &str, cx: &mut Context<Self>) {
+        self.state.notes.retain(|n| n.id != note);
+        cx.emit(Changed::Comments);
+        cx.notify();
+        let (client, id, route) = (self.client.clone(), self.id.clone(), format!("notes/{note}"));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = cx.background_spawn(async move { client.remove(&id, &route) }).await {
+                this.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Not deleted: {error}")))).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Replies in a thread on GitHub, at once.
+    pub fn reply(&mut self, root: &str, body: String, cx: &mut Context<Self>) {
+        self.write("Couldn't post the reply", "conversation/reply", json!({ "body": body, "to": root }), cx, |this, _: Value, cx| this.reread_discussion(cx));
+    }
+
+    pub fn resolve(&mut self, thread: &str, resolved: bool, cx: &mut Context<Self>) {
+        let what = if resolved { "Couldn't resolve it" } else { "Couldn't unresolve it" };
+        self.write(what, "thread", json!({ "thread": thread, "resolved": resolved }), cx, |this, d: Discussion, cx| this.set_discussion(d.comments, d.outdated, cx));
+    }
+
+    /// Adds your reaction to a comment, or takes it back.
+    pub fn react(&mut self, subject: String, content: String, on: bool, cx: &mut Context<Self>) {
+        #[derive(serde::Deserialize)]
+        struct Reacted {
+            #[serde(default)]
+            reactions: Vec<Reaction>,
+        }
+        let node = subject.clone();
+        self.write("Couldn't react", "react", json!({ "subject": subject, "content": content, "on": on }), cx, move |this, r: Reacted, cx| {
+            if let Some(c) = Arc::make_mut(&mut this.graph).discussion.iter_mut().find(|c| c.node.as_deref() == Some(&node)) {
+                c.reactions = r.reactions;
+            }
+            cx.emit(Changed::Comments);
+            cx.notify();
+        });
+    }
+
+    pub fn reread_discussion(&mut self, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            if let Ok(d) = cx.background_spawn(async move { client.review::<Discussion>(&id, "discussion") }).await {
+                this.update(cx, |this, cx| this.set_discussion(d.comments, d.outdated, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     // ── Keeping current ─────────────────────────────────────────────────────────────────────────────────────────────
 
     /// Asks the server how the review stands every ten seconds, which also keeps the server holding it.

@@ -1,10 +1,13 @@
 //! The shared code page: pages of the walk as sections of one diff viewer, each under a header that says what it
 //! is and why it's here (native/WEBAPP.md §5). Views differ in which pages they hand it.
-use crate::api::{Band, GNode};
+use crate::api::{ago, Band, Comment, GDiscussion, GNode, PrivateNote};
 use crate::model::{Changed, Review, LOW};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffFile, DiffHunkSeparator, DiffMode, DiffState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffFile, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Selectable as _, Sizable as _};
+use serde_json::json;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -19,13 +22,56 @@ pub struct Section {
     pub path: String,
 }
 
+/// A comment or note being written under a line.
+struct Composer {
+    key: SharedString,
+    side: DiffSide,
+    line: usize,
+    /// A range's first line, when it's more than the one.
+    start: Option<(DiffSide, usize)>,
+    note: bool,
+    input: Entity<TextareaState>,
+    _subscription: Subscription,
+}
+
+/// A reply being written in a GitHub thread.
+struct Reply {
+    root: String,
+    input: Entity<TextareaState>,
+    _subscription: Subscription,
+}
+
+/// What an annotation under a line (or a header) draws.
+#[derive(Clone)]
+enum Card {
+    Why(String),
+    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>> },
+    Draft(Comment),
+    Note(PrivateNote),
+    Composer { note: bool, range: Option<String>, input: Entity<TextareaState> },
+}
+
 pub struct CodePane {
     review: Entity<Review>,
     pids: Vec<String>,
     sections: Rc<HashMap<SharedString, Section>>,
     pub diff: Entity<DiffState>,
+    composer: Option<Composer>,
+    reply: Option<Reply>,
+    /// Threads you've opened or folded yourself; the rest are open unless resolved.
+    folds: HashMap<String, bool>,
     _subscriptions: Vec<Subscription>,
 }
+
+fn side_of(side: &str) -> DiffSide {
+    if side == "LEFT" { DiffSide::Original } else { DiffSide::Modified }
+}
+
+fn side_name(side: DiffSide) -> &'static str {
+    if side == DiffSide::Original { "LEFT" } else { "RIGHT" }
+}
+
+const REACTIONS: [(&str, &str); 8] = [("THUMBS_UP", "👍"), ("THUMBS_DOWN", "👎"), ("LAUGH", "😄"), ("HOORAY", "🎉"), ("CONFUSED", "😕"), ("HEART", "❤️"), ("ROCKET", "🚀"), ("EYES", "👀")];
 
 pub fn glyph(band: Band, change: bool) -> &'static str {
     match (band, change) {
@@ -96,7 +142,7 @@ impl CodePane {
             Changed::Marks | Changed::Comments => cx.notify(),
             _ => {}
         });
-        Self { review, pids, sections: Rc::new(sections), diff, _subscriptions: vec![subscription] }
+        Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), _subscriptions: vec![subscription] }
     }
 
     fn build(review: &Review, pids: &[String]) -> (HashMap<SharedString, Section>, Vec<DiffFile>, DiffMode) {
@@ -119,6 +165,7 @@ impl CodePane {
         let (sections, files, _) = Self::build(self.review.read(cx), &pids);
         self.pids = pids;
         self.sections = Rc::new(sections);
+        self.composer = None;
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
         cx.notify();
     }
@@ -131,26 +178,363 @@ impl CodePane {
             self.diff.update(cx, |diff, cx| diff.scroll_to_file(&key, cx));
         }
     }
+
+    /// The section showing a line of a file, as the viewer names the line.
+    fn place(&self, path: &str, side: DiffSide, line: u32, cx: &App) -> Option<DiffLinePosition> {
+        let diff = self.diff.read(cx);
+        self.sections.values().filter(|s| s.path == path).map(|s| DiffLinePosition::new(s.key.clone(), side, line as usize)).find(|at| diff.has_line(at))
+    }
+
+    // ── Writing ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// Opens the composer under the last of some lines: for a draft comment, or a private note.
+    fn compose(&mut self, range: &DiffLineRange, note: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder(if note { "A private note: only you see it, and it's never posted to GitHub" } else { "Leave a comment: saved as a draft for your review" }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                this.save(cx);
+            }
+        });
+        let start = (range.start() != range.end() || range.side() != range.end_side()).then(|| (range.side(), range.start()));
+        self.composer = Some(Composer { key: range.path().clone(), side: range.end_side(), line: range.end(), start, note, input, _subscription: subscription });
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(composer) = self.composer.take() else { return };
+        cx.notify();
+        let text = composer.input.read(cx).value().trim().to_string();
+        let Some(section) = self.sections.get(&composer.key).cloned() else { return };
+        if text.is_empty() {
+            return;
+        }
+        // Inline on GitHub only when the lines are the diff's own: a page of unchanged code isn't.
+        let in_diff = self.review.read(cx).node_of(&section.pid).is_none_or(GNode::is_change);
+        let (side, start) = (side_name(composer.side), composer.start);
+        self.review.update(cx, |review, cx| {
+            if composer.note {
+                let mut note = json!({ "body": text, "path": section.path, "line": composer.line, "side": side });
+                if let Some((start_side, start_line)) = start {
+                    note["startLine"] = json!(start_line);
+                    note["startSide"] = json!(side_name(start_side));
+                }
+                review.add_note(note, cx);
+            } else {
+                review.add_draft(
+                    Comment {
+                        path: section.path,
+                        line: composer.line as u32,
+                        side: side.into(),
+                        start_line: start.map(|s| s.1 as u32),
+                        start_side: start.map(|s| side_name(s.0).to_string()),
+                        body: text,
+                        in_diff,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
+        });
+    }
+
+    fn start_reply(&mut self, root: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10).placeholder("Reply…"));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                this.send_reply(cx);
+            }
+        });
+        self.reply = Some(Reply { root, input, _subscription: subscription });
+        cx.notify();
+    }
+
+    fn send_reply(&mut self, cx: &mut Context<Self>) {
+        let Some(reply) = self.reply.take() else { return };
+        cx.notify();
+        let text = reply.input.read(cx).value().trim().to_string();
+        if !text.is_empty() {
+            self.review.update(cx, |review, cx| review.reply(&reply.root, text, cx));
+        }
+    }
+
+    // ── What's under the lines ──────────────────────────────────────────────────────────────────────────────────────
+
+    /// Everything drawn under a line or a header: why a page is here, GitHub's threads, your drafts and notes, and
+    /// what you're writing.
+    fn cards(&self, cx: &App) -> (Vec<DiffAnnotation>, HashMap<SharedString, Card>) {
+        let review = self.review.read(cx);
+        let (mut annotations, mut cards) = (Vec::new(), HashMap::new());
+        let mut add = |id: String, at: Option<DiffLinePosition>, file: Option<SharedString>, card: Card| {
+            let id = SharedString::from(id);
+            match (at, file) {
+                (Some(at), _) => annotations.push(DiffAnnotation::line(id.clone(), at)),
+                (None, Some(file)) => annotations.push(DiffAnnotation::file(id.clone(), file)),
+                _ => return,
+            }
+            cards.insert(id, card);
+        };
+        for file in self.diff.read(cx).files() {
+            let why = self.sections.get(file.path()).and_then(|s| review.get(&s.pid)).map(|p| p.pl.why.clone()).filter(|w| !w.is_empty());
+            if let Some(why) = why {
+                add(format!("why:{}", file.path()), None, Some(file.path().clone()), Card::Why(why));
+            }
+        }
+        for thread in review.threads() {
+            let root = thread[0];
+            let open = self.folds.get(&root.id).copied().unwrap_or(!thread.iter().any(|c| c.resolved));
+            let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
+            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply };
+            if root.file {
+                let key = self.sections.values().find(|s| s.path == root.path).map(|s| s.key.clone());
+                add(format!("t:{}", root.id), None, key, card);
+            } else {
+                add(format!("t:{}", root.id), self.place(&root.path, side_of(&root.side), root.line, cx), None, card);
+            }
+        }
+        for draft in review.state.comments.iter().filter(|c| c.kind.as_deref() != Some("note")) {
+            add(format!("d:{}", draft.id), self.place(&draft.path, side_of(&draft.side), draft.line, cx), None, Card::Draft(draft.clone()));
+        }
+        for note in &review.state.notes {
+            let Some(path) = &note.path else { continue };
+            match note.line {
+                Some(line) => add(format!("n:{}", note.id), self.place(path, side_of(note.side.as_deref().unwrap_or("RIGHT")), line, cx), None, Card::Note(note.clone())),
+                None => add(format!("n:{}", note.id), None, self.sections.values().find(|s| &s.path == path).map(|s| s.key.clone()), Card::Note(note.clone())),
+            }
+        }
+        if let Some(composer) = &self.composer {
+            let range = composer.start.map(|(side, line)| format!("{}L{line}–L{}", if side == DiffSide::Original { "old " } else { "" }, composer.line));
+            add("composer".into(), Some(DiffLinePosition::new(composer.key.clone(), composer.side, composer.line)), None, Card::Composer { note: composer.note, range, input: composer.input.clone() });
+        }
+        (annotations, cards)
+    }
+
+    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<Entity<TextareaState>>, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.muted);
+        let model = review.read(cx);
+        let root = &comments[0];
+        let resolved = comments.iter().any(|c| c.resolved);
+        let fold = {
+            let (pane, id) = (pane.clone(), root.id.clone());
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                pane.update(cx, |this, cx| {
+                    this.folds.insert(id.clone(), !open);
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let tag = |text: &'static str| div().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child(text);
+        let mut card = v_flex().m_2().rounded_md().border_1().border_color(border).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
+        if !open {
+            let preview: String = root.body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+            return card
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("fold:{}", root.id)))
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .cursor_pointer()
+                        .on_click(fold)
+                        .child(img(model.client.avatar(root.avatar.as_deref().unwrap_or(&root.author))).size(px(18.)).rounded_full())
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(root.author.clone()))
+                        .when(resolved, |row| row.child(tag("resolved")))
+                        .child(div().flex_1().min_w_0().truncate().text_color(muted).child(preview))
+                        .when(comments.len() > 1, |row| row.child(div().flex_none().text_xs().text_color(muted).child(format!("{} comments", comments.len())))),
+                )
+                .into_any_element();
+        }
+        for (i, c) in comments.iter().enumerate() {
+            let mut reactions = h_flex().gap_1().flex_wrap();
+            if let (Some(node), false) = (&c.node, c.pending) {
+                for (kind, emoji) in REACTIONS {
+                    let Some(r) = c.reactions.iter().find(|r| r.content == kind) else { continue };
+                    let (review, node, mine) = (review.clone(), node.clone(), r.mine);
+                    reactions = reactions.child(
+                        Button::new(SharedString::from(format!("react:{}:{kind}", c.id)))
+                            .xsmall()
+                            .label(format!("{emoji} {}", r.count))
+                            .when(mine, |b| b.primary())
+                            .when(!mine, |b| b.outline())
+                            .on_click(move |_, _, cx| review.update(cx, |r, cx| r.react(node.clone(), kind.to_string(), !mine, cx))),
+                    );
+                }
+            }
+            card = card.child(
+                v_flex()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .when(i > 0, |item| item.border_t_1().border_color(border))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(img(model.client.avatar(c.avatar.as_deref().unwrap_or(&c.author))).size(px(18.)).rounded_full())
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(c.author.clone()))
+                            .when(c.pending, |row| row.child(tag("pending")))
+                            .child(div().text_xs().text_color(muted).child(ago(&c.created_at)))
+                            .when(i == 0 && root.start_line.is_some_and(|s| s != root.line), |row| row.child(div().text_xs().text_color(muted).child(format!("L{}–L{}", root.start_line.unwrap_or(0), root.line))))
+                            .when(i == 0 && resolved, |row| row.child(tag("resolved")))
+                            .child(div().flex_1())
+                            .when(i == 0, |row| row.child(Button::new(SharedString::from(format!("fold:{}", root.id))).xsmall().ghost().icon(IconName::ChevronUp).tooltip("Collapse this thread").on_click(fold.clone()))),
+                    )
+                    .child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), c.body.clone()).selectable(true))
+                    .child(reactions),
+            );
+        }
+        if !root.pending {
+            let mut footer = h_flex().gap_2().px_3().py_2().border_t_1().border_color(border).bg(panel).rounded_b_md();
+            match reply {
+                Some(input) => {
+                    let (send, cancel) = (pane.clone(), pane.clone());
+                    footer = footer.items_end().child(div().flex_1().child(Textarea::new(&input))).child(
+                        v_flex()
+                            .gap_1()
+                            .child(Button::new("reply-send").small().primary().label("Reply").on_click(move |_, _, cx| {
+                                send.update(cx, |this, cx| this.send_reply(cx)).ok();
+                            }))
+                            .child(Button::new("reply-cancel").small().ghost().label("Cancel").on_click(move |_, _, cx| {
+                                cancel
+                                    .update(cx, |this, cx| {
+                                        this.reply = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            })),
+                    );
+                }
+                None => {
+                    let (pane, id) = (pane.clone(), root.id.clone());
+                    footer = footer.child(Button::new(SharedString::from(format!("reply:{}", root.id))).small().outline().label("Reply…").on_click(move |_, window, cx| {
+                        pane.update(cx, |this, cx| this.start_reply(id.clone(), window, cx)).ok();
+                    }));
+                    if let Some(thread) = root.thread.clone() {
+                        let review = review.clone();
+                        footer = footer.child(
+                            Button::new(SharedString::from(format!("resolve:{}", root.id)))
+                                .small()
+                                .ghost()
+                                .label(if resolved { "Unresolve conversation" } else { "Resolve conversation" })
+                                .on_click(move |_, _, cx| review.update(cx, |r, cx| r.resolve(&thread, !resolved, cx))),
+                        );
+                    }
+                }
+            }
+            card = card.child(footer);
+        }
+        card.into_any_element()
+    }
+
+    fn render_card(pane: &WeakEntity<Self>, review: &Entity<Review>, id: &SharedString, card: &Card, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let boxed = |accent: Hsla| v_flex().m_2().gap_1().px_3().py_2().rounded_md().border_1().border_color(border).border_l_2().border_color(accent).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
+        match card {
+            Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(theme.font_family.clone()).child(why.clone()).into_any_element(),
+            Card::Thread { comments, open, reply } => Self::render_thread(pane, review, comments, *open, reply.clone(), cx),
+            Card::Draft(draft) => {
+                let (review, draft_id) = (review.clone(), draft.id.clone());
+                let me = review.read(cx).me.as_ref().map(|m| m.login.clone()).unwrap_or_else(|| "you".into());
+                boxed(theme.yellow)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(me))
+                            .child(div().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child(if draft.wip { "unfinished draft" } else { "draft" }))
+                            .when(draft.start_line.is_some_and(|s| s != draft.line), |row| row.child(div().text_xs().text_color(muted).child(format!("L{}–L{}", draft.start_line.unwrap_or(0), draft.line))))
+                            .child(div().flex_1())
+                            .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().label("Delete").tooltip("Discard this draft").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_draft(&draft_id, cx)))),
+                    )
+                    .child(TextView::markdown(SharedString::from(format!("body:{id}")), draft.body.clone()))
+                    .into_any_element()
+            }
+            Card::Note(note) => {
+                let (review, note_id) = (review.clone(), note.id.clone());
+                boxed(theme.magenta)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().text_xs().text_color(muted).child(if note.line.is_some() { "private note" } else { "private note on this file" }))
+                            .child(div().text_xs().text_color(muted).child(ago(&note.created_at)))
+                            .child(div().flex_1())
+                            .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().icon(IconName::Close).tooltip("Delete note").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_note(&note_id, cx)))),
+                    )
+                    .child(TextView::markdown(SharedString::from(format!("body:{id}")), note.body.clone()))
+                    .into_any_element()
+            }
+            Card::Composer { note, range, input } => {
+                let note = *note;
+                let kind = |to_note: bool, pane: WeakEntity<Self>| {
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        pane.update(cx, |this, cx| {
+                            if let Some(composer) = &mut this.composer {
+                                composer.note = to_note;
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                };
+                let (save, cancel) = (pane.clone(), pane.clone());
+                boxed(if note { theme.magenta } else { theme.yellow })
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                ButtonGroup::new("kind")
+                                    .xsmall()
+                                    .child(Button::new("kind-comment").label("Comment").selected(!note).on_click(kind(false, pane.clone())))
+                                    .child(Button::new("kind-note").label("Private note").selected(note).on_click(kind(true, pane.clone()))),
+                            )
+                            .child(div().flex_1())
+                            .children(range.clone().map(|r| div().text_xs().text_color(muted).child(r))),
+                    )
+                    .child(Textarea::new(input))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().text_xs().text_color(muted).child(if note { "⌘↵ to add · only you see it, never posted" } else { "⌘↵ to save · posted when you submit the review" }))
+                            .child(Button::new("compose-cancel").small().ghost().label("Cancel").on_click(move |_, _, cx| {
+                                cancel
+                                    .update(cx, |this, cx| {
+                                        this.composer = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }))
+                            .child(Button::new("compose-save").small().primary().label(if note { "Add note" } else { "Save draft" }).on_click(move |_, _, cx| {
+                                save.update(cx, |this, cx| this.save(cx)).ok();
+                            })),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
 }
 
 impl Render for CodePane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (review, sections) = (self.review.clone(), self.sections.clone());
-        let why_sections = self.sections.clone();
-        let why_review = self.review.clone();
-        // Why each page is here, under its header.
-        let annotations: Vec<DiffAnnotation> = {
-            let review = self.review.read(cx);
-            self.diff.read(cx).files().iter().filter(|f| self.sections.get(f.path()).and_then(|s| review.get(&s.pid)).is_some_and(|p| !p.pl.why.is_empty())).map(|f| DiffAnnotation::file(SharedString::from(format!("why:{}", f.path())), f.path().clone())).collect()
-        };
+        let (annotations, cards) = self.cards(cx);
+        let cards = Rc::new(cards);
+        let (pane, card_review) = (cx.weak_entity(), self.review.clone());
         Diff::new(&self.diff)
             .size_full()
             .hunk_separator(DiffHunkSeparator::Metadata)
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
-                let why = why_sections.get(annotation.path()).and_then(|s| why_review.read(cx).get(&s.pid)).map(|p| p.pl.why.clone()).unwrap_or_default();
-                div().px_3().py_1p5().text_sm().text_color(cx.theme().muted_foreground).font_family(cx.theme().font_family.clone()).child(why)
+                let id: SharedString = annotation.id().to_string().into();
+                // An ElementId prints as its name: the id each annotation was made with.
+                match cards.iter().find(|(key, _)| ElementId::from((*key).clone()) == *annotation.id()) {
+                    Some((key, card)) => Self::render_card(&pane, &card_review, key, card, cx),
+                    None => div().child(id).into_any_element(),
+                }
             })
+            .on_add_annotation(cx.listener(|this, range: &DiffLineRange, window, cx| this.compose(range, false, window, cx)))
             .render_header(move |file, _, cx| {
                 let Some(section) = sections.get(file.path()).cloned() else { return div().into_any_element() };
                 let model = review.read(cx);
