@@ -728,6 +728,16 @@ impl Client {
         format!("Bobby isn't answering at {} ({e}). Is it still running?", self.base)
     }
 
+    /// A route of the server itself, not of a review: GET, or POST with a body. A failure that still says how
+    /// things stand (GitHub setup's) comes back as its JSON.
+    pub fn global(&self, route: &str, body: Option<Value>) -> Result<Value, String> {
+        let mut res = match body {
+            Some(body) => self.post(&format!("/api/{route}"), body)?,
+            None => self.get(&format!("/api/{route}"))?,
+        };
+        res.body_mut().read_json().map_err(|e| e.to_string())
+    }
+
     pub fn home(&self) -> Result<Home, String> {
         read(self.get("/api/home")?)
     }

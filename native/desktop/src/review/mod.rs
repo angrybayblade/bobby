@@ -235,6 +235,8 @@ impl ReviewView {
                 "settings" => dialogs::Settings::open(review, window, cx),
                 "palette" => dialogs::open_palette(review, bobby, window, cx),
                 "commits" => dialogs::Commits::open(review, bobby, window, cx),
+                "stack" => dialogs::open_stack(review, bobby, window, cx),
+                "tour" => dialogs::Tour::open(window, cx),
                 _ => dialogs::open_help(window, cx),
             });
         }
@@ -265,7 +267,12 @@ impl ReviewView {
                 let deps: usize = crate::api::BANDS.iter().filter(|b| **b != Band::Core).map(|b| core.bands.get(b).map_or(0, Vec::len)).sum();
                 (format!("Core {} of {} · {}", placed.ci + 1, r.graph.cores.len(), core.title), format!("Start here: the core with the least around it ({deps} thing{} it relies on or affects). esc for the overview. {}", if deps == 1 { "" } else { "s" }, core.hook.clone().unwrap_or_default()))
             });
-            if returning && act.is_none() {
+            let fresh = r.setting("tour", "unseen") != "seen" && std::env::args().all(|a| a != "--shot");
+            if fresh {
+                window.defer(cx, |window, cx| dialogs::Tour::open(window, cx));
+                let review = review.clone();
+                cx.defer(move |cx| review.update(cx, |r, cx| r.save_settings(json!({ "tour": "seen" }), cx)));
+            } else if returning && act.is_none() {
                 let review = review.clone();
                 window.defer(cx, move |window, cx| dialogs::open_welcome_back(review, window, cx));
             } else if let Some((title, text)) = entry {
@@ -671,6 +678,24 @@ impl ReviewView {
         let split = review.setting("diffLayout", "split") == "split";
         let model = self.review.clone();
         let mut bar = h_flex().min_h(px(42.)).flex_none().px(px(20.)).gap(px(10.)).border_b_1().border_color(l.line_soft).text_size(px(13.));
+        // In a stack: where this PR is in it, and the PRs to either side.
+        if let Some(stack) = review.stack.clone() {
+            let layers = stack["layers"].as_array().cloned().unwrap_or_default();
+            let at = stack["at"].as_u64().unwrap_or(0) as usize;
+            let arrow = |glyph: &'static str, to: Option<serde_json::Value>, what: &'static str, cx: &Context<Self>| {
+                let tip = to.as_ref().map(|layer| format!("The PR {what}: #{} {}", layer["number"], layer["title"].as_str().unwrap_or(""))).unwrap_or_default();
+                div().id(what).flex_none().px(px(2.)).when(to.is_none(), |a| a.opacity(0.)).when(to.is_some(), |a| a.cursor_pointer().hover(|a| a.text_color(l.text)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))).text_color(l.muted).child(glyph).on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(layer) = &to {
+                        dialogs::open_layer(layer, &this.bobby, window, cx);
+                    }
+                }))
+            };
+            bar = bar
+                .child(arrow("‹", at.checked_sub(1).and_then(|i| layers.get(i)).cloned(), "below", cx))
+                .child(div().id("stack").flex_none().cursor_pointer().text_color(l.muted).hover(|b| b.text_color(l.text)).child(format!("Stack {}/{}", at + 1, layers.len())).on_click(cx.listener(|this, _, window, cx| dialogs::open_stack(this.review.clone(), this.bobby.clone(), window, cx))))
+                .child(arrow("›", layers.get(at + 1).cloned(), "above", cx))
+                .child(div().flex_none().text_color(l.faint).child("·"));
+        }
         for (i, (to, mark, text, mono)) in crumbs.into_iter().enumerate() {
             if i > 0 {
                 bar = bar.child(div().flex_none().text_color(l.faint).child("›"));

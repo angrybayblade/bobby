@@ -77,6 +77,8 @@ pub struct Review {
     pub recents: Vec<Recent>,
     /// The language servers, as the server last said they stand.
     pub servers: Vec<Value>,
+    /// The PRs this one sits on and the ones built on it, bottom first, with `at` its place: none when it's alone.
+    pub stack: Option<Value>,
     discussion_at: f64,
     saving_position: usize,
     /// What was last deleted, for undoing it.
@@ -133,6 +135,7 @@ impl Review {
             since: None,
             recents: Vec::new(),
             servers: session.servers,
+            stack: None,
             discussion_at: 0.,
             saving_position: 0,
             deleted: None,
@@ -778,6 +781,14 @@ impl Review {
             if let Ok(answer) = cx.background_spawn(async move { c.review::<Commits>(&i, "commits") }).await {
                 this.update(cx, |this, cx| {
                     this.commits = answer.commits;
+                    cx.notify();
+                })
+                .ok();
+            }
+            let (c, i) = (client.clone(), id.clone());
+            if let Ok(answer) = cx.background_spawn(async move { c.review::<Value>(&i, "stack") }).await {
+                this.update(cx, |this, cx| {
+                    this.stack = answer.get("stack").filter(|s| s["layers"].as_array().is_some_and(|l| l.len() > 1)).cloned();
                     cx.notify();
                 })
                 .ok();

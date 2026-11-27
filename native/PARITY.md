@@ -21,7 +21,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Row menu (open, open on GitHub, copy links)
 - [x] Tags: approved, open, draft
 - [~] Lists refresh every 3 minutes, and recents on window focus
-- [ ] gh setup offer and dialog (install, sign in)
+- [~] gh setup offer and dialog (install, sign in)
 - [~] SSH retry card when HTTPS clone fails
 - [x] Build screen with steps, elapsed, back home and try again
 - [~] "Open this review?" card for a review never opened
@@ -54,7 +54,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Status poll keeps the review held and rereads the discussion
 - [x] Start position: entry point, else resume, else first unreviewed
 - [x] Position saved to the server
-- [ ] Tour and what's new
+- [~] Tour and what's new
 
 ## Dialogs (§3.7, §3.10)
 - [x] Submit: counts, summary, drafts with where each lands
@@ -167,7 +167,7 @@ something this list missed; a line is never reworded to pass.
 ## Other (§8)
 - [~] Commits picker and commit-range reviews
 - [~] "Since your last review"
-- [ ] Stacks: crumb, dialog, define, retarget, notes on code
+- [~] Stacks: crumb, dialog, define, retarget, notes on code
 - [x] Viewed files sent to GitHub
 - [~] Viewed state read from GitHub on load
 - [x] Theme: system, dark, light

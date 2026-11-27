@@ -34,6 +34,8 @@ pub struct HomeView {
     /// Bumped by each filter change; the list load it started waits 400 ms and runs only if it's still the latest.
     typing: usize,
     focus_handle: FocusHandle,
+    /// How GitHub's CLI stands, once asked.
+    gh: Option<serde_json::Value>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -60,10 +62,25 @@ impl HomeView {
             selected: 0,
             typing: 0,
             focus_handle: cx.focus_handle(),
+            gh: None,
             _subscriptions: vec![subscription],
         };
         view.load(cx);
         view.load_lists("stale", cx);
+        // Is GitHub's CLI there, and signed in? If not, and you haven't said not to ask, offer to set it up.
+        let client = view.client.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(status) = cx.background_spawn(async move { client.global("gh", None) }).await else { return };
+            this.update_in(cx, |this, window, cx| {
+                if status["ask"].as_bool().unwrap_or(false) && std::env::args().all(|a| a != "--shot") {
+                    crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx);
+                }
+                this.gh = Some(status);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         // GitHub's lists again every three minutes; what you've opened, whenever the window comes back to the front.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(180)).await;
@@ -511,6 +528,10 @@ impl Render for HomeView {
                             .child(img(format!("{}/bobby.svg", self.client.base())).size(px(22.)).flex_none()).child(div().text_xl().font_weight(FontWeight::BOLD).child("bobby"))
                             .children(version.map(|v| div().text_xs().text_color(muted).child(v)))
                             .child(div().flex_1())
+                            .children(self.gh.clone().filter(|status| !crate::gh::ready(status) || std::env::var_os("BOBBY_SHOT_GH").is_some()).map(|status| {
+                                let label = if status["installed"].as_bool().unwrap_or(false) { "Sign in to GitHub" } else { "Set up GitHub" };
+                                Button::new("gh").small().outline().label(label).on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx)))
+                            }))
                             .children(release.map(|r| div().px_2().py_0p5().rounded_full().border_1().border_color(border).text_xs().child(format!("Update · {}", r.version)))),
                     )
                     .child(

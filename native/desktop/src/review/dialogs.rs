@@ -595,6 +595,8 @@ enum Run {
     Home,
     Commits,
     Since,
+    Stack,
+    Tour,
     /// Another review: its id if the server holds it, else what to ask the server to open.
     Other(Option<String>, Value, String),
 }
@@ -617,12 +619,16 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             ("Settings".into(), ",".into(), Run::Dialog("settings")),
             ("All keys".into(), "? help keyboard shortcuts".into(), Run::Dialog("help")),
             ("Home".into(), "your PRs and recent reviews".into(), Run::Home),
+            ("Take the tour".into(), "how the walk, the views and the keys fit together".into(), Run::Tour),
             ("Zoom: Overview".into(), "level".into(), Run::Level(0)),
             ("Zoom: Core".into(), "level".into(), Run::Level(1)),
             ("Zoom: Page".into(), "level details".into(), Run::Level(2)),
         ];
         if !r.graph.pr.local() {
             commands.push(("Choose commits to review…".into(), "one of this PR's commits, or a range of them".into(), Run::Commits));
+        }
+        if let Some(stack) = &r.stack {
+            commands.push(("Stack…".into(), format!("{} PRs on {}: each one's state and your progress in it", stack["layers"].as_array().map_or(0, Vec::len), stack["trunk"].as_str().unwrap_or("")), Run::Stack));
         }
         if let Some(since) = &r.since {
             commands.push(("Review changes since your last review".into(), format!("{} commit{} since {}: just what they changed", since.commits, if since.commits == 1 { "" } else { "s" }, since.at.get(..10).unwrap_or("")), Run::Since));
@@ -750,6 +756,11 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                         window.defer(cx, move |window, cx| Commits::open(review, bobby, window, cx));
                     }
                     Run::Since => open_since(&review, &bobby, window, cx),
+                    Run::Tour => window.defer(cx, |window, cx| Tour::open(window, cx)),
+                    Run::Stack => {
+                        let (review, bobby) = (review.clone(), bobby.clone());
+                        window.defer(cx, move |window, cx| open_stack(review, bobby, window, cx));
+                    }
                     Run::Home => {
                         bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
                     }
@@ -903,4 +914,153 @@ pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word
         .ok();
     })
     .detach();
+}
+
+// ── Stack ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Opens another PR of the stack as a review.
+pub fn open_layer(layer: &Value, bobby: &WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
+    let (number, url) = (layer["number"].as_u64().unwrap_or(0), layer["url"].as_str().unwrap_or("").to_string());
+    bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": url }), format!("Opening #{number}…"), window, cx)).ok();
+}
+
+/// The stack: each PR in it, top first, with how it stands and how far you've got in it.
+pub fn open_stack(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let l = crate::ui::look(cx);
+        let r = review.read(cx);
+        let Some(stack) = r.stack.clone() else { return dialog.title("Stack").child("This PR isn't in a stack.") };
+        let layers = stack["layers"].as_array().cloned().unwrap_or_default();
+        let at = stack["at"].as_u64().unwrap_or(0) as usize;
+        let source = match stack["source"].as_str().unwrap_or("") {
+            "github" => "GitHub's stack",
+            "yours" => "defined by you",
+            _ => "followed through branches",
+        };
+        let mut list = v_flex().gap_1().child(div().text_sm().text_color(l.muted).child(format!("{} PRs on {}, {source}", layers.len(), stack["trunk"].as_str().unwrap_or(""))));
+        for (i, layer) in layers.iter().enumerate().rev() {
+            let here = i == at;
+            let (layer, bobby) = (layer.clone(), bobby.clone());
+            let state = match (layer["state"].as_str().unwrap_or(""), layer["draft"].as_bool().unwrap_or(false)) {
+                ("MERGED", _) => "merged",
+                ("CLOSED", _) => "closed",
+                (_, true) => "draft",
+                _ => "open",
+            };
+            let decision = match layer["decision"].as_str() {
+                Some("APPROVED") => Some(("approved", l.ok)),
+                Some("CHANGES_REQUESTED") => Some(("changes requested", l.risk)),
+                _ => None,
+            };
+            let checks = match layer["checks"].as_str() {
+                Some("SUCCESS") => Some(("✓", l.ok)),
+                Some("FAILURE") => Some(("✕", l.risk)),
+                Some("PENDING") => Some(("●", l.warn)),
+                _ => None,
+            };
+            let progress = layer["progress"].as_object().map(|p| format!("{}/{}", p["done"], p["total"]));
+            let unresolved = layer["unresolved"].as_u64().unwrap_or(0);
+            list = list.child(
+                h_flex()
+                    .id(("layer", i))
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_md()
+                    .border_l_2()
+                    .border_color(if here { l.signal } else { l.bg })
+                    .when(here, |row| row.bg(l.signal_soft))
+                    .hover(|row| row.bg(l.raised))
+                    .cursor_pointer()
+                    .text_sm()
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        if !here {
+                            open_layer(&layer, &bobby, window, cx);
+                        }
+                    })
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format!("#{}", layers[i]["number"])))
+                    .child(div().flex_1().min_w_0().truncate().child(layers[i]["title"].as_str().unwrap_or("").to_string()))
+                    .children(checks.map(|(glyph, colour)| div().flex_none().text_color(colour).child(glyph)))
+                    .children(decision.map(|(text, colour)| div().flex_none().text_xs().text_color(colour).child(text)))
+                    .when(unresolved > 0, |row| row.child(div().flex_none().text_xs().text_color(l.muted).child(format!("{unresolved} unresolved"))))
+                    .children(progress.map(|p| div().flex_none().text_xs().text_color(l.muted).child(p)))
+                    .child(div().flex_none().text_xs().text_color(l.muted).child(state))
+                    .when(layers[i]["restack"].as_bool().unwrap_or(false), |row| row.child(div().flex_none().text_xs().text_color(l.warn).child("needs restack"))),
+            );
+        }
+        dialog.title("Stack").w(px(680.)).child(list.child(div().pt_1().text_xs().text_color(l.faint).child(format!("↓ {}", stack["trunk"].as_str().unwrap_or("")))))
+    });
+}
+
+// ── Tour ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const TOUR: [(&str, &str); 5] = [
+    ("Welcome", "I'll take you through this PR one page at a time, in dependency order: the code a change relies on, then the change, then what it affects. Four quick tips, or esc to skip."),
+    ("Where you are", "The bar under the top shows the PR, the core change you're in, and the page you're on. enter zooms in and esc zooms out: overview, core, page."),
+    ("The walk", "j and k step through it. ◆ is a core change, ● changed code, ○ untouched code around it. a marks a page reviewed and moves on, x flags it for later, c comments on a line."),
+    ("Ways to see it", "Lens, Outline, Flow and Diff show the same walk; Conversation is the PR's thread. v switches, ctrl-, goes back, and you keep your place."),
+    ("Keys when you need them", "The hints along the bottom change with where you are. ? lists every key, ⌘K searches every command, and s submits your review."),
+];
+
+/// The tour: five cards, one at a time.
+pub struct Tour {
+    step: usize,
+    focus: FocusHandle,
+}
+
+impl Tour {
+    pub fn open(window: &mut Window, cx: &mut App) {
+        let view = cx.new(|cx| Self { step: 0, focus: cx.focus_handle() });
+        // Enter is the dialog's own key (it confirms): here it goes to the next card, and closes after the last.
+        window.open_dialog(cx, move |dialog, _, _| {
+            let next = view.clone();
+            dialog.title("A quick tour").w(px(520.)).child(view.clone()).on_ok(move |_, _, cx| {
+                next.update(cx, |tour, cx| {
+                    tour.step += 1;
+                    cx.notify();
+                    tour.step >= TOUR.len()
+                })
+            })
+        });
+    }
+
+    fn go(&mut self, by: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.step as i32 + by;
+        if next >= TOUR.len() as i32 {
+            return window.close_dialog(cx);
+        }
+        self.step = next.max(0) as usize;
+        cx.notify();
+    }
+}
+
+impl Render for Tour {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = crate::ui::look(cx);
+        let (title, body) = TOUR[self.step.min(TOUR.len() - 1)];
+        let last = self.step + 1 >= TOUR.len();
+        v_flex()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
+                "enter" | "right" => {
+                    cx.stop_propagation();
+                    this.go(1, window, cx)
+                }
+                "left" => this.go(-1, window, cx),
+                _ => {}
+            }))
+            .gap_3()
+            .child(div().text_xs().text_color(l.muted).child(format!("{} of {} · enter {}", self.step + 1, TOUR.len(), if last { "done" } else { "next" })))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_sm().child(body))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when(!last, |row| row.child(Button::new("skip").ghost().label("Skip tour").on_click(|_, window, cx| window.close_dialog(cx))))
+                    .child(div().flex_1())
+                    .when(self.step > 0, |row| row.child(Button::new("back").label("Back").on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx)))))
+                    .child(Button::new("next").primary().label(if last { "Start reviewing" } else { "Next" }).on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx)))),
+            )
+    }
 }
