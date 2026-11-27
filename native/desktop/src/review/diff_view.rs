@@ -1,6 +1,7 @@
 //! Diff: every page of the walk as one scroll of code, in the walk's order. Zoomed in to a page, its file alone,
 //! with what it relies on to its left and what it affects to its right (native/WEBAPP.md §4.1; the web app's
 //! canvas of file viewers has no native equivalent yet, so files follow one another instead).
+use super::canvas::DiffCanvas;
 use super::code::{glyph, CodePane};
 use crate::api::{GEdge, GNode};
 use crate::model::{Changed, Review, DONE};
@@ -11,8 +12,8 @@ use gpui_kit::*;
 
 pub struct DiffView {
     review: Entity<Review>,
-    /// The whole walk.
-    all: Entity<CodePane>,
+    /// Every file of the walk, as a graph.
+    canvas: Entity<DiffCanvas>,
     /// The focused page's file, at the page level.
     one: Entity<CodePane>,
     _subscriptions: Vec<Subscription>,
@@ -31,14 +32,24 @@ fn file_pages(review: &Review) -> Vec<String> {
 }
 
 impl DiffView {
+    /// Fit: the file you're on as wide as the stage; again to go back.
+    pub fn fit(&mut self, cx: &mut Context<Self>) {
+        self.canvas.update(cx, |canvas, cx| canvas.fit(cx));
+    }
+
+    /// Zooms the canvas in or out about its middle; `None` frames it afresh.
+    pub fn zoom(&mut self, k: Option<f32>, cx: &mut Context<Self>) {
+        self.canvas.update(cx, |canvas, cx| canvas.zoom_by(k, cx));
+    }
+
     pub fn new(review: Entity<Review>, cx: &mut Context<Self>) -> Self {
         let (walk, file, focus) = {
             let r = review.read(cx);
             (walk_pages(r), file_pages(r), r.focus.clone())
         };
-        let all = cx.new(|cx| CodePane::new(review.clone(), walk, cx));
+        let _ = walk;
+        let canvas = cx.new(|cx| DiffCanvas::new(review.clone(), cx));
         let one = cx.new(|cx| CodePane::new(review.clone(), file, cx));
-        all.update(cx, |pane, cx| pane.reveal(&focus, cx));
         one.update(cx, |pane, cx| pane.reveal(&focus, cx));
         let subscription = cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
             let (walk, file, focus) = {
@@ -47,7 +58,7 @@ impl DiffView {
             };
             match change {
                 Changed::Graph => {
-                    this.all.update(cx, |pane, cx| pane.set_pages(walk, cx));
+                    let _ = walk;
                     this.one.update(cx, |pane, cx| pane.set_pages(file, cx));
                 }
                 Changed::Focus | Changed::Level => {
@@ -57,13 +68,12 @@ impl DiffView {
                         }
                         pane.reveal(&focus, cx);
                     });
-                    this.all.update(cx, |pane, cx| pane.reveal(&focus, cx));
                 }
                 _ => {}
             }
             cx.notify();
         });
-        Self { review, all, one, _subscriptions: vec![subscription] }
+        Self { review, canvas, one, _subscriptions: vec![subscription] }
     }
 
     fn rail(&self, heading: &'static str, empty: &'static str, edges: Vec<&GEdge>, upstream: bool, cx: &App) -> Div {
@@ -113,7 +123,7 @@ impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
         if review.level < 2 {
-            return div().size_full().child(self.all.clone()).into_any_element();
+            return div().size_full().child(self.canvas.clone()).into_any_element();
         }
         let (up, down) = review.neighbours(&review.focus);
         let border = cx.theme().border;

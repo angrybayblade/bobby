@@ -1,0 +1,622 @@
+//! Diff's canvas: a diff viewer per file, placed as a left-to-right graph, each file one column right of the files
+//! that lead into it, on a stage you pan and zoom. The file you're reading draws labelled edges to the files it's
+//! tied to; the rest are faint lines (native/WEBAPP.md §4.1).
+use super::code::{glyph, CodePane};
+use super::layered::layered;
+use crate::api::{Band, GNode, BANDS};
+use crate::model::{Changed, Review};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::collections::{HashMap, HashSet};
+
+/// The gap between columns, the gap between viewers in a column, and the room above each viewer.
+const GX: f32 = 200.;
+const GY: f32 = 64.;
+const TOP: f32 = 34.;
+const FRAME_PAD: f32 = 40.;
+/// A viewer's own header, in the world's pixels.
+const HEAD: f32 = 36.;
+/// Below this zoom a viewer's code is too small to read: its header and a note of its size are drawn instead.
+const MIN_CODE: f32 = 0.42;
+/// The most the text of a viewer is magnified.
+const MAX_TEXT: f32 = 1.1;
+
+/// Draws its child with the rem that many pixels wide: everything the child sizes in rems, the diff viewer's
+/// code included, scales with it. This is how the canvas zooms.
+struct Scaled {
+    rem: Pixels,
+    child: AnyElement,
+}
+
+impl Element for Scaled {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (window.with_rem_size(Some(self.rem), |window| self.child.request_layout(window, cx)), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        window.with_rem_size(Some(self.rem), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        window.with_rem_size(Some(self.rem), |window| self.child.paint(window, cx));
+    }
+}
+
+/// A length the zoom scales: `x` pixels at a zoom of one.
+fn r(x: f32) -> Rems {
+    rems(x / 16.)
+}
+
+/// A file on the canvas: its sections, and where its viewer sits in the world.
+struct FileBox {
+    path: String,
+    /// The band of its most central section: a label, not a column.
+    band: Band,
+    changed: bool,
+    core: bool,
+    /// Its pages, by where they are in the file.
+    sections: Vec<String>,
+    added: usize,
+    removed: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Camera {
+    tx: f32,
+    ty: f32,
+    s: f32,
+}
+
+pub struct DiffCanvas {
+    review: Entity<Review>,
+    files: Vec<FileBox>,
+    /// Ties between files (from, to), with the label of the first edge that makes each.
+    links: Vec<(usize, usize, Option<String>)>,
+    panes: HashMap<String, Entity<CodePane>>,
+    camera: Camera,
+    /// Where the stage is in the window; nothing until it's first drawn.
+    stage: Option<Bounds<Pixels>>,
+    /// The stage size the files were laid out for: a viewer is never taller than fits it.
+    built_for: Size<Pixels>,
+    /// Whether the camera has been set for what's shown: false after a rebuild, a level change, a new stage.
+    framed: bool,
+    /// You're in a file: clicking into one, or stepping, engages; the background disengages.
+    engaged: bool,
+    /// A drag of the background: where it started, and the camera then.
+    drag: Option<(Point<Pixels>, Camera)>,
+    /// The camera before `fit`, to go back to.
+    before_fit: Option<Camera>,
+    _subscription: Subscription,
+}
+
+impl DiffCanvas {
+    pub fn new(review: Entity<Review>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
+            match change {
+                Changed::Graph => this.build(cx),
+                Changed::Settings => {
+                    // Split viewers are wider: lay the files out again.
+                    let w = Self::width(review.read(cx));
+                    if this.files.first().is_some_and(|f| f.w != w) {
+                        this.build(cx);
+                    }
+                }
+                Changed::Focus => {
+                    this.engaged = true;
+                    this.track(cx);
+                    this.follow(cx);
+                }
+                Changed::Level => {
+                    if review.read(cx).level == 0 {
+                        this.engaged = false;
+                    }
+                    this.framed = false;
+                }
+                _ => {}
+            }
+            cx.notify();
+        });
+        let mut canvas = Self {
+            review,
+            files: Vec::new(),
+            links: Vec::new(),
+            panes: HashMap::new(),
+            camera: Camera { tx: 0., ty: 0., s: 1. },
+            stage: None,
+            built_for: size(px(1440.), px(900.)),
+            framed: false,
+            engaged: true,
+            drag: None,
+            before_fit: None,
+            _subscription: subscription,
+        };
+        canvas.build(cx);
+        canvas
+    }
+
+    fn width(review: &Review) -> f32 {
+        if review.setting("diffLayout", "split") == "split" { 1280. } else { 840. }
+    }
+
+    /// The zoom at which a viewer spans the stage, less its padding.
+    fn fit_scale(&self, w: f32) -> f32 {
+        ((f32::from(self.built_for.width) - 2. * FRAME_PAD) / w).max(0.3)
+    }
+
+    /// Reads the files and their ties from the walk, and places them.
+    fn build(&mut self, cx: &mut Context<Self>) {
+        let review = self.review.read(cx);
+        let w = Self::width(review);
+        // A viewer is never taller than the stage shows at the zoom that fits its width.
+        let cap = ((f32::from(self.built_for.height) - 2. * FRAME_PAD) / self.fit_scale(w)).max(240.).round();
+        // Each node once: at its first placement along the walk.
+        let mut first: HashMap<&str, &str> = HashMap::new();
+        let mut files: Vec<FileBox> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        let mut order: Vec<(usize, u32)> = Vec::new(); // each section's file and line, beside `sections`
+        let mut section_file: HashMap<String, usize> = HashMap::new();
+        for pid in &review.ix.walk {
+            let (Some(placed), Some(node)) = (review.get(pid), review.node_of(pid)) else { continue };
+            if first.contains_key(placed.pl.node.as_str()) {
+                continue;
+            }
+            first.insert(&placed.pl.node, pid);
+            let path = node.path().to_string();
+            let f = *at.entry(path.clone()).or_insert_with(|| {
+                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, x: 0., y: 0., w, h: 0. });
+                files.len() - 1
+            });
+            let file = &mut files[f];
+            if (placed.pl.band.index() as i32 - 2).abs() < (file.band.index() as i32 - 2).abs() {
+                file.band = placed.pl.band;
+            }
+            file.changed |= node.is_change();
+            file.core |= placed.pl.band == Band::Core;
+            let (a, d) = review.stat(pid);
+            file.added += a;
+            file.removed += d;
+            let line = match node {
+                GNode::Context { location, .. } => location.line,
+                _ => review.hunks_of(pid).iter().map(|h| h.new_start).min().unwrap_or(0),
+            };
+            file.sections.push(pid.clone());
+            order.push((f, line));
+            section_file.insert(pid.clone(), f);
+        }
+        // Sections by where they are in their file.
+        for (f, file) in files.iter_mut().enumerate() {
+            let mut lines: Vec<(u32, String)> = Vec::new();
+            let mut all = order.iter().filter(|o| o.0 == f).map(|o| o.1);
+            for pid in file.sections.drain(..) {
+                lines.push((all.next().unwrap_or(0), pid));
+            }
+            lines.sort_by_key(|l| l.0);
+            file.sections = lines.into_iter().map(|l| l.1).collect();
+        }
+        // How tall each wants to be: its lines, and a header and a reason per section.
+        for file in &mut files {
+            let mut rows = 0.;
+            for pid in &file.sections {
+                rows += 84.;
+                match review.node_of(pid) {
+                    Some(GNode::Context { snippet, .. }) => rows += snippet.lines.len() as f32 * 19.2,
+                    _ => rows += review.hunks_of(pid).iter().map(|h| 24. + h.lines.len() as f32 * 19.2).sum::<f32>(),
+                }
+            }
+            file.h = HEAD + rows.min(cap);
+        }
+        // Ties between files: every edge whose ends are sections of two different files.
+        let canon = |pid: &str| review.get(pid).and_then(|p| first.get(p.pl.node.as_str())).and_then(|c| section_file.get(*c)).copied();
+        let mut links: Vec<(usize, usize, Option<String>)> = Vec::new();
+        let mut seen: HashSet<(usize, usize)> = HashSet::new();
+        for edge in &review.graph.edges {
+            if let (Some(a), Some(b)) = (canon(&edge.from), canon(&edge.to)) {
+                if a != b && seen.insert((a, b)) {
+                    links.push((a, b, edge.label.clone().filter(|l| !l.is_empty())));
+                }
+            }
+        }
+        // Preferred order: by band, then by the walk.
+        let mut by: Vec<usize> = (0..files.len()).collect();
+        by.sort_by_key(|&f| (BANDS.iter().position(|b| *b == files[f].band).unwrap_or(2), f));
+        let rank_of: HashMap<usize, usize> = by.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+        let heights: Vec<f32> = by.iter().map(|&f| files[f].h).collect();
+        let edges: Vec<(usize, usize)> = links.iter().map(|(a, b, _)| (rank_of[a], rank_of[b])).collect();
+        let placed = layered(by.len(), &edges, &heights, GY, GY * 2. + TOP);
+        for (i, &f) in by.iter().enumerate() {
+            files[f].x = placed.rank[i] as f32 * (w + GX);
+            files[f].y = placed.y[i] + TOP;
+        }
+        let paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        self.panes.retain(|path, _| paths.contains(path.as_str()));
+        let pages: Vec<(String, Vec<String>)> = files.iter().map(|f| (f.path.clone(), f.sections.clone())).collect();
+        self.files = files;
+        self.links = links;
+        self.framed = false;
+        for (path, sections) in pages {
+            if let Some(pane) = self.panes.get(&path) {
+                pane.update(cx, |pane, cx| {
+                    if pane.pages() != sections.as_slice() {
+                        pane.set_pages(sections, cx);
+                    }
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// The file the focus is in.
+    fn active(&self, cx: &App) -> Option<usize> {
+        let review = self.review.read(cx);
+        let path = review.node_of(&review.focus)?.path();
+        self.files.iter().position(|f| f.path == path)
+    }
+
+    fn stage_size(&self) -> (f32, f32) {
+        let size = self.stage.map(|s| s.size).unwrap_or(self.built_for);
+        (f32::from(size.width), f32::from(size.height))
+    }
+
+    /// Sets the camera for the level: the whole canvas at the overview, else the file you're in.
+    fn frame(&mut self, cx: &App) {
+        let (sw, sh) = self.stage_size();
+        let level = self.review.read(cx).level;
+        match self.active(cx).filter(|_| level > 0) {
+            Some(f) => {
+                let file = &self.files[f];
+                let s = self.fit_scale(file.w).min((sh - 2. * FRAME_PAD) / file.h);
+                let ty = if file.h * s <= sh - 2. * FRAME_PAD { (sh - file.h * s) / 2. - file.y * s } else { FRAME_PAD - file.y * s };
+                self.camera = Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty };
+            }
+            None => {
+                let (right, bottom) = self.files.iter().fold((1f32, 1f32), |(r, b), f| (r.max(f.x + f.w), b.max(f.y + f.h)));
+                let s = ((sw - 2. * FRAME_PAD) / right).min((sh - 2. * FRAME_PAD) / bottom).clamp(0.2, 1.);
+                let ty = if bottom * s <= sh - 2. * FRAME_PAD { (sh - bottom * s) / 2. } else { FRAME_PAD };
+                self.camera = Camera { s, tx: ((sw - right * s) / 2.).max(FRAME_PAD), ty };
+            }
+        }
+        self.before_fit = None;
+        self.framed = true;
+    }
+
+    /// After the focus moves: keeps the zoom, and brings the file it moved to on stage if it isn't wholly there.
+    fn track(&mut self, cx: &App) {
+        let Some(f) = self.active(cx) else { return };
+        let (sw, sh) = self.stage_size();
+        let (file, c) = (&self.files[f], self.camera);
+        let (x, y, w, h) = (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, file.h * c.s);
+        if x < 0. || x + w > sw {
+            self.camera.tx = (sw - w) / 2. - file.x * c.s;
+        }
+        if y < 0. || y + h > sh {
+            self.camera.ty = if h <= sh - 2. * FRAME_PAD { (sh - h) / 2. - file.y * c.s } else { FRAME_PAD - file.y * c.s };
+        }
+    }
+
+    /// Scrolls the focus's viewer to it, and every viewer an edge reaches to the section it reaches.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let review = self.review.read(cx);
+        let focus = review.focus.clone();
+        let (up, down) = review.neighbours(&focus);
+        let mut reveal: Vec<String> = vec![focus];
+        reveal.extend(up.iter().map(|e| review.canonical(&e.from)));
+        reveal.extend(down.iter().map(|e| review.canonical(&e.to)));
+        for pid in reveal {
+            let pane = self.files.iter().find(|f| f.sections.contains(&pid)).and_then(|f| self.panes.get(&f.path)).cloned();
+            if let Some(pane) = pane {
+                pane.update(cx, |pane, cx| pane.reveal(&pid, cx));
+            }
+        }
+    }
+
+    /// Zooms by `k` about a point of the stage, which stays where it is.
+    fn zoom_at(&mut self, k: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(stage) = self.stage else { return };
+        let (px_, py) = (f32::from(at.x - stage.origin.x), f32::from(at.y - stage.origin.y));
+        let max = self.files.first().map_or(1., |f| self.fit_scale(f.w)).max(self.camera.s);
+        let s = (self.camera.s * k).clamp(0.15, max);
+        let k = s / self.camera.s;
+        self.camera = Camera { s, tx: px_ - (px_ - self.camera.tx) * k, ty: py - (py - self.camera.ty) * k };
+        self.before_fit = None;
+        cx.notify();
+    }
+
+    /// Zooms by `k` about the middle of the stage; `None` frames the level's usual view again.
+    pub fn zoom_by(&mut self, k: Option<f32>, cx: &mut Context<Self>) {
+        match (k, self.stage) {
+            (Some(k), Some(stage)) => self.zoom_at(k, stage.center(), cx),
+            _ => {
+                self.framed = false;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Fit: the file you're on as wide as it goes, its top at the top. Again, back to where the camera was.
+    pub fn fit(&mut self, cx: &mut Context<Self>) {
+        if let Some(before) = self.before_fit.take() {
+            self.camera = before;
+            return cx.notify();
+        }
+        let Some(f) = self.active(cx) else { return };
+        let (sw, _) = self.stage_size();
+        let (file, before) = (&self.files[f], self.camera);
+        let s = self.fit_scale(file.w);
+        self.camera = Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty: FRAME_PAD - file.y * s };
+        self.before_fit = Some(before);
+        self.engaged = true;
+        cx.notify();
+    }
+
+    /// Where a file's viewer is on the stage: left, top, width, height.
+    fn on_stage(&self, f: usize) -> (f32, f32, f32, f32) {
+        let (file, c) = (&self.files[f], self.camera);
+        (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, file.h * c.s)
+    }
+
+    fn viewer(&mut self, f: usize, active: bool, related: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (x, y, w, h) = self.on_stage(f);
+        let s = self.camera.s;
+        let with_code = s >= MIN_CODE;
+        let pane = with_code.then(|| {
+            let (path, sections, review) = (self.files[f].path.clone(), self.files[f].sections.clone(), self.review.clone());
+            self.panes.entry(path).or_insert_with(|| cx.new(|cx| CodePane::new(review, sections, cx).in_file())).clone()
+        });
+        let review = self.review.read(cx);
+        let file = &self.files[f];
+        let theme = cx.theme();
+        let (muted, border, accent, ok, danger, panel, background) = (theme.muted_foreground, theme.border, theme.blue, theme.green, theme.red, theme.muted, theme.background);
+        let level = review.level;
+        let in_core = review.get(&review.focus).map(|p| p.ci).is_some_and(|ci| file.sections.iter().any(|pid| review.get(pid).is_some_and(|p| p.ci == ci)));
+        // How much a viewer stands out: the one you're in and the ones it reaches; then changed files (of the
+        // core you're in, zoomed to it); then the rest.
+        let opacity = if active || (self.engaged && related) {
+            1.
+        } else if file.changed && (level != 1 || in_core) {
+            if self.engaged { 0.85 } else { 1. }
+        } else {
+            0.5
+        };
+        let read = review.is_file_read(&file.path);
+        let (dir, name) = file.path.rsplit_once('/').map(|(d, n)| (format!("{d}/"), n.to_string())).unwrap_or((String::new(), file.path.clone()));
+        let (mark_review, mark_path) = (self.review.clone(), file.path.clone());
+        let details_review = self.review.clone();
+        let first = file.sections.iter().find(|pid| !review.is_reviewed(pid)).or(file.sections.first()).cloned();
+        let header = h_flex()
+            .h(r(HEAD))
+            .flex_none()
+            .px(r(10.))
+            .gap(r(8.))
+            .bg(panel)
+            .border_b_1()
+            .border_color(border)
+            .text_size(r(12.))
+            .child(div().flex_none().text_color(if file.core { accent } else { muted }).child(glyph(if file.core { Band::Core } else { Band::UpChanged }, file.changed)))
+            .child(h_flex().flex_1().min_w_0().font_family(theme.mono_font_family.clone()).child(div().truncate().text_color(muted).child(dir)).child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name)))
+            .child(div().flex_none().px(r(6.)).rounded_full().border_1().border_color(if file.band == Band::Core { accent } else { border }).text_size(r(10.)).text_color(muted).child(file.band.label().to_uppercase()))
+            .child(if file.changed { h_flex().flex_none().gap(r(4.)).child(div().text_color(ok).child(format!("+{}", file.added))).child(div().text_color(danger).child(format!("−{}", file.removed))).into_any_element() } else { div().flex_none().text_color(muted).child("untouched").into_any_element() })
+            .when(active && with_code, |row| {
+                row.child(Button::new(("viewed", f)).xsmall().icon(IconName::Check).when(read, |b| b.success()).when(!read, |b| b.outline()).tooltip("Mark the whole file viewed").on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
+                    .child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own (enter)").on_click(move |_, _, cx| details_review.update(cx, |r, cx| r.set_level(2, cx))))
+            })
+            .when(!active && read, |row| row.child(div().flex_none().text_color(ok).child("✓")));
+        let body = match pane {
+            Some(pane) => div().flex_1().min_h_0().child(pane).into_any_element(),
+            None => v_flex().flex_1().items_center().justify_center().text_size(r(22.)).text_color(muted).child(format!("{} section{}", file.sections.len(), if file.sections.len() == 1 { "" } else { "s" })).into_any_element(),
+        };
+        // Past 1.1× the viewer grows and its text doesn't: more of the file, not bigger letters.
+        let rem = window_rem() * s.min(MAX_TEXT);
+        let content = Scaled { rem: px(rem), child: v_flex().size_full().child(header).child(body).into_any_element() };
+        let mut frame = div()
+            .id(("file", f))
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if active { accent } else { border })
+            .when(!file.changed, |v| v.border_dashed())
+            .when(active || (self.engaged && related), |v| v.shadow_lg())
+            .bg(background)
+            .opacity(opacity)
+            .overflow_hidden()
+            .child(content);
+        if !active {
+            // A viewer you're not in is one thing to click: the click takes you into it. The wheel over it moves
+            // the canvas, as over the background.
+            let model = self.review.clone();
+            frame = frame.child(
+                div()
+                    .id(("enter", f))
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        if let Some(pid) = &first {
+                            model.update(cx, |r, cx| {
+                                let level = r.level.max(1);
+                                r.set_focus(pid, Some(level), cx)
+                            });
+                        }
+                    })
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| this.wheel(event, window, cx)))
+                    .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| this.zoom_at(1. + event.delta, event.position, cx))),
+            );
+        }
+        frame.into_any_element()
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        if event.modifiers.platform || event.modifiers.control {
+            return self.zoom_at((f32::from(delta.y) * 0.01).exp(), event.position, cx);
+        }
+        self.camera.tx += f32::from(delta.x);
+        self.camera.ty += f32::from(delta.y);
+        self.before_fit = None;
+        cx.notify();
+    }
+}
+
+/// The window's own rem, in pixels: what a zoom of one draws at.
+fn window_rem() -> f32 {
+    16.
+}
+
+impl Render for DiffCanvas {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.files.is_empty() {
+            return super::code::empty("Nothing to show", cx).into_any_element();
+        }
+        if !self.framed {
+            self.frame(cx);
+        }
+        let active = self.active(cx);
+        let (sw, sh) = self.stage_size();
+        let theme = cx.theme();
+        let (line, hot, label_bg, label_fg, border) = (theme.border, theme.muted_foreground, theme.background, theme.muted_foreground, theme.border);
+        let level = self.review.read(cx).level;
+        let related: HashSet<usize> = active.map_or_else(HashSet::new, |a| self.links.iter().filter(|(x, y, _)| *x == a || *y == a).map(|(x, y, _)| if *x == a { *y } else { *x }).collect());
+        // Edges: from a file's right side to the next file's left, at the height of their headers; two files of
+        // one column are tied round their right sides.
+        let c = self.camera;
+        let mut curves: Vec<(Point<Pixels>, Point<Pixels>, Point<Pixels>, Point<Pixels>, bool)> = Vec::new();
+        let mut labels: Vec<(f32, f32, String)> = Vec::new();
+        for (a, b, label) in &self.links {
+            let is_hot = self.engaged && (Some(*a) == active || Some(*b) == active);
+            let ((ax, ay, aw, _), (bx, by, _, _)) = (self.on_stage(*a), self.on_stage(*b));
+            let head = HEAD / 2. * c.s;
+            let (from, to, c1, c2) = if (self.files[*a].x - self.files[*b].x).abs() < self.files[*a].w / 2. {
+                let bulge = ax + aw + 70. * c.s;
+                (point(px(ax + aw), px(ay + head)), point(px(ax + aw), px(by + head)), point(px(bulge), px(ay + head)), point(px(bulge), px(by + head)))
+            } else {
+                let mid = (ax + aw + bx) / 2.;
+                (point(px(ax + aw), px(ay + head)), point(px(bx), px(by + head)), point(px(mid), px(ay + head)), point(px(mid), px(by + head)))
+            };
+            if let (true, Some(label)) = (is_hot, label) {
+                labels.push(((f32::from(from.x) + f32::from(to.x)) / 2., (f32::from(from.y) + f32::from(to.y)) / 2., label.replace('`', "")));
+            }
+            curves.push((from, to, c1, c2, is_hot));
+        }
+        let this = cx.entity();
+        let wires = canvas(
+            // The stage's place in the window, for turning the pointer's position into the stage's.
+            move |bounds, _, cx| {
+                this.update(cx, |this, cx| {
+                    if this.stage != Some(bounds) {
+                        let first = this.stage.is_none();
+                        this.stage = Some(bounds);
+                        let (dw, dh) = (f32::from(bounds.size.width - this.built_for.width).abs(), f32::from(bounds.size.height - this.built_for.height).abs());
+                        if dw > 4. || dh > 4. {
+                            this.built_for = bounds.size;
+                            this.build(cx);
+                        } else if first {
+                            this.framed = false;
+                        }
+                        cx.notify();
+                    }
+                })
+            },
+            move |bounds, _, window, _| {
+                // Paths aren't clipped to the stage by themselves, and a long edge would run over the file tree.
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                for (from, to, c1, c2, is_hot) in curves {
+                    let o = bounds.origin;
+                    let mut path = PathBuilder::stroke(px(if is_hot { 2. } else { 1.5 }));
+                    path.move_to(o + from);
+                    path.cubic_bezier_to(o + to, o + c1, o + c2);
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, if is_hot { hot } else { line.opacity(0.6) });
+                    }
+                }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        let visible: Vec<usize> = (0..self.files.len())
+            .filter(|&f| {
+                let (x, y, w, h) = self.on_stage(f);
+                x < sw + 200. && x + w > -200. && y < sh + 200. && y + h > -200.
+            })
+            .collect();
+        let viewers: Vec<AnyElement> = visible.into_iter().map(|f| self.viewer(f, Some(f) == active && self.engaged, related.contains(&f), cx)).collect();
+        let active_rect = active.filter(|_| self.engaged).map(|f| self.on_stage(f));
+        div()
+            .id("canvas")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                // Over the file you're in, the wheel is its own: it scrolls its code.
+                if let (Some(stage), Some((x, y, w, h)), false) = (this.stage, active_rect, event.modifiers.platform || event.modifiers.control) {
+                    let (px_, py) = (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y));
+                    if px_ >= x && px_ <= x + w && py >= y && py <= y + h {
+                        return;
+                    }
+                }
+                this.wheel(event, window, cx)
+            }))
+            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| this.zoom_at(1. + event.delta, event.position, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let Some(stage) = this.stage else { return };
+                    let (px_, py) = (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y));
+                    let over_file = (0..this.files.len()).any(|f| {
+                        let (x, y, w, h) = this.on_stage(f);
+                        px_ >= x && px_ <= x + w && py >= y && py <= y + h
+                    });
+                    if !over_file {
+                        this.drag = Some((event.position, this.camera));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some((start, camera)) = this.drag else { return };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.drag = None;
+                    return;
+                }
+                this.camera = Camera { tx: camera.tx + f32::from(event.position.x - start.x), ty: camera.ty + f32::from(event.position.y - start.y), ..camera };
+                this.before_fit = None;
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    // A click on the background, not a drag of it, leaves the file you were in.
+                    if let Some((start, _)) = this.drag.take() {
+                        if f32::from((event.position.x - start.x).abs()) < 4. && f32::from((event.position.y - start.y).abs()) < 4. {
+                            this.engaged = false;
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(wires)
+            .children(viewers)
+            .children(labels.into_iter().filter(|_| level < 2).map(|(x, y, label)| {
+                div().absolute().left(px(x - 70.)).top(px(y - 9.)).w(px(140.)).flex().justify_center().child(div().px_1p5().rounded_sm().border_1().border_color(border).bg(label_bg).text_xs().text_color(label_fg).max_w(px(140.)).truncate().child(label))
+            }))
+            .into_any_element()
+    }
+}

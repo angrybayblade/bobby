@@ -63,6 +63,8 @@ pub struct CodePane {
     folds: HashMap<String, bool>,
     /// Files shown whole: their lines at the head commit, fetched when you ask for one.
     whole: HashMap<String, Arc<Vec<String>>>,
+    /// Inside a file's own viewer: its sections needn't each name the file.
+    in_file: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -184,7 +186,7 @@ impl CodePane {
             Changed::Marks | Changed::Comments => cx.notify(),
             _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), _subscriptions: vec![subscription] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, _subscriptions: vec![subscription] };
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
         if std::env::var_os("BOBBY_SHOT_WHOLE").is_some() {
@@ -205,6 +207,12 @@ impl CodePane {
             }
         }
         (sections, files, mode_of(review))
+    }
+
+    /// For a viewer that shows one file under the file's own header.
+    pub fn in_file(mut self) -> Self {
+        self.in_file = true;
+        self
     }
 
     pub fn pages(&self) -> &[String] {
@@ -601,6 +609,7 @@ impl Render for CodePane {
         let cards = Rc::new(cards);
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());
         let header_pane = cx.weak_entity();
+        let in_file = self.in_file;
         let whole_paths: std::collections::HashSet<String> = self.whole.keys().cloned().collect();
         // A deleted file has no lines at the head commit to show.
         let whole_status: HashMap<String, bool> = self.review.read(cx).graph.files.iter().map(|f| (f.path.clone(), f.status != "deleted" && !f.binary)).collect();
@@ -646,8 +655,8 @@ impl Render for CodePane {
                     .cursor_pointer()
                     .on_click(move |_, _, cx| focus_review.update(cx, |r, cx| r.set_focus(&focus_pid, None, cx)))
                     .child(div().text_color(if current { focus } else { muted }).child(glyph(band.unwrap_or(Band::Core), change)))
-                    .child(div().flex_none().max_w(relative(0.5)).truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(h_flex().min_w_0().flex_1().text_xs().font_family(theme.mono_font_family.clone()).child(div().truncate().text_color(muted).child(dir)).child(div().flex_none().child(name)))
+                    .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().text_xs().font_family(theme.mono_font_family.clone()).child(div().truncate().text_color(muted).child(dir)).child(div().flex_none().child(name)).into_any_element() })
                     .children(band.map(|b| div().flex_none().px_1p5().rounded_full().border_1().border_color(theme.border).text_xs().text_color(muted).child(b.label())))
                     .when(file.additions() + file.deletions() > 0, |row| {
                         row.child(h_flex().flex_none().gap_1().text_xs().child(div().text_color(ok).child(format!("+{}", file.additions()))).child(div().text_color(danger).child(format!("−{}", file.deletions()))))

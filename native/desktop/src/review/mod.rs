@@ -1,9 +1,11 @@
 //! A review: the bar on top, where you are, the file tree, and the view you've chosen (native/WEBAPP.md §3).
+mod canvas;
 pub mod code;
 mod conversation;
 mod dialogs;
 mod diff_view;
 mod flow;
+mod layered;
 mod lens;
 mod outline;
 
@@ -27,7 +29,7 @@ use std::collections::BTreeMap;
 
 actions!(
     review,
-    [Next, Prev, NextCore, PrevCore, Entry, NextUnreviewed, ZoomIn, ZoomOut, NextView, PrevView, Layout, Files, Tests, Generated, Untouched, Reviewed, Unmark, Flag, GoHome, NextFlagged, Submit, NotesDialog, ParkThought, OpenSettings, Help, Palette]
+    [Next, Prev, NextCore, PrevCore, Entry, NextUnreviewed, ZoomIn, ZoomOut, NextView, PrevView, Layout, Files, Tests, Generated, Untouched, Reviewed, Unmark, Flag, GoHome, NextFlagged, Submit, NotesDialog, ParkThought, OpenSettings, Help, Palette, Fit, CanvasIn, CanvasOut, CanvasFrame]
 );
 
 /// The views, in the switcher's order: id, name, and what it is.
@@ -65,6 +67,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("u", Unmark, on),
         KeyBinding::new("x", Flag, on),
         KeyBinding::new("shift-f", NextFlagged, on),
+        KeyBinding::new("d", Fit, on),
         KeyBinding::new("s", Submit, on),
         KeyBinding::new("shift-m", NotesDialog, on),
         KeyBinding::new("p", ParkThought, on),
@@ -72,6 +75,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("?", Help, on),
         KeyBinding::new("cmd-[", GoHome, Some("Review")),
         KeyBinding::new("cmd-k", Palette, Some("Review")),
+        KeyBinding::new("cmd-=", CanvasIn, Some("Review")),
+        KeyBinding::new("cmd--", CanvasOut, Some("Review")),
+        KeyBinding::new("cmd-0", CanvasFrame, Some("Review")),
     ]);
 }
 
@@ -534,6 +540,10 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &ParkThought, window, cx| dialogs::Park::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| dialogs::Settings::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|_, _: &Help, window, cx| dialogs::open_help(window, cx)))
+            .on_action(cx.listener(|this, _: &Fit, _, cx| this.diff.update(cx, |diff, cx| diff.fit(cx))))
+            .on_action(cx.listener(|this, _: &CanvasIn, _, cx| this.diff.update(cx, |diff, cx| diff.zoom(Some(1.25), cx))))
+            .on_action(cx.listener(|this, _: &CanvasOut, _, cx| this.diff.update(cx, |diff, cx| diff.zoom(Some(0.8), cx))))
+            .on_action(cx.listener(|this, _: &CanvasFrame, _, cx| this.diff.update(cx, |diff, cx| diff.zoom(None, cx))))
             .on_action(cx.listener(|this, _: &Palette, window, cx| dialogs::open_palette(this.review.clone(), this.bobby.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();

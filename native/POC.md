@@ -17,15 +17,17 @@ Goal (user, 2026-11-26): the closest POC to current Bobby as a native app, witho
 - **Test server:** dev server on :4200 (`BOBBY_HOME=~/.bobby-dev`); test review `ComposioHQ/platform/15197`
   opened with `noLlm: true` (`target/shot.sh NAME [args]` does both). GitHub writes only on the sandbox PR
   `angrybayblade/bobby-sandbox#1`.
-- **Diff view on a canvas** (pan/zoom of file viewers with edges) has no GPUI equivalent of CSS scale; the POC
-  adapts it (see Diff below).
+- **Diff's canvas zooms through the rem.** GPUI has no CSS-style scale, but a subtree can be drawn with another
+  rem size (`Window::with_rem_size`), and the diff viewer sizes its code from the rem. `Scaled` (review/canvas.rs)
+  wraps each file viewer so; positions and sizes are multiplied by the zoom in the layout.
 
 ## Built
 
 - **Home:** recents, the three GitHub lists, repo and author filters, search, opening by link, the build screen.
 - **Review shell:** top bar (progress, views, drafts/submit, the three switches, notes, settings, the refresh pill),
   crumbs with the layout switch and level meter, file tree with viewed boxes, key hints, toasts.
-- **Views:** Diff, Conversation, Lens, Outline, Flow. All but Conversation share `CodePane` (review/code.rs).
+- **Views:** Diff (a canvas of file viewers placed as a graph; a file's details at level 2), Conversation, Lens,
+  Outline, Flow. All but Conversation share `CodePane` (review/code.rs).
 - **Code:** sections under what-and-why headers, inline or split, syntax colours, word-level emphasis, mark
   reviewed, open a section to its whole file (folded context).
 - **Comments:** GitHub threads (reply, resolve, reactions, folded when resolved), drafts, private notes, the
@@ -44,8 +46,9 @@ Goal (user, 2026-11-26): the closest POC to current Bobby as a native app, witho
 
 ## Not built
 
-- Diff's canvas: file viewers placed as a graph with edges, pan and zoom, fill and fit, the history trail.
-  Diff here is one scroll of sections; level 2 has the rails.
+- On Diff's canvas (built: graph placement, pan, wheel and pinch zoom, ⌘= ⌘- ⌘0, fit on `d`, labelled edges from
+  the file you're in, dimming, click a file to enter it): dragging a viewer by its header, edges anchored at
+  sections rather than file headers, fill mode (`f`), the history trail, group headings, a camera that glides.
 - Scroll → focus (the page you scroll to becomes the focus); arrow-key navigation per view.
 - Unfinished ("wip") drafts on esc, `c`/`m` to start a comment from the keyboard, editing and deleting posted
   comments, suggestions, outdated-thread links, comment collapse settings.
