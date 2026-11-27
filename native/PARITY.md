@@ -157,7 +157,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Rail: cores with progress dots; the open core's tree with via and band
 - [x] Overview, core story with the focused step's code, page
 - [x] Arrow keys; f hides the rail
-- [ ] Folding of long child lists; rail scrolls to the current row
+- [~] Folding of long child lists; rail scrolls to the current row
 
 ## Lens (§4.5)
 - [x] Overview cards; ring with neighbours, focus card, orbit

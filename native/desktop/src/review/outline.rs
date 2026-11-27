@@ -14,6 +14,8 @@ pub struct OutlineView {
     page: Entity<CodePane>,
     /// The reading pane takes the whole width.
     pub filled: bool,
+    /// Parents whose long lists of children you've opened.
+    expanded: HashSet<String>,
     _subscription: Subscription,
 }
 
@@ -67,10 +69,10 @@ impl OutlineView {
             }
             cx.notify();
         });
-        Self { review, page, filled: false, _subscription: subscription }
+        Self { review, page, filled: false, expanded: HashSet::new(), _subscription: subscription }
     }
 
-    fn rail(&self, cx: &App) -> impl IntoElement {
+    fn rail(&self, this: WeakEntity<Self>, cx: &App) -> impl IntoElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
         let (muted, border, hover, active, ok, accent) = (theme.muted_foreground, theme.border, theme.list_hover, theme.list_active, theme.green, theme.blue);
@@ -114,7 +116,52 @@ impl OutlineView {
                 continue;
             }
             let (mut last_band, mut last_via) = (None, None);
-            for (pid, depth, via) in tree_of(review, ci) {
+            let tree = tree_of(review, ci);
+            // A parent with more than seven children shows six, then "+N more", unless you're among the rest.
+            let mut parent_of: Vec<Option<usize>> = Vec::with_capacity(tree.len());
+            let mut stack: Vec<usize> = Vec::new();
+            for (i, row) in tree.iter().enumerate() {
+                stack.truncate(row.1);
+                parent_of.push(stack.last().copied());
+                stack.push(i);
+            }
+            let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (i, parent) in parent_of.iter().enumerate() {
+                if let Some(parent) = parent {
+                    children.entry(*parent).or_default().push(i);
+                }
+            }
+            let under = |root: usize, i: usize| {
+                let mut at = Some(i);
+                while let Some(x) = at {
+                    if x == root {
+                        return true;
+                    }
+                    at = parent_of[x];
+                }
+                false
+            };
+            let focus_row = tree.iter().position(|row| review.canonical(&row.0) == review.focus);
+            let mut hidden: HashSet<usize> = HashSet::new();
+            let mut more: HashMap<usize, (usize, String, usize)> = HashMap::new(); // after this row: how many, whose, at what depth
+            for (parent, kids) in &children {
+                let rest = &kids[6.min(kids.len())..];
+                if kids.len() <= 7 || self.expanded.contains(&tree[*parent].0) || rest.iter().any(|k| focus_row.is_some_and(|f| under(*k, f))) {
+                    continue;
+                }
+                for i in 0..tree.len() {
+                    if rest.iter().any(|k| under(*k, i)) {
+                        hidden.insert(i);
+                    }
+                }
+                let last_shown = (0..tree.len()).filter(|i| under(kids[5], *i)).max().unwrap_or(kids[5]);
+                more.insert(last_shown, (rest.len(), tree[*parent].0.clone(), tree[kids[0]].1));
+            }
+            for (row_ix, (pid, depth, via)) in tree.clone().into_iter().enumerate() {
+                if hidden.contains(&row_ix) {
+                    continue;
+                }
+                let more_here = more.get(&row_ix).cloned();
                 let Some(placed) = review.get(&pid) else { continue };
                 let change = review.node_of(&pid).is_some_and(GNode::is_change);
                 let current = review.focus == review.canonical(&pid);
@@ -150,6 +197,27 @@ impl OutlineView {
                         .when(reviewed, |row| row.child(div().flex_none().text_color(ok).child("✓")))
                         .when(placed.pl.repeat_of.is_some(), |row| row.child(div().flex_none().text_color(muted).child("↺"))),
                 );
+                if let Some((n, parent, depth)) = more_here {
+                    let this = this.clone();
+                    rail = rail.child(
+                        div()
+                            .id(SharedString::from(format!("more:{parent}")))
+                            .h(px(24.))
+                            .pl(px(14. + 18. * depth as f32))
+                            .text_xs()
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .hover(|row| row.text_color(accent))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.expanded.insert(parent.clone());
+                                    cx.notify();
+                                })
+                                .ok();
+                            })
+                            .child(format!("+{n} more")),
+                    );
+                }
             }
         }
         if !review.graph.low_signal.is_empty() {
@@ -292,7 +360,7 @@ impl Render for OutlineView {
         h_flex()
             .size_full()
             .items_start()
-            .when(!self.filled, |row| row.child(div().w(px(340.)).flex_none().h_full().border_r_1().border_color(theme.border).bg(theme.sidebar).child(div().id("outline-rail").size_full().overflow_y_scrollbar().child(self.rail(cx)))))
+            .when(!self.filled, |row| row.child(div().w(px(340.)).flex_none().h_full().border_r_1().border_color(theme.border).bg(theme.sidebar).child(div().id("outline-rail").size_full().overflow_y_scrollbar().child(self.rail(cx.weak_entity(), cx)))))
             .child(div().flex_1().min_w_0().h_full().child(pane))
     }
 }
