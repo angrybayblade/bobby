@@ -86,9 +86,9 @@ something this list missed; a line is never reworded to pass.
 - [x] Sections per page with title, stat, reviewed box
 - [x] Inline and split layouts; syntax colours; word-level emphasis
 - [x] Hunk header reads `L<n> · <context>` with its own +a −d
-- [ ] Coloured bar beside changed, selected and current rows
+- [~] Coloured bar beside changed, selected and current rows
 - [~] Context expansion (whole file, folded) — the web's is 12 lines per click
-- [ ] Folding of long blocks
+- [x] Folding of long blocks
 - [~] Low-signal page collapsed with reasons
 - [x] Why a page is here (outside file viewers)
 - [~] Line selection by click, shift-click, drag; the + on a line

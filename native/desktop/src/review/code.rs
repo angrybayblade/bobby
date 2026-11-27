@@ -3,7 +3,7 @@
 use crate::api::{ago, Band, Comment, GDiscussion, GNode, PrivateNote};
 use crate::model::{Changed, Review, LOW};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffFile, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::TextView;
@@ -96,6 +96,8 @@ pub struct CodePane {
     confirm: Option<String>,
     /// Every thread here folded, whatever the setting says.
     quiet: bool,
+    /// Sections you've unfolded yourself: they stay open when the pages are laid out again.
+    opened: std::collections::HashSet<SharedString>,
     /// Long comments you've opened in full.
     full: std::collections::HashSet<String>,
     /// A note being written on the file itself.
@@ -237,12 +239,20 @@ impl CodePane {
             _ => {}
         });
         // Selecting lines offers what to do with them.
-        let selection = cx.subscribe(&diff, |_: &mut Self, _, event: &gpui_kit::component::diff::DiffEvent, cx| {
-            if matches!(event, gpui_kit::component::diff::DiffEvent::SelectionEnded(_) | gpui_kit::component::diff::DiffEvent::SelectionChanged(_)) {
+        let selection = cx.subscribe(&diff, |this: &mut Self, _, event: &DiffEvent, cx| match event {
+            DiffEvent::SelectionEnded(_) | DiffEvent::SelectionChanged(_) => cx.notify(),
+            DiffEvent::FileExpanded(key) => {
+                this.opened.insert(key.clone());
                 cx.notify();
             }
+            DiffEvent::FileCollapsed(key) => {
+                this.opened.remove(key);
+                cx.notify();
+            }
+            _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, full: Default::default(), file_note: None, _subscriptions: vec![subscription, selection] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, _subscriptions: vec![subscription, selection] };
+        pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
         if std::env::var_os("BOBBY_SHOT_WHOLE").is_some() {
@@ -265,10 +275,61 @@ impl CodePane {
         (sections, files, mode_of(review))
     }
 
-    /// For a viewer that shows one file under the file's own header.
+    /// For a viewer that shows one file under the file's own header. Nothing folds there.
     pub fn in_file(mut self) -> Self {
         self.in_file = true;
         self
+    }
+
+    /// What a folded section says of itself, if its page folds: untouched code, or a change that only adds or only
+    /// removes. A page that both adds and removes is always open.
+    fn fold_label(review: &Review, section: &Section) -> Option<String> {
+        if section.pid == LOW {
+            return None;
+        }
+        if let Some(GNode::Context { snippet, .. }) = review.node_of(&section.pid) {
+            return Some(format!("untouched · {} lines", snippet.lines.len()));
+        }
+        let hunks: Vec<_> = review.hunks_of(&section.pid).into_iter().filter(|h| h.file == section.path).collect();
+        let count = |t: &str| hunks.iter().flat_map(|h| &h.lines).filter(|l| l.t == t).count();
+        let (added, removed) = (count("+"), count("-"));
+        let status = review.graph.files.iter().find(|f| f.path == section.path).map(|f| f.status.as_str()).unwrap_or("");
+        match (added, removed, status) {
+            (0, 0, _) => None,
+            (a, 0, "added") => Some(format!("new file · +{a}")),
+            (0, d, "deleted") => Some(format!("deleted file · −{d}")),
+            (a, 0, _) => Some(format!("{a} line{} added", if a == 1 { "" } else { "s" })),
+            (0, d, _) => Some(format!("{d} line{} removed", if d == 1 { "" } else { "s" })),
+            _ => None,
+        }
+    }
+
+    /// Folds the sections that start folded, but for the ones you've opened.
+    fn fold(&mut self, cx: &mut Context<Self>) {
+        if self.in_file {
+            return;
+        }
+        let review = self.review.read(cx);
+        let keys: Vec<SharedString> = self.sections.values().filter(|s| !self.opened.contains(&s.key) && Self::fold_label(review, s).is_some()).map(|s| s.key.clone()).collect();
+        self.diff.update(cx, |diff, cx| {
+            for key in keys {
+                diff.set_file_collapsed(&key, true, cx);
+            }
+        });
+    }
+
+    /// Opens every folded section of a page; says whether any was folded.
+    pub fn unfold(&mut self, pid: &str, cx: &mut Context<Self>) -> bool {
+        let keys: Vec<SharedString> = self.sections.values().filter(|s| s.pid == pid && self.diff.read(cx).is_file_collapsed(&s.key)).map(|s| s.key.clone()).collect();
+        for key in &keys {
+            self.opened.insert(key.clone());
+        }
+        self.diff.update(cx, |diff, cx| {
+            for key in &keys {
+                diff.set_file_collapsed(key, false, cx);
+            }
+        });
+        !keys.is_empty()
     }
 
     pub fn pages(&self) -> &[String] {
@@ -282,6 +343,7 @@ impl CodePane {
         self.pids = pids;
         self.sections = Rc::new(sections);
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
+        self.fold(cx);
         cx.notify();
     }
 
@@ -449,6 +511,7 @@ impl CodePane {
 
     /// `c` and `m`: a comment or a note on the selected lines, else on the page's likeliest line.
     pub fn compose_on(&mut self, pid: &str, note: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.unfold(pid, cx);
         let range = self.diff.read(cx).selected_lines().or_else(|| self.target(pid, cx));
         if let Some(range) = range {
             self.diff.update(cx, |diff, cx| diff.scroll_to_line(DiffLinePosition::new(range.path().clone(), range.end_side(), range.end()), cx));
@@ -458,6 +521,7 @@ impl CodePane {
 
     /// `]` `[` and, growing the selection, `}` `{`: selects the next or previous line of the page.
     pub fn move_line(&mut self, pid: &str, by: i32, extend: bool, cx: &mut Context<Self>) {
+        self.unfold(pid, cx);
         let Some(current) = self.diff.read(cx).selected_lines().or_else(|| self.target(pid, cx)) else { return };
         let fresh = self.diff.read(cx).selected_lines().is_none();
         let end = if fresh { current.end() as i32 } else { current.end() as i32 + by };
@@ -526,6 +590,10 @@ impl CodePane {
 
     /// `e`: the page's file whole, or back to its changed lines.
     pub fn expand(&mut self, pid: &str, cx: &mut Context<Self>) {
+        // Open what's folded first; more context after.
+        if self.unfold(pid, cx) {
+            return;
+        }
         let review = self.review.read(cx);
         let path = review.node_of(pid).map(|n| n.path().to_string());
         let can = review.caps.files && path.as_ref().is_some_and(|p| review.graph.files.iter().find(|f| &f.path == p).is_none_or(|f| f.status != "deleted" && !f.binary));
@@ -1066,11 +1134,31 @@ impl CodePane {
 impl Render for CodePane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (review, sections) = (self.review.clone(), self.sections.clone());
-        let (annotations, cards) = self.cards(cx);
+        let (mut annotations, cards) = self.cards(cx);
+        // A folded section is its header alone: what sits under its lines waits until it's opened.
+        annotations.retain(|a| !self.diff.read(cx).is_file_collapsed(a.path()));
         let cards = Rc::new(cards);
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());
         let header_pane = cx.weak_entity();
         let in_file = self.in_file;
+        // Folded sections say what's in them.
+        let folded: Rc<HashMap<SharedString, String>> = Rc::new({
+            let (r, diff) = (self.review.read(cx), self.diff.read(cx));
+            self.sections.values().filter(|s| diff.is_file_collapsed(&s.key)).filter_map(|s| Self::fold_label(r, s).map(|label| (s.key.clone(), label))).collect()
+        });
+        // A bar beside each changed line, in its colour.
+        let bars: Vec<DiffGutterMarker> = {
+            let r = self.review.read(cx);
+            self.sections
+                .values()
+                .flat_map(|s| r.hunks_of(&s.pid).into_iter().filter(|h| h.file == s.path).flat_map(|h| &h.lines).filter_map(|l| match l.t.as_str() {
+                    "+" => l.n.map(|n| (DiffSide::Modified, n)),
+                    "-" => l.o.map(|o| (DiffSide::Original, o)),
+                    _ => None,
+                }).map(|(side, line)| DiffGutterMarker::new(SharedString::from(format!("bar:{}:{}:{line}", s.key, if side == DiffSide::Modified { "n" } else { "o" })), DiffLinePosition::new(s.key.clone(), side, line as usize))).collect::<Vec<_>>())
+                .collect()
+        };
+        let (bar_add, bar_del) = (crate::ui::look(cx).ok, crate::ui::look(cx).risk);
         let whole_paths: std::collections::HashSet<String> = self.whole.keys().cloned().collect();
         // A deleted file has no lines at the head commit to show.
         let whole_status: HashMap<String, bool> = self.review.read(cx).graph.files.iter().map(|f| (f.path.clone(), f.status != "deleted" && !f.binary)).collect();
@@ -1078,6 +1166,8 @@ impl Render for CodePane {
             .size_full()
             // The hunks' own headings are drawn as Bobby's (`Card::Hunk`); the viewer's would say `@@ -1,6 +1,6 @@`.
             .hunk_separator(if self.whole.is_empty() { DiffHunkSeparator::Simple } else { DiffHunkSeparator::Metadata })
+            .gutter_markers(bars)
+            .render_gutter_marker(move |marker, _, _| div().size_full().flex().justify_center().child(div().w(px(3.)).h_full().bg(if marker.position().side() == DiffSide::Modified { bar_add } else { bar_del })))
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
                 let id: SharedString = annotation.id().to_string().into();
@@ -1163,6 +1253,7 @@ impl Render for CodePane {
                     .when(file.additions() + file.deletions() > 0, |row| {
                         row.child(h_flex().flex_none().gap(rems(0.3)).font_family(l.mono.clone()).text_size(rems(0.72)).child(div().text_color(l.ok).child(format!("+{}", file.additions()))).child(div().text_color(l.risk).child(format!("−{}", file.deletions()))))
                     })
+                    .children(folded.get(&section.key).cloned().map(|label| div().flex_none().text_size(rems(0.72)).text_color(l.faint).child(format!("{label} · show"))))
                     .when(flagged, |row| row.child(div().flex_none().text_color(l.warn).child("⚑")))
                     .when(can_unfold, |row| {
                         let (pane, path) = (header_pane.clone(), section.path.clone());
