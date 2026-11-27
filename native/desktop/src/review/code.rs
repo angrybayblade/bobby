@@ -104,7 +104,57 @@ pub struct CodePane {
     full: std::collections::HashSet<String>,
     /// A note being written on the file itself.
     file_note: Option<(SharedString, Entity<TextareaState>)>,
+    /// Where this frame drew the pages' headings: the canvas reads it back.
+    pub drawn: Rc<std::cell::RefCell<Drawn>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Where a viewer drew its pages' headings this frame, read back by the canvas: to anchor its edges at them, and to
+/// tell from a scroll which page you're reading. Written as the frame is laid out, so it's read when painting.
+#[derive(Default)]
+pub struct Drawn {
+    pub body: Bounds<Pixels>,
+    /// Each heading drawn: its page's place among the pages, and where it is in the window.
+    pub heads: Vec<(usize, Bounds<Pixels>)>,
+    /// The page at the body's top when no heading is in sight: kept from the last frame that had one.
+    top: usize,
+}
+
+/// Further than any window reaches: where a page out of sight starts.
+pub const FAR: f32 = 1e9;
+
+impl Drawn {
+    fn begin(&mut self, body: Bounds<Pixels>) {
+        self.body = body;
+        self.heads.clear();
+    }
+
+    /// Where each of `n` pages runs down the window, from its heading to the next one's. One wholly out of sight
+    /// above runs from -FAR to -FAR; below, FAR to FAR; the one you're inside with no heading in sight, -FAR to FAR.
+    pub fn spans(&mut self, n: usize) -> Vec<(f32, f32)> {
+        let mut heads: Vec<(usize, f32)> = self.heads.iter().map(|(i, b)| (*i, f32::from(b.top()))).collect();
+        heads.sort_by_key(|h| h.0);
+        heads.dedup_by_key(|h| h.0);
+        if let Some(&(first, _)) = heads.first() {
+            let top = f32::from(self.body.top());
+            self.top = heads.iter().rev().find(|h| h.1 <= top).map_or(first.saturating_sub(1), |h| h.0);
+        }
+        let start = |i: usize| match heads.iter().find(|h| h.0 == i) {
+            Some(h) => h.1,
+            None if heads.is_empty() => if i <= self.top { -FAR } else { FAR },
+            None => if i < heads[0].0 { -FAR } else { FAR },
+        };
+        (0..n).map(|i| (start(i), if i + 1 < n { start(i + 1) } else { FAR })).collect()
+    }
+
+    /// The page you're reading: the last whose heading is at or above a third of the way down the body.
+    pub fn reading(&mut self, n: usize) -> Option<usize> {
+        if self.body.size.height <= px(0.) {
+            return None;
+        }
+        let third = f32::from(self.body.top() + self.body.size.height / 3.);
+        Some(self.spans(n).iter().rposition(|s| s.0 <= third).unwrap_or(0))
+    }
 }
 
 fn side_of(side: &str) -> DiffSide {
@@ -253,7 +303,7 @@ impl CodePane {
             }
             _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, _subscriptions: vec![subscription, selection] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, drawn: Default::default(), _subscriptions: vec![subscription, selection] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -1173,7 +1223,9 @@ impl CodePane {
 
 impl Render for CodePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let diff = self.render_diff(window, cx).into_any_element();
+        // Where the body is this frame: laid out before the headings in it, which then say where they are.
+        let drawn = self.drawn.clone();
+        let diff = div().relative().size_full().child(canvas(move |bounds, _, _| drawn.borrow_mut().begin(bounds), |_, _, _, _| {}).absolute().size_full()).child(self.render_diff(window, cx)).into_any_element();
         // The low-signal page says what it is, over its files.
         if self.in_file || self.sections.is_empty() || !self.sections.values().all(|s| s.pid == LOW) {
             return diff;
@@ -1212,6 +1264,7 @@ impl CodePane {
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());
         let header_pane = cx.weak_entity();
         let in_file = self.in_file;
+        let (drawn, order): (_, Rc<HashMap<String, usize>>) = (self.drawn.clone(), Rc::new(self.pids.iter().enumerate().map(|(i, pid)| (pid.clone(), i)).collect()));
         // Folded sections say what's in them.
         let folded: Rc<HashMap<SharedString, String>> = Rc::new({
             let (r, diff) = (self.review.read(cx), self.diff.read(cx));
@@ -1325,8 +1378,11 @@ impl CodePane {
                 let (pid, mark_review) = (section.pid.clone(), review.clone());
                 let (focus_pid, focus_review) = (section.pid.clone(), review.clone());
                 let l = crate::ui::look(cx);
+                let (drawn, ix) = (drawn.clone(), order.get(&section.pid).copied());
                 h_flex()
                     .id(SharedString::from(format!("head:{}", section.key)))
+                    .relative()
+                    .children(ix.map(|ix| canvas(move |bounds, _, _| drawn.borrow_mut().heads.push((ix, bounds)), |_, _, _, _| {}).absolute().size_full()))
                     .flex_1()
                     .min_w_0()
                     .gap(rems(0.5))
