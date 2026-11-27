@@ -397,11 +397,8 @@ impl Render for Settings {
                         // All-digit values are numbers in the settings file, as the web app saves them.
                         let saved = value.parse::<u32>().map(|n| json!(n)).unwrap_or_else(|_| json!(*value));
                         model.update(cx, |r, cx| r.save_settings(json!({ *key: saved }), cx));
-                        if *key == "theme" {
-                            crate::theme::apply(value, Some(window), cx);
-                        }
-                        if *key == "size" {
-                            crate::theme::apply_size(&model.read(cx).settings.clone(), cx);
+                        if ["theme", "size", "palette", "font", "spacing"].contains(key) {
+                            crate::theme::look(&model.read(cx).settings.clone(), None, Some(window), cx);
                         }
                     })
                 })))
@@ -788,8 +785,8 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                     Run::Level(level) => review.update(cx, |r, cx| r.set_level(level, cx)),
                     Run::Setting(key, value) => {
                         review.update(cx, |r, cx| r.save_settings(json!({ key: value }), cx));
-                        if key == "theme" {
-                            crate::theme::apply(value, Some(window), cx);
+                        if ["theme", "size", "palette", "font", "spacing"].contains(&key) {
+                            crate::theme::look(&review.read(cx).settings.clone(), None, Some(window), cx);
                         }
                     }
                     Run::NextUnreviewed => review.update(cx, |r, cx| {

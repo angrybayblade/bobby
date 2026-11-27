@@ -30,31 +30,42 @@ pub struct Look {
     pub note: Hsla,
     pub mono: SharedString,
     pub sans: SharedString,
+    /// The reading font: for what's said rather than what's labelled (a page's why, comments, notes, a dialog's text).
+    pub prose: SharedString,
 }
 
 pub fn look(cx: &App) -> Look {
     let theme = cx.theme();
-    let dark = theme.is_dark();
-    let pick = |d: u32, l: u32| -> Hsla { if dark { rgb(d).into() } else { rgb(l).into() } };
-    let picka = |d: u32, l: u32| -> Hsla { if dark { rgba(d).into() } else { rgba(l).into() } };
+    let style = crate::theme::current(cx);
+    use crate::palettes::*;
+    let c = match (style.palette.as_str(), theme.is_dark()) {
+        ("warm", true) => WARM_DARK,
+        ("warm", false) => WARM_LIGHT,
+        ("silverpoint", true) => SILVERPOINT_DARK,
+        ("silverpoint", false) => SILVERPOINT_LIGHT,
+        (_, true) => GITHUB_DARK,
+        (_, false) => GITHUB_LIGHT,
+    };
+    let at = |i: usize| -> Hsla { rgba(c[i]).into() };
     Look {
-        bg: pick(0x0d1117, 0xffffff),
-        raised: pick(0x151b23, 0xf6f8fa),
-        line: pick(0x3d444d, 0xd1d9e0),
-        line_soft: pick(0x262c36, 0xe2e7ec),
-        text: pick(0xf0f6fc, 0x1f2328),
-        muted: pick(0x9198a1, 0x59636e),
-        faint: pick(0x6e7681, 0x818b98),
-        signal: pick(0x4493f8, 0x0969da),
-        signal_ink: pick(0x0d1117, 0xffffff),
-        signal_soft: picka(0x388bfd26, 0x0969da1a),
-        risk: pick(0xf85149, 0xd1242f),
-        ok: pick(0x3fb950, 0x1a7f37),
-        hunk: picka(0x388bfd1a, 0xddf4ffff),
-        warn: pick(0xd29922, 0x9a6700),
-        note: pick(0xab7df8, 0x8250df),
+        bg: at(0),
+        raised: at(1),
+        line: at(2),
+        line_soft: at(3),
+        text: at(4),
+        muted: at(5),
+        faint: at(6),
+        signal: at(7),
+        signal_ink: at(8),
+        signal_soft: at(9),
+        risk: at(10),
+        ok: at(11),
+        hunk: at(12),
+        warn: at(13),
+        note: at(14),
         mono: theme.mono_font_family.clone(),
         sans: theme.font_family.clone(),
+        prose: style.prose.unwrap_or_else(|| theme.font_family.clone()),
     }
 }
 

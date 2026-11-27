@@ -106,7 +106,11 @@ impl HomeView {
             let answer = cx.background_spawn(async move { client.home() }).await;
             this.update(cx, |this, cx| {
                 match answer {
-                    Ok(home) => this.home = Some(home),
+                    Ok(home) => {
+                        // Your style, before a review's settings come.
+                        crate::theme::look(&home.settings, None, None, cx);
+                        this.home = Some(home);
+                    }
                     Err(error) => this.error = Some(format!("Couldn't reach Bobby: {error}")),
                 }
                 cx.notify();

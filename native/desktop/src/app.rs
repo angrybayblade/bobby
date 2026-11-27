@@ -114,9 +114,8 @@ impl Bobby {
                             }
                             match session {
                                 Ok(session) => {
-                                    crate::theme::apply_size(&session.settings, cx);
                                     crate::review::keys::bind(&session.settings, cx);
-                                    crate::theme::apply(this.launch.theme.as_deref().unwrap_or_else(|| crate::model::setting(&session.settings, "theme", "system")), Some(window), cx);
+                                    crate::theme::look(&session.settings, None, Some(window), cx);
                                     let (client, launch, id) = (this.client.clone(), this.launch.clone(), id.clone());
                                     let review = cx.new(|cx| {
                                         let mut review = Review::new(id, client, *graph, session, cx);

@@ -11,6 +11,7 @@ mod frames;
 mod gh;
 mod home;
 mod model;
+mod palettes;
 mod review;
 mod theme;
 mod ui;
@@ -76,7 +77,7 @@ fn main() {
         if let Ok(http) = reqwest_client::ReqwestClient::user_agent("bobby-desktop") {
             cx.set_http_client(std::sync::Arc::new(http));
         }
-        theme::apply(launch.theme.as_deref().unwrap_or("system"), None, cx);
+        theme::look(&serde_json::Value::Null, launch.theme.as_deref(), None, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         review::bind_keys(cx);
