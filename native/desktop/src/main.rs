@@ -111,6 +111,9 @@ enum Step {
     Key(Keystroke),
     /// A click at a point of the window; with ⌘ held, and shift too.
     Click(Point<Pixels>, bool, bool),
+    /// A click with the right button, and a double click.
+    RightClick(Point<Pixels>),
+    DoubleClick(Point<Pixels>),
     /// Text, typed a key at a time.
     Type(&'static str),
     /// The pointer pressed at one point, moved to another, and let go.
@@ -131,6 +134,10 @@ fn steps(script: &'static str) -> Vec<Step> {
         .filter_map(|word| {
             if let Some(xy) = word.strip_prefix("click:") {
                 Some(Step::Click(at(xy).0, false, false))
+            } else if let Some(xy) = word.strip_prefix("rclick:") {
+                Some(Step::RightClick(at(xy).0))
+            } else if let Some(xy) = word.strip_prefix("dblclick:") {
+                Some(Step::DoubleClick(at(xy).0))
             } else if let Some(xy) = word.strip_prefix("cmdclick:") {
                 Some(Step::Click(at(xy).0, true, false))
             } else if let Some(xy) = word.strip_prefix("cmdshiftclick:") {
@@ -176,6 +183,16 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                     window.draw(cx).clear(cx);
                     window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }), cx);
                     window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }), cx);
+                }
+                Step::RightClick(position) | Step::DoubleClick(position) => {
+                    let modifiers = Modifiers::default();
+                    let (button, clicks) = if matches!(step, Step::RightClick(_)) { (MouseButton::Right, 1) } else { (MouseButton::Left, 2) };
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+                    window.draw(cx).clear(cx);
+                    for click_count in 1..=clicks {
+                        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false }), cx);
+                        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }), cx);
+                    }
                 }
                 Step::Drag(from, to) => {
                     let modifiers = Modifiers::default();

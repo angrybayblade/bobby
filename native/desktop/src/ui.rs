@@ -120,3 +120,18 @@ pub fn check(label: &'static str, on: bool, l: &Look) -> Div {
         .child(div().size(rems(0.62)).rounded(px(2.)).border_1().border_color(if on { l.ok } else { l.muted }).when(on, |b| b.bg(l.ok)))
         .child(label)
 }
+
+/// Whether this run only draws a picture of itself: it must not reach outside the window.
+pub fn shot() -> bool {
+    std::env::args().any(|a| a == "--shot")
+}
+
+/// Opens a page in the browser; a screenshot run says where it would have gone.
+pub fn open_url(url: &str, cx: &mut App) {
+    if shot() { eprintln!("open: {url}") } else { cx.open_url(url) }
+}
+
+/// Copies text to the clipboard; a screenshot run says what it would have copied.
+pub fn copy(text: &str, cx: &mut App) {
+    if shot() { eprintln!("copy: {text}") } else { cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())) }
+}

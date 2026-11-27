@@ -99,7 +99,7 @@ impl ReviewView {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
                 match change {
                     Changed::Toast(text) => this.say(String::new(), text.clone(), 6, cx),
@@ -182,6 +182,25 @@ impl ReviewView {
             }
         })
         .detach();
+        // Count each key you use, so its hint can go once you know it: saved when a count reaches five.
+        let counted = review.clone();
+        let uses = cx.observe_keystrokes(move |_, event, _, cx| {
+            let Some(id) = event.action.as_deref().and_then(keys::id_of) else { return };
+            counted.update(cx, |r, cx| {
+                let n = r.settings.get("hintUses").and_then(|u| u.get(id)).and_then(|n| n.as_u64()).unwrap_or(0) + 1;
+                if n > 5 {
+                    return;
+                }
+                let mut all = r.settings.get("hintUses").cloned().filter(|u| u.is_object()).unwrap_or_else(|| json!({}));
+                all[id] = json!(n);
+                if n == 5 {
+                    r.save_settings(json!({ "hintUses": all }), cx);
+                } else if let Some(settings) = r.settings.as_object_mut() {
+                    settings.insert("hintUses".into(), all);
+                }
+            });
+        });
+        subscriptions.push(uses);
         let seen = review.read(cx).focus.clone();
         // Last sitting's trail: where you ended is one step back.
         let mut back: Vec<String> = Vec::new();
@@ -333,11 +352,13 @@ impl ReviewView {
 
     /// Where this review's trail is kept between sittings; nowhere for a screenshot run.
     fn trail_file(id: &str) -> Option<std::path::PathBuf> {
-        if std::env::args().any(|a| a == "--shot") {
-            return None;
-        }
-        let home = std::env::var_os("HOME")?;
-        Some(std::path::Path::new(&home).join(".bobby-desktop").join("trails").join(format!("{}.json", id.replace('/', "_"))))
+        // A screenshot run keeps no trail, unless told where (a test of the trail itself).
+        let dir = match std::env::var_os("BOBBY_TRAILS") {
+            Some(dir) => std::path::PathBuf::from(dir),
+            None if crate::ui::shot() => return None,
+            None => std::path::Path::new(&std::env::var_os("HOME")?).join(".bobby-desktop").join("trails"),
+        };
+        Some(dir.join(format!("{}.json", id.replace('/', "_"))))
     }
 
     fn save_trail(&self, cx: &App) {
@@ -840,21 +861,45 @@ impl ReviewView {
         let l = look(cx);
         let review = self.review.read(cx);
         let diff = review.view == "diff";
-        let mut hints: Vec<(&[&str], &str)> = match review.level {
-            0 => vec![(&["j", "k"], "step"), (&["enter"], "open core"), (&["v"], "switch view")],
-            1 => vec![(&["j", "k"], "step"), (&["f"], "focus"), (&["d"], "fit"), (&["g"], "details"), (&["x"], "flag for later"), (&["a"], "looks good →"), (&["c"], "comment"), (&["e"], "open / more"), (&["esc"], "overview")],
-            _ => vec![(&["j", "k"], "next / back"), (&["g"], "back"), (&["a"], "looks good →"), (&["x"], "flag"), (&["c"], "comment"), (&["e"], "open / more"), (&["p"], "park a thought"), (&["esc"], "zoom out")],
+        // Each hint: its keys, what they do, and the actions whose use teaches it.
+        let mut hints: Vec<(&[&str], &str, &[&str])> = match review.level {
+            0 => vec![(&["j", "k"], "step", &["next", "prev"]), (&["enter"], "open core", &["zoomIn"]), (&["v"], "switch view", &["nextView"])],
+            1 => vec![
+                (&["j", "k"], "step", &["next", "prev"]),
+                (&["f"], "focus", &["focus"]),
+                (&["d"], "fit", &["fit"]),
+                (&["g"], "details", &["fullScreen"]),
+                (&["x"], "flag for later", &["flag"]),
+                (&["a"], "looks good →", &["reviewed"]),
+                (&["c"], "comment", &["comment"]),
+                (&["e"], "open / more", &["expand"]),
+                (&["esc"], "overview", &["zoomOut"]),
+            ],
+            _ => vec![
+                (&["j", "k"], "next / back", &["next", "prev"]),
+                (&["g"], "back", &["fullScreen"]),
+                (&["a"], "looks good →", &["reviewed"]),
+                (&["x"], "flag", &["flag"]),
+                (&["c"], "comment", &["comment"]),
+                (&["e"], "open / more", &["expand"]),
+                (&["p"], "park a thought", &["park"]),
+                (&["esc"], "zoom out", &["zoomOut"]),
+            ],
         };
         if diff && review.level < 2 {
-            hints.insert(1, (&["shift", "←", "shift", "→"], "back / forth"));
+            hints.insert(1, (&["shift", "←", "shift", "→"], "back / forth", &["back", "forth"]));
         }
         if !diff {
             hints.retain(|h| h.1 != "fit");
         }
-        // Hidden: only how to find them.
-        if review.setting("hints", "fade") == "never" {
-            hints.clear();
+        // Hidden: only how to find them. Fading: a hint goes once each of its keys has been used five times.
+        let used = |id: &str| review.settings.get("hintUses").and_then(|u| u.get(id)).and_then(|n| n.as_u64()).unwrap_or(0);
+        match review.setting("hints", "fade") {
+            "never" => hints.clear(),
+            "always" => {}
+            _ => hints.retain(|h| h.2.iter().any(|id| used(id) < 5)),
         }
+        let mut hints: Vec<(&[&str], &str)> = hints.into_iter().map(|h| (h.0, h.1)).collect();
         hints.extend([(&["?"][..], "all keys"), (&["⌘K"][..], "commands")]);
         h_flex().min_h(px(36.)).flex_none().px(px(20.)).gap(px(18.)).border_t_1().border_color(l.line_soft).text_size(px(12.)).text_color(l.faint).overflow_hidden().children(hints.into_iter().map(|(keys, what)| {
             h_flex().flex_none().gap(px(4.)).children(keys.iter().map(|key| kbd(*key, &l))).child(div().pl(px(2.)).child(what))

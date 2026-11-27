@@ -16,6 +16,9 @@ pub struct OutlineView {
     pub filled: bool,
     /// Parents whose long lists of children you've opened.
     expanded: HashSet<String>,
+    /// The rail's scroll, and the focus it last scrolled to.
+    rail_scroll: ScrollHandle,
+    scrolled_to: String,
     _subscription: Subscription,
 }
 
@@ -69,15 +72,17 @@ impl OutlineView {
             }
             cx.notify();
         });
-        Self { review, page, filled: false, expanded: HashSet::new(), _subscription: subscription }
+        Self { review, page, filled: false, expanded: HashSet::new(), rail_scroll: ScrollHandle::new(), scrolled_to: String::new(), _subscription: subscription }
     }
 
-    fn rail(&self, this: WeakEntity<Self>, cx: &App) -> impl IntoElement {
+    /// The rail, and which of its rows is the one you're on.
+    fn rail(&self, this: WeakEntity<Self>, cx: &App) -> (Div, Option<usize>) {
         let review = self.review.read(cx);
         let theme = cx.theme();
         let (muted, border, hover, active, ok, accent) = (theme.muted_foreground, theme.border, theme.list_hover, theme.list_active, theme.green, theme.blue);
         let here = review.get(&review.focus).map(|p| p.ci);
         let mut rail = v_flex().w_full().p_2().gap_0p5();
+        let (mut rows, mut at) = (0usize, None);
         for (ci, core) in review.graph.cores.iter().enumerate() {
             let pages: Vec<&String> = review.ix.walk.iter().filter(|p| review.get(p).is_some_and(|x| x.ci == ci)).collect();
             if pages.is_empty() {
@@ -86,6 +91,7 @@ impl OutlineView {
             let (done, total) = review.core_progress(ci);
             let open = here == Some(ci) && review.level > 0;
             let model = self.review.clone();
+            rows += 1;
             rail = rail.child(
                 v_flex()
                     .id(("core", ci))
@@ -171,6 +177,10 @@ impl OutlineView {
                 let label = via.clone().filter(|v| !v.is_empty() && last_via.as_ref() != Some(v));
                 last_band = Some(placed.pl.band);
                 last_via = via;
+                if current {
+                    at = Some(rows);
+                }
+                rows += 1;
                 rail = rail.child(
                     h_flex()
                         .id(SharedString::from(format!("row:{pid}")))
@@ -199,6 +209,7 @@ impl OutlineView {
                 );
                 if let Some((n, parent, depth)) = more_here {
                     let this = this.clone();
+                    rows += 1;
                     rail = rail.child(
                         div()
                             .id(SharedString::from(format!("more:{parent}")))
@@ -244,7 +255,7 @@ impl OutlineView {
                     .when(review.is_reviewed(LOW), |row| row.child(div().text_color(ok).child("✓"))),
             );
         }
-        rail
+        (rail, at)
     }
 
     /// The overview: what the PR does, and its cores.
@@ -349,6 +360,13 @@ impl OutlineView {
 
 impl Render for OutlineView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The rail keeps the row you're on in sight: scrolled to once each time the focus moves.
+        let (rail, at) = self.rail(cx.weak_entity(), cx);
+        let focus = self.review.read(cx).focus.clone();
+        if let (Some(at), true) = (at, self.scrolled_to != focus) {
+            self.rail_scroll.scroll_to_item(at);
+            self.scrolled_to = focus;
+        }
         let review = self.review.read(cx);
         let theme = cx.theme();
         let core = review.get(&review.focus).map(|p| p.ci);
@@ -360,7 +378,7 @@ impl Render for OutlineView {
         h_flex()
             .size_full()
             .items_start()
-            .when(!self.filled, |row| row.child(div().w(px(340.)).flex_none().h_full().border_r_1().border_color(theme.border).bg(theme.sidebar).child(div().id("outline-rail").size_full().overflow_y_scrollbar().child(self.rail(cx.weak_entity(), cx)))))
+            .when(!self.filled, |row| row.child(div().w(px(340.)).flex_none().h_full().border_r_1().border_color(theme.border).bg(theme.sidebar).child(rail.id("outline-rail").size_full().overflow_y_scroll().track_scroll(&self.rail_scroll))))
             .child(div().flex_1().min_w_0().h_full().child(pane))
     }
 }

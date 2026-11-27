@@ -353,10 +353,10 @@ impl Render for HomeView {
                         let mut menu = menu.item(PopupMenuItem::new("Open review").on_click(window.listener_for(&view, move |this: &mut Self, _, window, cx| this.open_row(at, window, cx))));
                         if let Some(url) = url.clone() {
                             let copy = url.clone();
-                            menu = menu.separator().item(PopupMenuItem::new("Open on GitHub").on_click(move |_, _, cx| cx.open_url(&url))).item(PopupMenuItem::new("Copy GitHub link").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))));
+                            menu = menu.separator().item(PopupMenuItem::new("Open on GitHub").on_click(move |_, _, cx| crate::ui::open_url(&url, cx))).item(PopupMenuItem::new("Copy GitHub link").on_click(move |_, _, cx| crate::ui::copy(&copy, cx)));
                         }
                         if let Some(link) = link.clone() {
-                            menu = menu.item(PopupMenuItem::new("Copy review link").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))));
+                            menu = menu.item(PopupMenuItem::new("Copy review link").on_click(move |_, _, cx| crate::ui::copy(&link, cx)));
                         }
                         menu
                     }
@@ -504,7 +504,7 @@ impl Render for HomeView {
                     }
                     "o" if !this.search.read(cx).focus_handle(cx).is_focused(window) => {
                         if let Some(url) = this.rows(cx).get(this.selected).and_then(|at| this.url_of(*at, cx)) {
-                            cx.open_url(&url);
+                            crate::ui::open_url(&url, cx);
                         }
                     }
                     "down" if rows > 0 => this.selected = (this.selected + 1).min(rows - 1),

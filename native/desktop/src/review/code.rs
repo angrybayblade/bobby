@@ -63,7 +63,7 @@ struct Reply {
 enum Card {
     Why(String),
     /// `edit`: the comment of yours being edited, and its text; `confirm`: the one a second click deletes.
-    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String> },
+    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String>, full: std::collections::HashSet<String> },
     Draft(Comment),
     Note(PrivateNote),
     Composer { note: bool, range: Option<String>, input: Entity<TextareaState>, suggest: Option<String> },
@@ -96,6 +96,8 @@ pub struct CodePane {
     confirm: Option<String>,
     /// Every thread here folded, whatever the setting says.
     quiet: bool,
+    /// Long comments you've opened in full.
+    full: std::collections::HashSet<String>,
     /// A note being written on the file itself.
     file_note: Option<(SharedString, Entity<TextareaState>)>,
     _subscriptions: Vec<Subscription>,
@@ -219,7 +221,7 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
 impl CodePane {
     pub fn new(review: Entity<Review>, pids: Vec<String>, cx: &mut Context<Self>) -> Self {
         let (sections, files, mode) = Self::build(review.read(cx), &pids, &HashMap::new());
-        let diff = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
+        let diff = cx.new(|cx| DiffState::new(files, cx).with_mode(mode).with_expansion_lines(12));
         let subscription = cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| match change {
             Changed::Settings => {
                 let mode = mode_of(review.read(cx));
@@ -240,7 +242,7 @@ impl CodePane {
                 cx.notify();
             }
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, file_note: None, _subscriptions: vec![subscription, selection] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, full: Default::default(), file_note: None, _subscriptions: vec![subscription, selection] };
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
         if std::env::var_os("BOBBY_SHOT_WHOLE").is_some() {
@@ -570,7 +572,7 @@ impl CodePane {
             let root = thread[0];
             let open = self.folds.get(&root.id).copied().unwrap_or(!self.quiet && !thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
             let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
-            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), confirm: self.confirm.clone() };
+            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), confirm: self.confirm.clone(), full: self.full.clone() };
             if root.file {
                 let key = self.sections.values().find(|s| s.path == root.path).map(|s| s.key.clone());
                 add(format!("t:{}", root.id), None, key, card);
@@ -618,7 +620,7 @@ impl CodePane {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String>, cx: &App) -> AnyElement {
+    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String>, full: &std::collections::HashSet<String>, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.muted);
         let model = review.read(cx);
@@ -775,7 +777,25 @@ impl CodePane {
                             body = format!("{}{block}{}", &body[..start], &rest[(close + 3).min(rest.len())..]);
                         }
                     }
-                    TextView::markdown(SharedString::from(format!("body:{}", c.id)), body).selectable(true).into_any_element()
+                    // A long comment shows its first lines, and the rest when asked.
+                    let long = body.lines().count() > 14 || body.len() > 1200;
+                    if long && !full.contains(&c.id) {
+                        let short: String = body.lines().take(10).collect::<Vec<_>>().join("\n").chars().take(900).collect();
+                        let (pane, id) = (pane.clone(), c.id.clone());
+                        v_flex()
+                            .gap_1()
+                            .child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), short).selectable(true))
+                            .child(h_flex().child(Button::new(SharedString::from(format!("more:{}", c.id))).xsmall().outline().label("Show more").on_click(move |_, _, cx| {
+                                pane.update(cx, |this, cx| {
+                                    this.full.insert(id.clone());
+                                    cx.notify();
+                                })
+                                .ok();
+                            })))
+                            .into_any_element()
+                    } else {
+                        TextView::markdown(SharedString::from(format!("body:{}", c.id)), body).selectable(true).into_any_element()
+                    }
                 }
             };
             card = card.child(
@@ -850,7 +870,7 @@ impl CodePane {
         let boxed = |accent: Hsla| v_flex().m_2().gap_1().px_3().py_2().rounded_md().border_1().border_color(border).border_l_2().border_color(accent).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
         match card {
             Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(theme.font_family.clone()).child(why.clone()).into_any_element(),
-            Card::Thread { comments, open, reply, edit, confirm } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), confirm.clone(), cx),
+            Card::Thread { comments, open, reply, edit, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), confirm.clone(), full, cx),
             Card::Draft(draft) => {
                 let (review, draft_id) = (review.clone(), draft.id.clone());
                 let me = review.read(cx).me.as_ref().map(|m| m.login.clone()).unwrap_or_else(|| "you".into());
@@ -1129,6 +1149,10 @@ impl Render for CodePane {
                     .font_family(l.sans.clone())
                     .text_size(rems(0.8))
                     .cursor_pointer()
+                    // The section you're on wears the accent down its side.
+                    .pl(rems(0.4))
+                    .border_l_2()
+                    .border_color(if current { l.signal } else { l.bg.opacity(0.) })
                     .on_click(move |_, _, cx| focus_review.update(cx, |r, cx| r.set_focus(&focus_pid, None, cx)))
                     .child(crate::ui::glyph(band.unwrap_or(Band::Core), change, &l))
                     .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else if reviewed { l.faint } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))

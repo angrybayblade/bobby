@@ -319,3 +319,8 @@ impl Render for KeysEditor {
             )
     }
 }
+
+/// The id of the action a bound key ran, by the action's own name.
+pub fn id_of(action: &dyn Action) -> Option<&'static str> {
+    ACTIONS.iter().find(|a| (a.make)().name() == action.name()).map(|a| a.id)
+}

@@ -122,8 +122,8 @@ impl Render for GhSetup {
                         .gap_2()
                         .child(div().px_3().py_1p5().rounded_md().border_1().border_color(l.line).font_family(l.mono.clone()).child(code.clone()))
                         .child(Button::new("copy").primary().label(if copied { "Copied · open GitHub ↗" } else { "Copy and open GitHub ↗" }).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                            cx.open_url(&url);
+                            crate::ui::copy(&code, cx);
+                            crate::ui::open_url(&url, cx);
                             this.copied = true;
                             cx.notify();
                         }))),
