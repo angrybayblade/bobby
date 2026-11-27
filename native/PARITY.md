@@ -93,9 +93,9 @@ something this list missed; a line is never reworded to pass.
 - [x] Why a page is here (outside file viewers)
 - [~] Line selection by click, shift-click, drag; the + on a line
 - [x] Selection popover (comment, note)
-- [~] Per-file layout override
+- [x] Per-file layout override
 - [x] Inspector: ⌘-click a name (definition, hover, code)
-- [~] References: ⌘⇧-click
+- [x] References: ⌘⇧-click
 - [x] Mark viewed per file, mirrored to GitHub
 
 ## Comments (§6)
@@ -112,7 +112,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Suggestion blocks rendered before/after
 - [x] Resolved threads collapsed; C collapses all
 - [~] Per-file comment toggle; "Show more" on long bodies
-- [~] Whole-file threads section; file notes section and composer
+- [x] Whole-file threads section; file notes section and composer
 - [~] Outdated threads button → Conversation
 - [x] Pending-review comments tagged, no footer
 - [x] Undo after deleting a draft or note
@@ -123,7 +123,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Pan and zoom, text capped at 1.1×
 - [x] Levels: overview frame, core frame, details with rails
 - [x] Viewer header: path, band chip, stat, mark viewed, details
-- [~] Viewer header: layout toggle, comments toggle, file note
+- [x] Viewer header: layout toggle, comments toggle, file note
 - [x] Active viewer, related viewers, dimming
 - [x] Click a viewer to enter it; click the background to leave
 - [x] Edges from the active file with labels; faint background edges

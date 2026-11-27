@@ -568,13 +568,15 @@ impl CodePane {
                 add(format!("outdated:{}", file.path()), None, Some(file.path().clone()), Card::Outdated(outdated.len(), outdated.iter().filter(|o| o.resolved).count()));
             }
         }
+        // What's on a whole file sits under the file's first section here, not whichever the map gives first.
+        let first_of = |path: &str| self.diff.read(cx).files().iter().map(|f| f.path().clone()).find(|key| self.sections.get(key).is_some_and(|s| s.path == path));
         for thread in review.threads() {
             let root = thread[0];
             let open = self.folds.get(&root.id).copied().unwrap_or(!self.quiet && !thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
             let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
             let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), confirm: self.confirm.clone(), full: self.full.clone() };
             if root.file {
-                let key = self.sections.values().find(|s| s.path == root.path).map(|s| s.key.clone());
+                let key = first_of(&root.path);
                 add(format!("t:{}", root.id), None, key, card);
             } else {
                 add(format!("t:{}", root.id), self.place(&root.path, side_of(&root.side), root.line, cx), None, card);
@@ -587,7 +589,7 @@ impl CodePane {
             let Some(path) = &note.path else { continue };
             match note.line {
                 Some(line) => add(format!("n:{}", note.id), self.place(path, side_of(note.side.as_deref().unwrap_or("RIGHT")), line, cx), None, Card::Note(note.clone())),
-                None => add(format!("n:{}", note.id), None, self.sections.values().find(|s| &s.path == path).map(|s| s.key.clone()), Card::Note(note.clone())),
+                None => add(format!("n:{}", note.id), None, first_of(path), Card::Note(note.clone())),
             }
         }
         // Each hunk under its heading: where it starts, the function it's in, what it changes. Last of what sits
