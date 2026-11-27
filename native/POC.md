@@ -52,8 +52,7 @@ typing), and GitHub writes are made on the sandbox PR and undone.
 - **Not checked for want of a case:** the refresh pill's click, the SSH retry card, gh setup's install and sign-in,
   the new-comment toast (it skips your own comments, and the sandbox has only yours), the release toast, Flow's
   +N more (no PR at hand has a page with more than six children).
-- **Approximate:** Diff's edges are anchored by an estimate of where a section sits, not its drawn place; they
-  aren't merged. Scroll → focus is by the viewer, not the row.
+- **Diff's faint lines** don't name what they tie when hovered.
 - **Performance** is untouched: every pan and zoom step redraws and re-lays out text.
 - LLM features (out of scope): agent review, asks, map, Claude setup, Claude's tree switch.
 

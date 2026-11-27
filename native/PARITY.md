@@ -127,9 +127,9 @@ something this list missed; a line is never reworded to pass.
 - [x] Active viewer, related viewers, dimming
 - [x] Click a viewer to enter it; click the background to leave
 - [x] Edges from the active file with labels; faint background edges
-- [~] Edges anchored at sections, pinned when scrolled out, merged
+- [x] Edges anchored at sections, pinned when scrolled out, merged
 - [x] Current section bar; reviewed sections dimmed
-- [~] Scroll → focus; follow scrolls related viewers
+- [x] Scroll → focus; follow scrolls related viewers
 - [x] Arrow keys move along the graph
 - [x] Fill and fit
 - [x] Drag a viewer by its header
