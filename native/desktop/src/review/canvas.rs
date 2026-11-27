@@ -606,7 +606,14 @@ impl DiffCanvas {
             None => {
                 self.fresh += 1;
                 let (path, sections, review) = (self.files[f].path.clone(), self.files[f].sections.clone(), self.review.clone());
-                Some(self.panes.entry(path).or_insert_with(|| cx.new(|cx| CodePane::new(review, sections, cx).in_file())).clone())
+                // A page asked for before its viewer had code: it opens there.
+                let wanted = self.revealed.get(&path).cloned();
+                let pane = self.panes.entry(path).or_insert_with(|| cx.new(|cx| CodePane::new(review, sections, cx).in_file())).clone();
+                if let Some(pid) = wanted {
+                    self.quiet = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+                    pane.update(cx, |pane, cx| pane.reveal(&pid, cx));
+                }
+                Some(pane)
             }
         };
         let review = self.review.read(cx);
