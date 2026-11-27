@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 actions!(
     review,
-    [Next, Prev, NextCore, PrevCore, Entry, NextUnreviewed, ZoomIn, ZoomOut, NextView, PrevView, Layout, Files, Tests, Generated, Untouched, Reviewed, Unmark, Flag, GoHome, NextFlagged, Submit, NotesDialog, ParkThought, OpenSettings, Help]
+    [Next, Prev, NextCore, PrevCore, Entry, NextUnreviewed, ZoomIn, ZoomOut, NextView, PrevView, Layout, Files, Tests, Generated, Untouched, Reviewed, Unmark, Flag, GoHome, NextFlagged, Submit, NotesDialog, ParkThought, OpenSettings, Help, Palette]
 );
 
 /// The views, in the switcher's order: id, name, and what it is.
@@ -71,6 +71,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(",", OpenSettings, on),
         KeyBinding::new("?", Help, on),
         KeyBinding::new("cmd-[", GoHome, Some("Review")),
+        KeyBinding::new("cmd-k", Palette, Some("Review")),
     ]);
 }
 
@@ -120,12 +121,13 @@ impl ReviewView {
             }),
         ];
         if let Some(act) = act {
-            let review = review.clone();
+            let (review, bobby) = (review.clone(), bobby.clone());
             window.defer(cx, move |window, cx| match act.as_str() {
                 "submit" => dialogs::Submit::open(review, window, cx),
                 "notes" => dialogs::Notes::open(review, window, cx),
                 "park" => dialogs::Park::open(review, window, cx),
                 "settings" => dialogs::Settings::open(review, window, cx),
+                "palette" => dialogs::open_palette(review, bobby, window, cx),
                 _ => dialogs::open_help(window, cx),
             });
         }
@@ -503,6 +505,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &ParkThought, window, cx| dialogs::Park::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| dialogs::Settings::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|_, _: &Help, window, cx| dialogs::open_help(window, cx)))
+            .on_action(cx.listener(|this, _: &Palette, window, cx| dialogs::open_palette(this.review.clone(), this.bobby.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
             }))

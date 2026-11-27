@@ -415,3 +415,152 @@ pub fn open_help(window: &mut Window, cx: &mut App) {
         )
     });
 }
+
+// ── Command palette ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// What choosing a row of the palette does.
+#[derive(Clone)]
+enum Run {
+    Focus(String, Option<u8>),
+    View(&'static str),
+    Level(u8),
+    Setting(&'static str, &'static str),
+    Dialog(&'static str),
+    NextUnreviewed,
+    Entry,
+    Home,
+}
+
+/// ⌘K: every command, core, file and page, searched as you type.
+pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
+    use crate::api::GNode;
+    use crate::model::{DONE, LOW};
+    use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+    let state = cx.new(|cx| CommandState::new(window, cx));
+    let mut groups: Vec<(&'static str, Vec<(String, String, Run)>)> = Vec::new();
+    {
+        let r = review.read(cx);
+        let mut commands: Vec<(String, String, Run)> = vec![
+            ("Next unreviewed page".into(), "n".into(), Run::NextUnreviewed),
+            ("Back to the entry point, where a load starts".into(), "!".into(), Run::Entry),
+            ("Submit review".into(), "s drafts approve request changes comment".into(), Run::Dialog("submit")),
+            ("Your notes".into(), "M private".into(), Run::Dialog("notes")),
+            ("Park a thought, shown when you return".into(), "p".into(), Run::Dialog("park")),
+            ("Settings".into(), ",".into(), Run::Dialog("settings")),
+            ("All keys".into(), "? help keyboard shortcuts".into(), Run::Dialog("help")),
+            ("Home".into(), "your PRs and recent reviews".into(), Run::Home),
+            ("Zoom: Overview".into(), "level".into(), Run::Level(0)),
+            ("Zoom: Core".into(), "level".into(), Run::Level(1)),
+            ("Zoom: Page".into(), "level details".into(), Run::Level(2)),
+        ];
+        for (id, name, hint) in super::VIEWS.iter().filter(|v| v.0 != r.view && (v.0 != "conversation" || !r.graph.pr.local())) {
+            commands.push((format!("Switch to {name}"), hint.to_string(), Run::View(id)));
+        }
+        for (key, label, values) in SETTINGS {
+            let current = r.setting(key, values[0].0);
+            for (value, name) in values.iter().filter(|v| v.0 != current) {
+                commands.push((format!("{label}: {name}"), String::new(), Run::Setting(key, value)));
+            }
+        }
+        groups.push(("Commands", commands));
+        groups.push((
+            "Cores",
+            (0..r.graph.cores.len())
+                .filter_map(|ci| {
+                    let pages: Vec<&String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| x.ci == ci)).collect();
+                    let page = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first())?;
+                    let (done, total) = r.core_progress(ci);
+                    Some((format!("Core {} · {}", ci + 1, r.graph.cores[ci].title), format!("{done}/{total} reviewed"), Run::Focus((*page).clone(), Some(1))))
+                })
+                .collect(),
+        ));
+        let mut files = r.walk_files();
+        files.sort();
+        groups.push((
+            "Files",
+            files
+                .into_iter()
+                .filter_map(|path| {
+                    let pages = r.file_pages(&path);
+                    let page = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first())?.clone();
+                    let (dir, name) = path.rsplit_once('/').map(|(d, n)| (format!("{d}/"), n.to_string())).unwrap_or((String::new(), path.clone()));
+                    Some((format!("{name}{}", if r.is_file_read(&path) { " ✓" } else { "" }), dir, Run::Focus(page, None)))
+                })
+                .collect(),
+        ));
+        groups.push((
+            "Pages",
+            r.ix.walk
+                .iter()
+                .filter(|p| p.as_str() != DONE)
+                .enumerate()
+                .map(|(i, pid)| match r.get(pid) {
+                    Some(placed) => {
+                        let path = r.node_of(pid).map(GNode::path).unwrap_or("");
+                        (format!("{}{}{}", placed.pl.title, if r.is_flagged(pid) { " ⚑" } else { "" }, if r.is_reviewed(pid) { " ✓" } else { "" }), format!("{} · core {} · {} · {path}", i + 1, placed.ci + 1, placed.pl.band.text().to_lowercase()), Run::Focus(pid.clone(), None))
+                    }
+                    None => ("Low-signal changes".into(), format!("{} hunks", r.graph.low_signal.len()), Run::Focus(LOW.into(), None)),
+                })
+                .collect(),
+        ));
+    }
+    let runs: std::rc::Rc<Vec<Vec<Run>>> = std::rc::Rc::new(groups.iter().map(|g| g.1.iter().map(|x| x.2.clone()).collect()).collect());
+    let groups = std::rc::Rc::new(groups);
+    let first = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first.replace(false) {
+            state.update(cx, |state, cx| state.focus(window, cx));
+        }
+        let (state, groups, runs, review, bobby) = (state.clone(), groups.clone(), runs.clone(), review.clone(), bobby.clone());
+        dialog.close_button(false).w(px(680.)).p_0().content(move |content, _, _| {
+            let (runs, review, bobby) = (runs.clone(), review.clone(), bobby.clone());
+            let mut command = Command::new(&state).bordered(false).placeholder("Search commands, cores, files, pages…").max_h(px(520.));
+            for (name, items) in groups.iter() {
+                command = command.group(CommandGroup::new().label(*name).items(items.iter().map(|(title, sub, _)| {
+                    let (title, sub) = (title.clone(), sub.clone());
+                    CommandItem::new().label(title.clone()).keywords([sub.clone()]).child(move |_, cx| h_flex().w_full().gap_3().child(div().flex_none().max_w(relative(0.6)).truncate().child(title.clone())).child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(sub.clone())))
+                })));
+            }
+            content.child(command.on_confirm(move |index, window, cx| {
+                let Some(run) = runs.get(index.section).and_then(|g| g.get(index.row)).cloned() else { return };
+                window.close_dialog(cx);
+                match run {
+                    Run::Focus(pid, level) => review.update(cx, |r, cx| {
+                        let level = level.unwrap_or(r.level.max(1));
+                        r.set_focus(&pid, Some(level), cx)
+                    }),
+                    Run::View(id) => review.update(cx, |r, cx| r.set_view(id, cx)),
+                    Run::Level(level) => review.update(cx, |r, cx| r.set_level(level, cx)),
+                    Run::Setting(key, value) => {
+                        review.update(cx, |r, cx| r.save_settings(json!({ key: value }), cx));
+                        if key == "theme" {
+                            crate::theme::apply(value, Some(window), cx);
+                        }
+                    }
+                    Run::NextUnreviewed => review.update(cx, |r, cx| {
+                        let pid = r.next_unreviewed();
+                        r.set_focus(&pid, None, cx)
+                    }),
+                    Run::Entry => review.update(cx, |r, cx| {
+                        if let Some(pid) = r.entry_point() {
+                            r.set_focus(&pid, Some(1), cx)
+                        }
+                    }),
+                    Run::Home => {
+                        bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
+                    }
+                    Run::Dialog(which) => {
+                        let review = review.clone();
+                        window.defer(cx, move |window, cx| match which {
+                            "submit" => Submit::open(review, window, cx),
+                            "notes" => Notes::open(review, window, cx),
+                            "park" => Park::open(review, window, cx),
+                            "settings" => Settings::open(review, window, cx),
+                            _ => open_help(window, cx),
+                        });
+                    }
+                }
+            }))
+        })
+    });
+}
