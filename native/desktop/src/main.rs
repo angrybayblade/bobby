@@ -115,7 +115,7 @@ enum Step {
     Key(Keystroke),
     /// A click at a point of the window; with ⌘ held, and shift too.
     Click(Point<Pixels>, bool, bool),
-    /// Times frames while the canvas pans, zooms, or glides after a key: `bench:pan`, `bench:zoom`, `bench:key:j`.
+    /// Times frames while the canvas pans, zooms, or glides after a key: `bench:pan`, `bench:zoom`, `bench:sip`, `bench:key:j`.
     Bench(&'static str),
     /// Nothing, for a while: for what's saved a moment after the last thing done.
     Wait,
@@ -309,8 +309,9 @@ async fn bench(window: AnyWindowHandle, what: &'static str, cx: &mut AsyncApp) {
                 times.push(start.elapsed().as_secs_f64() * 1000.);
                 continue;
             }
-            let zoom = what == "zoom";
-            let dy = if zoom { if i < 30 { -4. } else { 4. } } else if i < 30 { -14. } else { 14. };
+            // `bench:sip` zooms a quarter as far: code that's on stage stays on it, to time the zoom of code alone.
+            let (zoom, by) = (what == "zoom" || what == "sip", if what == "sip" { 1. } else { 4. });
+            let dy = if zoom { if i < 30 { -by } else { by } } else if i < 30 { -14. } else { 14. };
             let modifiers = Modifiers { platform: zoom, ..Default::default() };
             // Paced as a 120 Hz display paces them. Frames drawn back to back ($BOBBY_BENCH_HOT) run on a warm
             // processor: two or three times quicker, and a truer measure of the work alone.
