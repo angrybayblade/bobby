@@ -40,8 +40,28 @@ impl Bobby {
         let mut bobby = Self { client, launch, screen: Screen::Home(home), turn: 0, told: None };
         if let Some(id) = bobby.launch.review.clone() {
             bobby.open_id(id.clone(), id, window, cx);
+        } else if crate::ui::shot() {
+            bobby.pretend(window, cx);
         }
         bobby
+    }
+
+    /// For a screenshot of what the dev server can't be made to do (`--do`): HTTPS failing to clone, and each step
+    /// of setting up GitHub's CLI. Their buttons would really clone or install: a shot doesn't press them.
+    fn pretend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gh = match self.launch.act.as_deref() {
+            Some("ssh") => {
+                let error = "Cloning over HTTPS failed: Authentication failed for 'https://github.com/acme/widgets.git/'".to_string();
+                self.screen = Screen::Ssh { error, body: serde_json::json!({ "arg": "https://github.com/acme/widgets/pull/1" }), title: "acme/widgets#1".into() };
+                return;
+            }
+            Some("gh-install") => serde_json::json!({ "installed": false, "loggedIn": false }),
+            Some("gh-login") => serde_json::json!({ "installed": true, "loggedIn": false, "version": "2.63.0" }),
+            Some("gh-code") => serde_json::json!({ "installed": true, "loggedIn": false, "version": "2.63.0", "code": "ABCD-1234" }),
+            _ => return,
+        };
+        let client = self.client.clone();
+        window.defer(cx, move |window, cx| crate::gh::GhSetup::open(client, gh, window, cx));
     }
 
     fn home_view(client: &Client, window: &mut Window, cx: &mut Context<Self>) -> Entity<HomeView> {
