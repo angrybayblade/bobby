@@ -1008,7 +1008,12 @@ impl Render for ReviewView {
             }))
             .on_action(cx.listener(|this, _: &NextUnresolved, _, cx| this.next_unresolved(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.review.update(cx, |r, cx| r.set_level(r.level + 1, cx))))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                // Esc first takes the keyboard back from the code it was clicked into, to move between pages again.
+                if !this.focus_handle.is_focused(window) && this.focus_handle.contains_focused(window, cx) {
+                    this.focus_handle.focus(window, cx);
+                    return cx.notify();
+                }
                 // Esc leaves a filled reading pane first.
                 if this.outline.read(cx).filled && this.review.read(cx).view == "outline" {
                     return this.outline.update(cx, |outline, cx| {
