@@ -33,7 +33,12 @@ Goal (user, 2026-11-26): the closest POC to current Bobby as a native app, witho
 - **Comments:** GitHub threads (reply, resolve, reactions, folded when resolved), drafts, private notes, the
   composer on a line or a range; submit with where each draft lands.
 - **Dialogs:** submit, notes, park a thought, settings, keys; the command palette on ⌘K.
-- **Keys:** the web app's whole default map (WEBAPP.md §7.2) bar the LLM ones: the walk, the arrows as each view
+- **Claude:** setting up Claude Code; its tree (organising, then offered, R switches); asking about lines (q, ✦ Ask,
+  answers streaming onto their lines, follow-ups, notices when one lands); reviewing the PR (the ✦ pill and Q, a
+  prompt with your tools, progress, a walk through the findings, findings on their lines); the Map view (layers laid
+  out by `map_layout.rs`, before and after on a slider or split); Claude's `ref://` links open a reference window.
+  Checked on the sandbox PR against real Claude runs (the only PR tests may run Claude on).
+- **Keys:** the web app's whole default map (WEBAPP.md §7.2): the walk, the arrows as each view
   reads them, the trail (shift-← →), zoom, fill / fit / details, expand, views (v, ctrl-1…6), layout, switches,
   marks, line selection (] [ } {), comment and note (c m), dialogs. The help sheet (?) lists them.
 - **Look:** Bobby's GitHub palette by its stylesheet's names (ui.rs), its segmented controls, key caps, pills,
@@ -53,6 +58,10 @@ typing), and GitHub writes are made on the sandbox PR and undone.
   then answers that there's nothing to refresh to); pressing the SSH retry card's or gh setup's buttons, which would
   really clone or install (`--do ssh`, `gh-install`, `gh-login` and `gh-code` draw them); the home lists' 3-minute
   reload and recents on focus (a shot's window is hidden, and never comes to the front).
+- **Claude, not checked:** the setup offered when Claude isn't set up (the dev machine's is); the toast as Claude's
+  tree comes ready; an answer filling in as it's written, Stop and Delete on an ask, the notice's Show answer;
+  stopping a review (the sandbox's finish in about a minute) and the tools' reset and refresh; the Map's failed and
+  stale banners. `--do claude-install|-login|-code|-ready`, `static` and `organising` draw what can't be reached.
 - **Checked by unit tests:** Flow's +N more and its concerns (no PR at hand has a page with more than six children
   or more than six cores); the new-comment toast's wording (the sandbox has only your comments, which it skips).
   `--do release` fakes a release.

@@ -1,7 +1,7 @@
 # Parity with the web app
 
-The measure for the hill climb to 1:1 parity (LLM features excluded: agent review, asks, map, Claude setup and
-tree). One line per behaviour of the web app, from `WEBAPP.md`. A line is:
+The measure for the hill climb to 1:1 parity, Claude's features included (§9, added after the rest). One line per
+behaviour of the web app, from `WEBAPP.md`. A line is:
 
 - `[x]` built and checked (an off-screen screenshot, a simulated key, or a test);
 - `[~]` built, not checked (it needs a click or typing the harness can't make), or built in part;
@@ -173,3 +173,31 @@ something this list missed; a line is never reworded to pass.
 - [x] Theme: system, dark, light
 - [~] Palettes warm and silverpoint; fonts; text size; word spacing; motion
 - [x] Onboarding / welcome
+
+## Claude (§9)
+- [x] Claude Code setup dialog: install, sign in with a link and a pasted code, ready
+- [~] Setup offered on the home page and a moment into a review when Claude isn't set up; the home header's button
+- [x] Settings' GitHub CLI… and Claude Code…; the palette's Set up GitHub CLI and Set up Claude Code
+- [x] The welcome page's Claude Code step
+- [x] Claude is organising pill; Smarter tree ready pill; R and the palette switch to it on the same code
+- [~] Toast when Claude's tree comes ready
+- [x] Ask from the composer's ✦ Ask, the selection's button or q; starter chips ask at once
+- [x] An ask's thread on its lines: questions and answers, follow-up box, Comment from it, Save as note
+- [~] An answer filling in as it's written; Stop; Delete
+- [x] A notice in the corner when an answer comes in while you're elsewhere
+- [~] The notice's Show answer goes to its thread
+- [x] Claude's references open a window: the code, the PR's changes marked, Show in diff, GitHub
+- [x] Review with Claude dialog: focus, ideas, your tools (Off / Read / All); its progress, step by step
+- [~] Stopping a review; resetting or refreshing the tools
+- [x] The top bar's ✦: at rest, Reviewing…, N findings; Q
+- [x] Findings walk: summary, severity, location, excerpt, add, dismiss, skip, keys; o shows it in Diff
+- [x] The walk's Edit first, Bring it back and done screen
+- [x] Findings on their lines
+- [x] Add to review and Dismiss (with Undo) on a finding's lines
+- [x] Palette: Claude's tools for this PR…, Go through Claude's findings
+- [x] Map: Draw the map, then its steps and clock while Claude draws
+- [x] Map layers laid out top to bottom; the slider fades before and after; split side by side
+- [x] Map zooms; a part opens its code; crumbs, layer meter, slider; ← → enter esc
+- [~] Map's banners (redrawing, failed, stale) and Redraw
+- [x] Map in the view switcher, Ctrl+2, the tour and the help sheet
+
