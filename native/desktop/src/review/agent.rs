@@ -227,7 +227,7 @@ impl Ask {
                     };
                     boxed
                         .child(div().px_2().child(muted("Your MCP servers and claude.ai connectors, for context the code doesn't have: the PR's ticket, docs, discussions, alerts. Read lets Claude use only the tools that read; All lets it post and change things too.".into())))
-                        .children(rows)
+                        .child(v_flex().id("tools-rows").max_h(px(240.)).overflow_y_scrollbar().gap_1().children(rows))
                         .child(foot.px_2().gap_2().child(div().flex_1()).child(Button::new("tools-refresh").xsmall().ghost().label("Refresh").on_click(cx.listener(|this, _, _, cx| this.load_tools(true, cx)))))
                 }
             }
