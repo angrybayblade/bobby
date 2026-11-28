@@ -8,6 +8,7 @@ mod diff_view;
 mod flow;
 pub mod keys;
 mod layered;
+mod map_layout;
 mod lens;
 mod outline;
 
