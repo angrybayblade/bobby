@@ -121,6 +121,8 @@ pub struct CodePane {
     file_note: Option<(SharedString, Entity<TextareaState>)>,
     /// The box under each answered question here, for the next one: kept across redraws.
     follows: HashMap<String, (Entity<TextareaState>, Subscription)>,
+    /// The line a jump last brought into view here.
+    scrolled_to: Option<(String, u32)>,
     /// Where this frame drew the pages' headings: the canvas reads it back.
     pub drawn: Rc<std::cell::RefCell<Drawn>>,
     _subscriptions: Vec<Subscription>,
@@ -310,7 +312,18 @@ impl CodePane {
                 cx.notify();
             }
             Changed::Focus | Changed::Level => this.keep_draft(cx),
-            Changed::Marks | Changed::Comments => cx.notify(),
+            Changed::Marks => cx.notify(),
+            Changed::Comments => {
+                // A jump to a line (a thread, a finding, an answer) brings it into view here, once.
+                let target = review.read(cx).target.clone();
+                if target != this.scrolled_to {
+                    this.scrolled_to = target.clone();
+                    if let Some(at) = target.and_then(|(path, line)| this.place(&path, DiffSide::Modified, line, cx)) {
+                        this.diff.update(cx, |diff, cx| diff.scroll_to_line(at, cx));
+                    }
+                }
+                cx.notify()
+            }
             _ => {}
         });
         // Selecting lines offers what to do with them.
@@ -326,7 +339,7 @@ impl CodePane {
             }
             _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), drawn: Default::default(), _subscriptions: vec![subscription, selection] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
