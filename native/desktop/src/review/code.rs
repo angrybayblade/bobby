@@ -118,15 +118,21 @@ pub struct Drawn {
     pub heads: Vec<(usize, Bounds<Pixels>)>,
     /// The page at the body's top when no heading is in sight: kept from the last frame that had one.
     top: usize,
+    /// The body's size and rem when last drawn.
+    drawn_at: (Size<Pixels>, Pixels),
 }
 
 /// Further than any window reaches: where a page out of sight starts.
 pub const FAR: f32 = 1e9;
 
 impl Drawn {
-    fn begin(&mut self, body: Bounds<Pixels>) {
+    /// Notes where the body is; whether its size or rem changed since the last frame.
+    fn begin(&mut self, body: Bounds<Pixels>, rem: Pixels) -> bool {
         self.body = body;
         self.heads.clear();
+        let changed = self.drawn_at != (body.size, rem);
+        self.drawn_at = (body.size, rem);
+        changed
     }
 
     /// Where each of `n` pages runs down the window, from its heading to the next one's. One wholly out of sight
@@ -1225,7 +1231,17 @@ impl Render for CodePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Where the body is this frame: laid out before the headings in it, which then say where they are.
         let drawn = self.drawn.clone();
-        let diff = div().relative().size_full().child(canvas(move |bounds, _, _| drawn.borrow_mut().begin(bounds), |_, _, _, _| {}).absolute().size_full()).child(self.render_diff(window, cx)).into_any_element();
+        let diff = div().relative().size_full().child(canvas(
+            move |bounds, window, _| {
+                // The viewer sizes its code by the size it had when last painted, and hears of a new one while the
+                // frame is drawn, too late to ask for another: a new or resized viewer asks for it here, or it
+                // shows blank space until the pointer moves.
+                if drawn.borrow_mut().begin(bounds, window.rem_size()) {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        ).absolute().size_full()).child(self.render_diff(window, cx)).into_any_element();
         // The low-signal page says what it is, over its files.
         if self.in_file || self.sections.is_empty() || !self.sections.values().all(|s| s.pid == LOW) {
             return diff;
