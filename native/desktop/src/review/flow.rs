@@ -121,31 +121,8 @@ impl FlowView {
                     parent_of.push(stack.last().copied());
                     stack.push(i);
                 }
-                let under = |root: usize, mut i: usize| loop {
-                    if i == root {
-                        return true;
-                    }
-                    match parent_of[i] {
-                        Some(p) => i = p,
-                        None => return false,
-                    }
-                };
                 let focus_row = tree.iter().position(|row| review.canonical(&row.0) == review.focus);
-                let mut hidden: std::collections::HashSet<usize> = Default::default();
-                let mut more: std::collections::HashMap<usize, usize> = Default::default(); // a parent's row: how many of its children are folded
-                for parent in 0..tree.len() {
-                    let kids: Vec<usize> = (0..tree.len()).filter(|i| parent_of[*i] == Some(parent)).collect();
-                    if kids.len() <= 6 || self.expanded.contains(&tree[parent].0) {
-                        continue;
-                    }
-                    let rest: Vec<usize> = kids[5..].iter().copied().filter(|k| !focus_row.is_some_and(|f| under(*k, f))).collect();
-                    for i in 0..tree.len() {
-                        if rest.iter().any(|k| under(*k, i)) {
-                            hidden.insert(i);
-                        }
-                    }
-                    more.insert(parent, rest.len());
-                }
+                let (hidden, mut more) = fold(&parent_of, focus_row, |row| self.expanded.contains(&tree[row].0));
                 let (near_up, near_down) = review.neighbours(&review.focus);
                 let near: std::collections::HashSet<String> = near_up.iter().map(|e| review.canonical(&e.from)).chain(near_down.iter().map(|e| review.canonical(&e.to))).collect();
                 for (row_ix, (pid, depth, _)) in tree.iter().enumerate() {
@@ -425,6 +402,37 @@ fn cell_members(kind: &CellKind) -> usize {
     }
 }
 
+/// Which rows of a tree (each with its parent's row) fold away: a card with more than six children shows five, and
+/// the rest go, all under them too, unless the focus is among them or the card is opened (`expanded`). The rows
+/// that go, and for each card that folds, how many of its children went.
+fn fold(parent_of: &[Option<usize>], focus_row: Option<usize>, expanded: impl Fn(usize) -> bool) -> (std::collections::HashSet<usize>, std::collections::HashMap<usize, usize>) {
+    let under = |root: usize, mut i: usize| loop {
+        if i == root {
+            return true;
+        }
+        match parent_of[i] {
+            Some(p) => i = p,
+            None => return false,
+        }
+    };
+    let mut hidden: std::collections::HashSet<usize> = Default::default();
+    let mut more: std::collections::HashMap<usize, usize> = Default::default();
+    for parent in 0..parent_of.len() {
+        let kids: Vec<usize> = (0..parent_of.len()).filter(|i| parent_of[*i] == Some(parent)).collect();
+        if kids.len() <= 6 || expanded(parent) {
+            continue;
+        }
+        let rest: Vec<usize> = kids[5..].iter().copied().filter(|k| !focus_row.is_some_and(|f| under(*k, f))).collect();
+        for i in 0..parent_of.len() {
+            if rest.iter().any(|k| under(*k, i)) {
+                hidden.insert(i);
+            }
+        }
+        more.insert(parent, rest.len());
+    }
+    (hidden, more)
+}
+
 /// The cores by module: each core under the folder its core change is in, cut at the depth that leaves at most
 /// fifteen groups.
 fn concerns(review: &Review, cores: &[usize]) -> Vec<(String, Vec<usize>)> {
@@ -437,6 +445,15 @@ fn concerns(review: &Review, cores: &[usize]) -> Vec<(String, Vec<usize>)> {
         parts
     };
     let dirs: Vec<Vec<String>> = cores.iter().map(|ci| dir_of(*ci)).collect();
+    group_by_folder(&dirs).into_iter().map(|(name, members)| (name, members.into_iter().map(|i| cores[i]).collect())).collect()
+}
+
+/// Folders grouped below what they share, as deep as leaves at most fifteen groups: each group's folder, and the
+/// places of its members.
+fn group_by_folder(dirs: &[Vec<String>]) -> Vec<(String, Vec<usize>)> {
+    if dirs.is_empty() {
+        return Vec::new();
+    }
     let common = (0..).take_while(|d| dirs.iter().all(|p| p.len() > *d && p[*d] == dirs[0][*d])).count();
     let key = |parts: &[String], d: usize| if parts.is_empty() { ".".to_string() } else { parts[..d.min(parts.len())].join("/") };
     let mut depth = common + 1;
@@ -448,11 +465,11 @@ fn concerns(review: &Review, cores: &[usize]) -> Vec<(String, Vec<usize>)> {
         depth += 1;
     }
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
-    for (ci, parts) in cores.iter().zip(&dirs) {
+    for (i, parts) in dirs.iter().enumerate() {
         let k = key(parts, depth);
         match groups.iter_mut().find(|g| g.0 == k) {
-            Some(group) => group.1.push(*ci),
-            None => groups.push((k, vec![*ci])),
+            Some(group) => group.1.push(i),
+            None => groups.push((k, vec![i])),
         }
     }
     groups
@@ -461,4 +478,60 @@ fn concerns(review: &Review, cores: &[usize]) -> Vec<(String, Vec<usize>)> {
 /// A length the camera's zoom scales: `x` pixels at a zoom of one.
 fn r(x: f32) -> Rems {
     rems(x / 16.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fold, group_by_folder};
+
+    /// A card (row 0) with eight children (rows 1 to 8), the last with a child of its own (row 9).
+    fn wide() -> Vec<Option<usize>> {
+        let mut parent_of = vec![None];
+        parent_of.extend((1..=8).map(|_| Some(0)));
+        parent_of.push(Some(8));
+        parent_of
+    }
+
+    #[test]
+    fn a_card_with_more_than_six_children_shows_five() {
+        let (hidden, more) = fold(&wide(), None, |_| false);
+        assert_eq!(hidden, [6, 7, 8, 9].into_iter().collect());
+        assert_eq!(more.get(&0), Some(&3));
+    }
+
+    #[test]
+    fn the_folded_child_you_are_on_stays_with_its_way_there() {
+        let (hidden, more) = fold(&wide(), Some(9), |_| false);
+        assert_eq!(hidden, [6, 7].into_iter().collect());
+        assert_eq!(more.get(&0), Some(&2));
+    }
+
+    #[test]
+    fn an_opened_card_folds_nothing() {
+        let (hidden, more) = fold(&wide(), None, |row| row == 0);
+        assert!(hidden.is_empty() && more.is_empty());
+    }
+
+    fn dirs(paths: &[&str]) -> Vec<Vec<String>> {
+        paths.iter().map(|p| p.split('/').map(str::to_string).collect()).collect()
+    }
+
+    #[test]
+    fn few_cores_group_by_their_own_folders() {
+        let groups = group_by_folder(&dirs(&["src/a/x", "src/a/x", "src/b"]));
+        assert_eq!(groups, vec![("src/a/x".to_string(), vec![0, 1]), ("src/b".to_string(), vec![2])]);
+    }
+
+    #[test]
+    fn many_cores_group_higher_up_to_stay_under_fifteen() {
+        let paths: Vec<String> = (0..20).map(|i| format!("src/a{}/m{i}", i % 3)).collect();
+        let groups = group_by_folder(&dirs(&paths.iter().map(String::as_str).collect::<Vec<_>>()));
+        assert_eq!(groups.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["src/a0", "src/a1", "src/a2"]);
+        assert_eq!(groups.iter().map(|g| g.1.len()).sum::<usize>(), 20);
+    }
+
+    #[test]
+    fn no_cores_make_no_groups() {
+        assert!(group_by_folder(&[]).is_empty());
+    }
 }
