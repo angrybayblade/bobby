@@ -616,7 +616,7 @@ impl Render for MapView {
                     })))
                     .child(Button::new("map-in").xsmall().ghost().label("+").tooltip("Zoom in").on_click(cx.listener(|this, _, _, cx| this.zoom(1.25, None, cx)))),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let d = event.delta.pixel_delta(window.line_height());
                 if event.modifiers.platform || event.modifiers.control {
                     let at = this.stage.map(|stage| (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y)));
