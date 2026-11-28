@@ -28,6 +28,8 @@ pub enum Changed {
     Deleted(&'static str),
     /// Open another PR, by its link: a layer of the stack.
     OpenPr(String),
+    /// A release of Bobby newer than this one came out.
+    Release,
 }
 
 /// A placement and the core it's in.
@@ -71,6 +73,8 @@ pub struct Review {
     pub level: u8,
     pub view: String,
     pub update: Option<Update>,
+    /// A newer Bobby, when one is out.
+    pub release: Option<Release>,
     /// The whole PR's commits, oldest first, once read.
     pub commits: Vec<PrCommit>,
     /// What's new since your last review on GitHub, if there's any.
@@ -137,6 +141,7 @@ impl Review {
             level: 0,
             view: String::new(),
             update: None,
+            release: None,
             commits: Vec::new(),
             since: None,
             recents: Vec::new(),
@@ -447,6 +452,16 @@ impl Review {
     }
 
     // ── Focus, level, the walk ──────────────────────────────────────────────────────────────────────────────────────
+
+    /// A release came out, or the one there was went away.
+    pub fn set_release(&mut self, release: Option<Release>, cx: &mut Context<Self>) {
+        let out = release.is_some();
+        self.release = release;
+        if out {
+            cx.emit(Changed::Release);
+        }
+        cx.notify();
+    }
 
     /// The focus follows a click into a page's code.
     pub fn focus_from_code(&mut self, pid: &str, cx: &mut Context<Self>) {
@@ -976,6 +991,9 @@ impl Review {
                 if this.update.as_ref().map(|u| &u.head_sha) != status.update.as_ref().map(|u| &u.head_sha) || this.update.is_some() != status.update.is_some() {
                     this.update = status.update.clone();
                     cx.notify();
+                }
+                if this.release.as_ref().map(|r| &r.version) != status.release.as_ref().map(|r| &r.version) {
+                    this.set_release(status.release.clone(), cx);
                 }
                 if this.servers != status.servers {
                     this.servers = status.servers.clone();

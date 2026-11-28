@@ -70,7 +70,7 @@ pub struct ReviewView {
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
     /// The note in the corner: a bold line, lines under it, and whether it offers to undo a delete.
-    toast: Option<(usize, String, Vec<Line>, bool)>,
+    toast: Option<Toast>,
     toasts: usize,
     /// The pages you were on before this one, and the ones you came back from: shift-← and shift-→.
     back: Vec<String>,
@@ -115,10 +115,11 @@ impl ReviewView {
             cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| {
                 match change {
                     Changed::Toast(text) => this.say(String::new(), text.clone(), 6, cx),
+                    Changed::Release => this.tell_release(cx),
                     Changed::Deleted(what) => {
                         this.say(String::new(), format!("{what}."), 8, cx);
                         if let Some(toast) = &mut this.toast {
-                            toast.3 = true;
+                            toast.undo = true;
                         }
                     }
                     Changed::Marks => {
@@ -136,7 +137,7 @@ impl ReviewView {
                         let (focus, before) = (r.focus.clone(), this.seen.clone());
                         // Entering another core: say which, and what to look for in it.
                         let (core, was) = (r.get(&focus).map(|p| p.ci), r.get(&before).map(|p| p.ci));
-                        let recap = this.toast.as_ref().is_some_and(|t| t.1.starts_with('✓'));
+                        let recap = this.toast.as_ref().is_some_and(|t| t.title.starts_with('✓'));
                         if let (Some(ci), true, false) = (core, core != was, recap) {
                             let c = &r.graph.cores[ci];
                             this.say(format!("Core {} of {} · {}", ci + 1, r.graph.cores.len(), c.title), c.hook.clone().unwrap_or_default(), 9, cx);
@@ -174,6 +175,13 @@ impl ReviewView {
                 "stack" => dialogs::open_stack(review, bobby, window, cx),
                 "tour" => dialogs::Tour::open(window, cx),
                 "keys" => keys::KeysEditor::open(review, window, cx),
+                // As if the status poll had heard of a newer Bobby.
+                "release" => cx
+                    .spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                        review.update(cx, |r, cx| r.set_release(Some(crate::api::Release { version: "9.9.9".into(), url: "https://usebobby.app".into(), how: Some("bobby update".into()) }), cx));
+                    })
+                    .detach(),
                 _ => dialogs::open_help(window, cx),
             });
         }
@@ -325,6 +333,25 @@ impl ReviewView {
         (format!("✓ Core {} of {n} done · {}", ci + 1, r.graph.cores[ci].title), lines)
     }
 
+    /// A new release, once per version: how to update, and what's new.
+    fn tell_release(&mut self, cx: &mut Context<Self>) {
+        let Some(release) = self.review.read(cx).release.clone() else { return };
+        // Told once per version, kept beside the trails; a screenshot run keeps nothing, so it always tells.
+        let told = (!crate::ui::shot()).then(|| std::env::var_os("HOME")).flatten().map(|home| std::path::Path::new(&home).join(".bobby-desktop").join("release-told"));
+        if told.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|v| v.trim() == release.version) {
+            return;
+        }
+        if let Some(file) = &told {
+            file.parent().map(std::fs::create_dir_all);
+            std::fs::write(file, &release.version).ok();
+        }
+        let how = release.how.clone().unwrap_or_default();
+        self.say_lines(format!("Bobby {} is out", release.version), vec![Line::muted(format!("Update with {how}, then start Bobby again."))], 15, cx);
+        if let Some(toast) = self.toast.as_mut().filter(|_| !release.url.is_empty()) {
+            toast.link = Some(("What's new".into(), release.url.clone()));
+        }
+    }
+
     /// Shows a note in the corner for some seconds: a bold line, and more under it.
     fn say(&mut self, title: String, text: String, secs: u64, cx: &mut Context<Self>) {
         let lines = if text.is_empty() { Vec::new() } else { vec![Line::muted(text)] };
@@ -334,12 +361,12 @@ impl ReviewView {
     fn say_lines(&mut self, title: String, lines: Vec<Line>, secs: u64, cx: &mut Context<Self>) {
         self.toasts += 1;
         let id = self.toasts;
-        self.toast = Some((id, title, lines, false));
+        self.toast = Some(Toast { id, title, lines, undo: false, link: None });
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(secs)).await;
             this.update(cx, |this, cx| {
-                if this.toast.as_ref().is_some_and(|t| t.0 == id) {
+                if this.toast.as_ref().is_some_and(|t| t.id == id) {
                     this.toast = None;
                     cx.notify();
                 }
@@ -597,6 +624,10 @@ impl ReviewView {
                     .child("bobby"),
             )
             .child(div().flex_1().min_w_0().truncate().text_color(l.muted).child(title))
+            .children(review.release.clone().map(|release| {
+                let tip = format!("Bobby {} is out. Update with: {}", release.version, release.how.clone().unwrap_or_default());
+                div().id("release").cursor_pointer().child(pill(format!("Update · {}", release.version), false, &l)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).on_click(move |_, _, cx| cx.open_url(&release.url))
+            }))
             .children(update.map(|update| {
                 let what = match update.detail.as_str() {
                     "new commits" => "New commits",
@@ -1141,7 +1172,7 @@ impl Render for ReviewView {
                     .when(tree && right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full()))),
             )
             .child(self.key_hints(cx))
-            .children(self.toast.clone().map(|(_, title, lines, undo)| {
+            .children(self.toast.clone().map(|Toast { title, lines, undo, link, .. }| {
                 v_flex()
                     .absolute()
                     .bottom(px(52.))
@@ -1158,6 +1189,9 @@ impl Render for ReviewView {
                     .text_size(px(14.))
                     .when(!title.is_empty(), |toast| toast.child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
                     .children(lines.into_iter().map(|line| div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone()).child(line.text)))
+                    .children(link.map(|(label, url)| {
+                        div().id("toast-link").text_color(l.signal).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(&url))
+                    }))
                     .when(undo, |toast| {
                         toast.child(Button::new("undo").small().outline().label("Undo").on_click(cx.listener(|this, _, _, cx| {
                             this.toast = None;
@@ -1183,4 +1217,17 @@ impl Line {
     fn plain(text: String) -> Self {
         Self { text, muted: false }
     }
+}
+
+/// The note in the corner.
+#[derive(Clone)]
+struct Toast {
+    id: usize,
+    /// A bold line, and lines under it.
+    title: String,
+    lines: Vec<Line>,
+    /// Whether it offers to undo a delete.
+    undo: bool,
+    /// A link under it: what it says, and where it goes.
+    link: Option<(String, String)>,
 }
