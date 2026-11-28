@@ -147,7 +147,7 @@ impl Render for DiffView {
             .size_full()
             .items_start()
             .child(div().w(px(240.)).flex_none().h_full().child(div().id("rail-up").size_full().overflow_y_scrollbar().child(self.rail("relies on", "nothing here relies on other code", up, true, cx))))
-            .child(div().flex_1().min_w_0().h_full().border_l_1().border_r_1().border_color(border).child(self.one.clone()))
+            .child(div().flex_1().min_w_0().h_full().border_l_1().border_r_1().border_color(border).child(super::code::kept(&self.one)))
             .child(div().w(px(240.)).flex_none().h_full().child(div().id("rail-down").size_full().overflow_y_scrollbar().child(self.rail("affects", "nothing here affects other code", down, false, cx))))
             .into_any_element()
     }

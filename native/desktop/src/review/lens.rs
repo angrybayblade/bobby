@@ -168,7 +168,7 @@ impl Render for LensView {
         let theme = cx.theme();
         let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.blue);
         let Some(placed) = review.get(&review.focus).filter(|_| review.level > 0) else {
-            return if review.level == 2 { div().size_full().child(self.page.clone()).into_any_element() } else { div().id("planets").size_full().overflow_y_scrollbar().child(self.planets(cx)).into_any_element() };
+            return if review.level == 2 { div().size_full().child(super::code::kept(&self.page)).into_any_element() } else { div().id("planets").size_full().overflow_y_scrollbar().child(self.planets(cx)).into_any_element() };
         };
         let (up, down) = review.neighbours(&review.focus);
         let change = review.node_of(&review.focus).is_some_and(GNode::is_change);
@@ -212,7 +212,7 @@ impl Render for LensView {
                             )
                             .child(div().text_sm().text_color(muted).when(!paged, |t| t.font_family(crate::ui::look(cx).prose)).child(if paged { meta } else { placed.pl.why.clone() })),
                     )
-                    .when(!paged, |card| card.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.page.clone()))),
+                    .when(!paged, |card| card.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(super::code::kept(&self.page)))),
             );
         // Connectors: from each card on the left into the focus card, and out of it to each on the right.
         let valid = |edges: &[&GEdge], upstream: bool| edges.iter().filter(|e| review.get(if upstream { &e.from } else { &e.to }).is_some()).count();
@@ -263,7 +263,7 @@ impl Render for LensView {
             .size_full()
             .child(ring)
             .child(div().flex_none().py_2().child(self.orbit(placed.ci, cx)))
-            .when(paged, |lens| lens.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.page.clone())))
+            .when(paged, |lens| lens.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(super::code::kept(&self.page))))
             .into_any_element()
     }
 }

@@ -350,7 +350,7 @@ impl OutlineView {
                         .child(div().text_sm().text_color(muted).font_family(crate::ui::look(cx).prose).child(pl.why.clone())),
                 );
                 if current {
-                    story = story.child(div().h(px(460.)).flex_none().rounded_md().border_1().border_color(border).overflow_hidden().child(self.page.clone()));
+                    story = story.child(div().h(px(460.)).flex_none().rounded_md().border_1().border_color(border).overflow_hidden().child(super::code::kept(&self.page)));
                 }
             }
         }
@@ -371,7 +371,7 @@ impl Render for OutlineView {
         let theme = cx.theme();
         let core = review.get(&review.focus).map(|p| p.ci);
         let pane = match (review.level, core) {
-            (2, _) if review.focus != DONE => div().size_full().child(self.page.clone()).into_any_element(),
+            (2, _) if review.focus != DONE => div().size_full().child(super::code::kept(&self.page)).into_any_element(),
             (1, Some(ci)) => div().id("story").size_full().overflow_y_scrollbar().child(self.story(ci, cx)).into_any_element(),
             _ => div().id("overview").size_full().overflow_y_scrollbar().child(self.overview(cx)).into_any_element(),
         };

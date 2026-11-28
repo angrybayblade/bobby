@@ -1503,6 +1503,12 @@ impl CodePane {
     }
 }
 
+/// A pane as a child that's kept from the last frame while it has nothing new to show and is where it was: its
+/// rows aren't laid out again for a frame something else asked for.
+pub fn kept(pane: &Entity<CodePane>) -> impl IntoElement {
+    AnyView::from(pane.clone()).cached(StyleRefinement::default().size_full())
+}
+
 impl Render for CodePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_follows(window, cx);

@@ -391,7 +391,7 @@ impl Render for FlowView {
         v_flex()
             .size_full()
             .child(div().w_full().when(!paged, |s| s.flex_1().min_h_0()).when(paged && level == 1, |s| s.h(relative(0.42)).flex_none()).when(paged && level == 2, |s| s.h(px(200.)).flex_none()).child(stage))
-            .when(paged, |view| view.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.page.clone())))
+            .when(paged, |view| view.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(super::code::kept(&self.page))))
     }
 }
 

@@ -686,7 +686,7 @@ impl DiffCanvas {
         let body = match pane {
             // Kept from the last frame while the viewer and its place are as they were: its rows aren't laid out
             // again for a frame something else asked for.
-            Some(pane) => div().flex_1().min_h_0().child(AnyView::from(pane).cached(StyleRefinement::default().size_full())).into_any_element(),
+            Some(pane) => div().flex_1().min_h_0().child(super::code::kept(&pane)).into_any_element(),
             None => {
                 let (mini, l) = (file.mini.clone(), l.clone());
                 canvas(
