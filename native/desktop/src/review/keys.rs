@@ -68,6 +68,7 @@ pub const ACTIONS: &[Bound] = &[
     bound!("notes", "Your notes", "Reviewing", ["M"], NotesDialog),
     bound!("park", "Park a thought, shown when you return", "Reviewing", ["p"], ParkThought),
     bound!("submit", "Submit review", "Reviewing", ["s"], Submit),
+    bound!("switchTree", "Switch to Claude's tree, when it's ready", "Bobby", ["R"], SwitchTree),
     bound!("settings", "Settings", "Bobby", [","], OpenSettings),
     bound!("help", "All keys", "Bobby", ["?"], Help),
 ];

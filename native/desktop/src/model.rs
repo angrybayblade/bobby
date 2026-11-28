@@ -30,6 +30,8 @@ pub enum Changed {
     OpenPr(String),
     /// A release of Bobby newer than this one came out.
     Release,
+    /// Claude's tree came ready while the static one is shown.
+    ClaudeReady,
     /// The PR moved on (new commits, another base) or stopped having moved on.
     Update,
 }
@@ -77,6 +79,9 @@ pub struct Review {
     pub update: Option<Update>,
     /// A newer Bobby, when one is out.
     pub release: Option<Release>,
+    /// Claude organising the PR: "pending", "done", "failed" or "off"; and whether its tree is ready.
+    pub llm: String,
+    pub claude_ready: bool,
     /// The whole PR's commits, oldest first, once read.
     pub commits: Vec<PrCommit>,
     /// What's new since your last review on GitHub, if there's any.
@@ -144,6 +149,8 @@ impl Review {
             view: String::new(),
             update: None,
             release: None,
+            llm: session.llm.clone(),
+            claude_ready: false,
             commits: Vec::new(),
             since: None,
             recents: Vec::new(),
@@ -158,6 +165,7 @@ impl Review {
             from_code: false,
             target: None,
         };
+        review.claude_ready = review.graph.generator.tree == "claude";
         review.ix = review.index();
         review.view = review.setting("view", "diff").to_string();
         if review.view == "map" || (review.view == "conversation" && review.graph.pr.local()) {
@@ -454,6 +462,55 @@ impl Review {
     }
 
     // ── Focus, level, the walk ──────────────────────────────────────────────────────────────────────────────────────
+
+    /// Whether Claude's tree is ready and not the one shown: what the top bar offers, and R switches to.
+    pub fn tree_offered(&self) -> bool {
+        self.claude_ready && self.graph.generator.tree != "claude"
+    }
+
+    /// Shows Claude's tree in place of the static one, on the same code.
+    pub fn switch_tree(&mut self, cx: &mut Context<Self>) {
+        if !self.tree_offered() {
+            return;
+        }
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let asked = cx.background_spawn(async move { client.graph(&id) }).await;
+            this.update(cx, |this, cx| match asked {
+                Ok(Asked::Ready(graph)) => {
+                    this.replace_graph(*graph, cx);
+                    cx.emit(Changed::Toast("Switched to Claude's tree. You're on the same code.".into()));
+                }
+                Ok(_) => cx.emit(Changed::Toast("Claude's tree isn't ready after all.".into())),
+                Err(error) => cx.emit(Changed::Toast(format!("Couldn't switch: {error}"))),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// For a screenshot: the static tree in place of Claude's, as if Claude had finished after the review opened.
+    pub fn show_static(&mut self, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            if let Ok(Asked::Ready(graph)) = cx.background_spawn(async move { client.graph_of(&id, true) }).await {
+                this.update(cx, |this, cx| this.replace_graph(*graph, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Another graph of the same PR: the focus stays on the node it was on, if the new one walks it.
+    fn replace_graph(&mut self, graph: Graph, cx: &mut Context<Self>) {
+        let keep = self.node_of(&self.focus).map(|n| n.id().to_string());
+        self.graph = Arc::new(graph);
+        self.ix = self.index();
+        let pid = keep.and_then(|node| self.graph.cores.iter().flat_map(|c| self.core_placements(c)).find(|pl| pl.node == node && pl.repeat_of.is_none()).map(|pl| pl.id.clone()));
+        self.focus = pid.filter(|p| self.ix.walk_pos.contains_key(p)).unwrap_or_else(|| self.ix.walk[0].clone());
+        cx.emit(Changed::Graph);
+        cx.emit(Changed::Focus);
+        cx.notify();
+    }
 
     /// The PR moved on, or the move was taken in.
     pub fn set_update(&mut self, update: Option<Update>, cx: &mut Context<Self>) {
@@ -990,7 +1047,9 @@ impl Review {
     fn poll(&mut self, cx: &mut Context<Self>) {
         let (client, id) = (self.client.clone(), self.id.clone());
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(10)).await;
+            // Sooner while something's under way: Claude organising, a language server installing or loading.
+            let busy = this.update(cx, |this, _| this.llm == "pending" || this.servers.iter().any(|s| matches!(s["state"].as_str(), Some("pending" | "installing")))).unwrap_or(false);
+            cx.background_executor().timer(Duration::from_secs(if busy { 3 } else { 10 })).await;
             let status = {
                 let (client, id) = (client.clone(), id.clone());
                 cx.background_spawn(async move { client.review::<Status>(&id, "status") }).await
@@ -1002,6 +1061,15 @@ impl Review {
                 }
                 if this.release.as_ref().map(|r| &r.version) != status.release.as_ref().map(|r| &r.version) {
                     this.set_release(status.release.clone(), cx);
+                }
+                if this.llm != status.llm {
+                    this.llm = status.llm.clone();
+                    cx.notify();
+                }
+                if status.claude_ready && !this.claude_ready {
+                    this.claude_ready = true;
+                    cx.emit(Changed::ClaudeReady);
+                    cx.notify();
                 }
                 if this.servers != status.servers {
                     this.servers = status.servers.clone();

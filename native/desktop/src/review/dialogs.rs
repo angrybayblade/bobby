@@ -480,7 +480,7 @@ pub const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("s", "Submit review"),
         ],
     ),
-    ("Bobby", &[("⌘K", "Command palette: search every command, core, file and page"), (",", "Settings"), ("?", "All keys"), ("⌘[", "Home")]),
+    ("Bobby", &[("⌘K", "Command palette: search every command, core, file and page"), ("R", "Switch to Claude's tree, when it's ready"), (",", "Settings"), ("?", "All keys"), ("⌘[", "Home")]),
 ];
 
 pub fn open_help(window: &mut Window, cx: &mut App) {
@@ -620,6 +620,7 @@ enum Run {
     Keys,
     Gh,
     Claude,
+    SwitchTree,
     /// Another review: its id if the server holds it, else what to ask the server to open.
     Other(Option<String>, Value, String),
 }
@@ -667,6 +668,9 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             ("Zoom: Core".into(), "level".into(), Run::Level(1)),
             ("Zoom: Page".into(), "level details".into(), Run::Level(2)),
         ];
+        if r.tree_offered() {
+            commands.push(("Switch to Claude's tree, when it's ready".into(), "R the smarter tree".into(), Run::SwitchTree));
+        }
         if !r.graph.pr.local() {
             commands.push(("Choose commits to review…".into(), "one of this PR's commits, or a range of them".into(), Run::Commits));
         }
@@ -846,6 +850,7 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                         window.defer(cx, move |window, cx| super::keys::KeysEditor::open(review, window, cx));
                     }
                     Run::Tour => window.defer(cx, |window, cx| Tour::open(window, cx)),
+                    Run::SwitchTree => review.update(cx, |r, cx| r.switch_tree(cx)),
                     Run::Gh => crate::gh::offer(review.read(cx).client.clone(), true, window, cx),
                     Run::Claude => crate::claude::offer(review.read(cx).client.clone(), true, window, cx),
                     Run::Stack => {

@@ -392,6 +392,15 @@ pub struct Graph {
     #[serde(default)]
     pub outdated: Vec<GOutdated>,
     pub pending: Option<PendingReview>,
+    #[serde(default)]
+    pub generator: Generator,
+}
+
+/// What made the graph: `tree` is "claude" when Claude organised it, else "static".
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Generator {
+    #[serde(default)]
+    pub tree: String,
 }
 
 // ── Review state ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -460,6 +469,9 @@ pub struct Caps {
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Session {
+    /// Claude organising the PR: "pending", "done", "failed" or "off".
+    #[serde(default)]
+    pub llm: String,
     #[serde(default)]
     pub state: ReviewState,
     #[serde(default)]
@@ -491,6 +503,11 @@ pub struct Update {
 pub struct Status {
     #[serde(default)]
     pub discussion_at: f64,
+    #[serde(default)]
+    pub llm: String,
+    /// Claude's tree is built, whether or not it's the one shown.
+    #[serde(default)]
+    pub claude_ready: bool,
     pub release: Option<Release>,
     pub update: Option<Update>,
     /// The language servers behind inspection: each `{ id, title, state }`.
@@ -775,7 +792,12 @@ impl Client {
     }
 
     pub fn graph(&self, id: &str) -> Result<Asked, String> {
-        let mut res = self.get(&format!("/r/{id}/api/graph"))?;
+        self.graph_of(id, false)
+    }
+
+    /// The review's graph: the static tree (`fixed`), else Claude's once it's ready.
+    pub fn graph_of(&self, id: &str, fixed: bool) -> Result<Asked, String> {
+        let mut res = self.get(&format!("/r/{id}/api/graph{}", if fixed { "?tree=static" } else { "" }))?;
         match res.status().as_u16() {
             200 => {
                 let body = res.body_mut().with_config().limit(1 << 30).read_to_vec().map_err(|e| e.to_string())?;

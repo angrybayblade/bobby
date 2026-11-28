@@ -34,7 +34,7 @@ actions!(
         Next, Prev, Left, Right, Up, Down, Back, Forth, NextCore, PrevCore, Entry, NextUnreviewed, NextFlagged, NextUnresolved, ZoomIn, ZoomOut,
         Fill, Fit, FullScreen, Expand, NextView, PrevView, ViewConversation, ViewLens, ViewOutline, ViewFlow, ViewDiff, Layout, Files, Tests,
         Generated, Untouched, Comments, Reviewed, Unmark, Flag, LineDown, LineUp, LineDownMore, LineUpMore, Comment, Note, NotesDialog, ParkThought,
-        Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome
+        Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome, SwitchTree
     ]
 );
 
@@ -119,6 +119,10 @@ impl ReviewView {
                 match change {
                     Changed::Toast(text) => this.say(String::new(), text.clone(), 6, cx),
                     Changed::Release => this.tell_release(cx),
+                    Changed::ClaudeReady => {
+                        let key = keys::ACTIONS.iter().find(|a| a.id == "switchTree").and_then(|a| keys::keys_of(&review.read(cx).settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_else(|| "R".into());
+                        this.say_lines(String::new(), vec![Line::plain(format!("Claude's tree is ready. {key} switches; you keep your place."))], 0, cx);
+                    }
                     Changed::Update => this.tell_update(cx),
                     Changed::Deleted(what) => {
                         this.say(String::new(), format!("{what}."), 8, cx);
@@ -186,6 +190,12 @@ impl ReviewView {
                         review.update(cx, |r, cx| r.set_update(Some(crate::api::Update { head_sha: "f00dfeed1234".into(), detail: "new commits".into(), refresh: true, ..Default::default() }), cx));
                     })
                     .detach(),
+                // As if Claude's tree had come ready after the review opened, or were still being made.
+                "static" => review.update(cx, |r, cx| r.show_static(cx)),
+                "organising" => review.update(cx, |r, cx| {
+                    r.llm = "pending".into();
+                    cx.notify();
+                }),
                 // As if the status poll had heard of a newer Bobby.
                 "release" => cx
                     .spawn(async move |cx| {
@@ -693,6 +703,11 @@ impl ReviewView {
                     .child("bobby"),
             )
             .child(div().flex_1().min_w_0().truncate().text_color(l.muted).child(title))
+            .when(review.llm == "pending", |bar| bar.child(div().id("llm").child(pill("Claude is organising…", false, &l)).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The static tree is usable now").build(window, cx))))
+            .when(review.llm != "pending" && review.tree_offered(), |bar| {
+                let key = keys::ACTIONS.iter().find(|a| a.id == "switchTree").and_then(|a| keys::keys_of(&review.settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_default();
+                bar.child(div().id("tree").cursor_pointer().child(pill(format!("Smarter tree ready · {key}"), true, &l)).on_click(cx.listener(|this, _, _, cx| this.review.update(cx, |r, cx| r.switch_tree(cx)))))
+            })
             .children(review.release.clone().map(|release| {
                 let tip = format!("Bobby {} is out. Update with: {}", release.version, release.how.clone().unwrap_or_default());
                 div().id("release").cursor_pointer().child(pill(format!("Update · {}", release.version), false, &l)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).on_click(move |_, _, cx| cx.open_url(&release.url))
@@ -1172,6 +1187,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &FullScreen, _, cx| this.review.update(cx, |r, cx| r.set_level(if r.level == 2 { 1 } else { 2 }, cx))))
             .on_action(cx.listener(|this, _: &Expand, window, cx| this.on_code(window, cx, |pane, pid, _, cx| pane.expand(pid, cx))))
             .on_action(cx.listener(|this, _: &NextView, _, cx| this.switch_view(1, cx)))
+            .on_action(cx.listener(|this, _: &SwitchTree, _, cx| this.review.update(cx, |r, cx| r.switch_tree(cx))))
             .on_action(cx.listener(|this, _: &PrevView, _, cx| this.switch_view(-1, cx)))
             .on_action(cx.listener(|this, _: &ViewConversation, _, cx| this.set_view("conversation", cx)))
             .on_action(cx.listener(|this, _: &ViewLens, _, cx| this.set_view("lens", cx)))
