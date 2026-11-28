@@ -36,6 +36,8 @@ pub struct HomeView {
     focus_handle: FocusHandle,
     /// How GitHub's CLI stands, once asked.
     gh: Option<serde_json::Value>,
+    /// How Claude Code stands, for the header's way to set it up.
+    claude: Option<serde_json::Value>,
     /// The first launch's welcome is over: you've started reviewing.
     welcomed: bool,
     _subscriptions: Vec<Subscription>,
@@ -65,6 +67,7 @@ impl HomeView {
             typing: 0,
             focus_handle: cx.focus_handle(),
             gh: None,
+            claude: None,
             welcomed: false,
             _subscriptions: vec![subscription],
         };
@@ -73,12 +76,19 @@ impl HomeView {
         // Is GitHub's CLI there, and signed in? If not, and you haven't said not to ask, offer to set it up.
         let client = view.client.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(status) = cx.background_spawn(async move { client.global("gh", None) }).await else { return };
+            let asked = client.clone();
+            let Ok(status) = cx.background_spawn(async move { asked.global("gh", None) }).await else { return };
+            // Then Claude Code, on the same terms, unless GitHub's setup is being offered first.
+            let claude = cx.background_spawn(async move { client.global("claude", None) }).await.ok();
             this.update_in(cx, |this, window, cx| {
-                if status["ask"].as_bool().unwrap_or(false) && std::env::args().all(|a| a != "--shot") {
+                let shot = std::env::args().any(|a| a == "--shot");
+                if status["ask"].as_bool().unwrap_or(false) && !shot {
                     crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx);
+                } else if let Some(claude) = claude.clone().filter(|c| c["ask"].as_bool().unwrap_or(false) && !shot) {
+                    crate::claude::ClaudeSetup::open(this.client.clone(), claude, window, cx);
                 }
                 this.gh = Some(status);
+                this.claude = claude;
                 cx.notify();
             })
             .ok();
@@ -95,6 +105,17 @@ impl HomeView {
         view._subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.load(cx);
+                // Set up elsewhere meanwhile, or here in a dialog: the header's offer goes once it's done.
+                let client = this.client.clone();
+                cx.spawn(async move |this, cx| {
+                    let claude = cx.background_spawn(async move { client.global("claude", None) }).await.ok();
+                    this.update(cx, |this, cx| {
+                        this.claude = claude;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
             }
         }));
         view
@@ -366,7 +387,14 @@ impl HomeView {
                     .child(step("1", ready, "GitHub", "Reads PRs and posts your reviews, through GitHub's CLI, gh", if ready { format!("Signed in as {}", gh["login"].as_str().unwrap_or("you")) } else { String::new() }).when(!ready, |row| {
                         row.child(Button::new("gh").small().primary().label("Set up").on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx))))
                     }))
-                    .child(step("2", false, "Claude Code", "Organises each PR into a few core changes, and answers your questions", "Set up in the web app".into()))
+                    .child({
+                        let claude = self.claude.clone().unwrap_or_default();
+                        let done = crate::claude::ready(&claude);
+                        let tag = if done { claude["email"].as_str().map(|e| format!("Signed in as {e}")).unwrap_or_else(|| "Signed in".into()) } else { String::new() };
+                        step("2", done, "Claude Code", "Organises each PR into a few core changes, and answers your questions", tag).when(!done, |row| {
+                            row.child(Button::new("claude").small().primary().label("Set up").on_click(cx.listener(|this, _, window, cx| crate::claude::offer(this.client.clone(), true, window, cx))))
+                        })
+                    })
                     .child(
                         h_flex()
                             .gap_3()
@@ -602,6 +630,9 @@ impl Render for HomeView {
                             .children(self.gh.clone().filter(|status| !crate::gh::ready(status) || std::env::var_os("BOBBY_SHOT_GH").is_some()).map(|status| {
                                 let label = if status["installed"].as_bool().unwrap_or(false) { "Sign in to GitHub" } else { "Set up GitHub" };
                                 Button::new("gh").small().outline().label(label).on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx)))
+                            }))
+                            .children(self.claude.clone().filter(|status| !crate::claude::ready(status) || std::env::var_os("BOBBY_SHOT_GH").is_some()).map(|status| {
+                                Button::new("claude").small().outline().label(crate::claude::offer_label(&status)).on_click(cx.listener(|this, _, window, cx| crate::claude::offer(this.client.clone(), true, window, cx)))
                             }))
                             .children(release.map(|r| div().px_2().py_0p5().rounded_full().border_1().border_color(border).text_xs().child(format!("Update · {}", r.version)))),
                     )

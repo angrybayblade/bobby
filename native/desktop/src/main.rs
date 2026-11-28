@@ -7,6 +7,7 @@
 //! (--size WxH, --theme dark|light, --view ID, --level N, --do DIALOG, --wait MS choose what it shows).
 mod api;
 mod app;
+mod claude;
 mod frames;
 mod gh;
 mod home;

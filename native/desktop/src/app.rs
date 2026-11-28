@@ -58,6 +58,17 @@ impl Bobby {
             Some("gh-install") => serde_json::json!({ "installed": false, "loggedIn": false }),
             Some("gh-login") => serde_json::json!({ "installed": true, "loggedIn": false, "version": "2.63.0" }),
             Some("gh-code") => serde_json::json!({ "installed": true, "loggedIn": false, "version": "2.63.0", "code": "ABCD-1234" }),
+            Some(claude) if claude.starts_with("claude-") => {
+                let status = match claude {
+                    "claude-install" => serde_json::json!({ "installed": false, "loggedIn": false, "install": "curl -fsSL https://claude.ai/install.sh | bash" }),
+                    "claude-login" => serde_json::json!({ "installed": true, "loggedIn": false, "version": "2.1.332" }),
+                    "claude-code" => serde_json::json!({ "installed": true, "loggedIn": false, "version": "2.1.332", "step": "login", "url": "https://claude.ai/oauth/authorize" }),
+                    _ => serde_json::json!({ "installed": true, "loggedIn": true, "version": "2.1.332", "email": "you@example.com", "method": "claude.ai" }),
+                };
+                let client = self.client.clone();
+                window.defer(cx, move |window, cx| crate::claude::ClaudeSetup::open(client, status, window, cx));
+                return;
+            }
             _ => return,
         };
         let client = self.client.clone();

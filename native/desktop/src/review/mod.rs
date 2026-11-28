@@ -196,6 +196,8 @@ impl ReviewView {
                 _ => dialogs::open_help(window, cx),
             });
         }
+        // GitHub's CLI, then Claude Code, offered a moment in if either isn't set up.
+        crate::claude::offer_setup(review.read(cx).client.clone(), window, cx);
         // Once a minute, while the window is the one you're in: time for a break? Too long on one page?
         cx.spawn_in(window, async move |this, cx| loop {
             // $BOBBY_MINUTE_MS shortens the minute, for checking these without the wait.
@@ -651,7 +653,6 @@ impl ReviewView {
         let raised = l.raised;
         let bar = move |w: f32, done: usize, total: usize, fill: Hsla| div().flex_none().w(px(w)).h(px(4.)).rounded(px(2.)).bg(raised).child(div().h_full().rounded(px(2.)).bg(fill).w(relative(if total == 0 { 1. } else { done as f32 / total as f32 })));
         let update = review.update.clone();
-        let review_id = review.id.clone();
         let drafts = review.ready_drafts().len();
         let unresolved = review.unresolved();
         let current = review.view.clone();

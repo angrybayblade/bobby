@@ -22,6 +22,20 @@ pub fn ready(status: &Value) -> bool {
     status["installed"].as_bool().unwrap_or(false) && status["loggedIn"].as_bool().unwrap_or(false)
 }
 
+/// Asks the server how GitHub's CLI stands, and opens the setup: whatever it says (`force`), or only when it asks to
+/// be offered.
+pub fn offer(client: Client, force: bool, window: &mut Window, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            let asked = client.clone();
+            let Ok(status) = cx.background_spawn(async move { asked.global("gh", None) }).await else { return };
+            if force || status["ask"].as_bool().unwrap_or(false) {
+                cx.update(|window, cx| GhSetup::open(client, status, window, cx)).ok();
+            }
+        })
+        .detach();
+}
+
 impl GhSetup {
     pub fn open(client: Client, status: Value, window: &mut Window, cx: &mut App) {
         let view = cx.new(|cx| {
