@@ -49,10 +49,13 @@ typing), and GitHub writes are made on the sandbox PR and undone.
 
 - **Look settings:** the three styles, light and dark, the reading fonts and the text size apply; word spacing
   doesn't (GPUI has no word spacing).
-- **Not checked for want of a case:** a refresh that succeeds (`--do update` fakes new commits; the dev server then
-  answers that there's nothing to refresh to), the SSH retry card, gh setup's install and sign-in. Flow's +N more and
-  its concerns have unit tests (no PR at hand has a page with more than six children). The new-comment toast's wording has a unit test (the
-  sandbox has only your comments, which it skips); `--do release` fakes a release.
+- **Not checked for want of a case:** a refresh that succeeds (`--do update` fakes new commits; the dev server
+  then answers that there's nothing to refresh to); pressing the SSH retry card's or gh setup's buttons, which would
+  really clone or install (`--do ssh`, `gh-install`, `gh-login` and `gh-code` draw them); the home lists' 3-minute
+  reload and recents on focus (a shot's window is hidden, and never comes to the front).
+- **Checked by unit tests:** Flow's +N more and its concerns (no PR at hand has a page with more than six children
+  or more than six cores); the new-comment toast's wording (the sandbox has only your comments, which it skips).
+  `--do release` fakes a release.
 - **Diff's faint lines** don't name what they tie when hovered.
 - **Performance** is untouched: every pan and zoom step redraws and re-lays out text.
 - LLM features (out of scope): agent review, asks, map, Claude setup, Claude's tree switch.

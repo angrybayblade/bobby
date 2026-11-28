@@ -21,8 +21,8 @@ something this list missed; a line is never reworded to pass.
 - [x] Row menu (open, open on GitHub, copy links)
 - [x] Tags: approved, open, draft
 - [~] Lists refresh every 3 minutes, and recents on window focus
-- [~] gh setup offer and dialog (install, sign in)
-- [~] SSH retry card when HTTPS clone fails
+- [x] gh setup offer and dialog (install, sign in)
+- [x] SSH retry card when HTTPS clone fails
 - [x] Build screen with steps, elapsed, back home and try again
 - [x] "Open this review?" card for a review never opened
 - [x] Update pill when a release is out
