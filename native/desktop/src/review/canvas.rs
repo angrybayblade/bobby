@@ -676,7 +676,9 @@ impl DiffCanvas {
             .when(active && with_code, |row| row.child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or g").on_click(move |_, _, cx| details_review.update(cx, |r, cx| r.set_level(2, cx)))));
         let _ = (muted, border, accent, ok, danger, panel);
         let body = match pane {
-            Some(pane) => div().flex_1().min_h_0().child(pane).into_any_element(),
+            // Kept from the last frame while the viewer and its place are as they were: its rows aren't laid out
+            // again for a frame something else asked for.
+            Some(pane) => div().flex_1().min_h_0().child(AnyView::from(pane).cached(StyleRefinement::default().size_full())).into_any_element(),
             None => {
                 let (mini, l) = (file.mini.clone(), l.clone());
                 canvas(
