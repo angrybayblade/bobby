@@ -43,7 +43,7 @@ pub const ACTIONS: &[Bound] = &[
     bound!("fit", "Fit: the file you're on, as wide as it goes with its top at the top; again to go back", "Reading", ["d"], Fit),
     bound!("fullScreen", "Details: the page on its own, with what it relies on and affects; again to go back", "Reading", ["g"], FullScreen),
     bound!("expand", "Open collapsed code: the whole file around the changes", "Reading", ["e"], Expand),
-    bound!("nextView", "Next view, to the right: Conversation, Lens, Outline, Flow, Diff", "Reading", ["v", "Ctrl+."], NextView),
+    bound!("nextView", "Next view, to the right: Conversation, Map, Lens, Outline, Flow, Diff", "Reading", ["v", "Ctrl+."], NextView),
     bound!("prevView", "Previous view, to the left", "Reading", ["Ctrl+,"], PrevView),
     bound!("view:conversation", "Switch to Conversation", "Reading", ["Ctrl+1"], ViewConversation),
     bound!("view:map", "Switch to Map", "Reading", ["Ctrl+2"], ViewMap),

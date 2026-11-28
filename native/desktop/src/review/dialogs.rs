@@ -453,9 +453,9 @@ pub const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("d", "Fit: the file you're on, as wide as it goes with its top at the top; again to go back"),
             ("g", "Details: the page on its own, with what it relies on and affects; again to go back"),
             ("e", "Open collapsed code: the whole file around the changes"),
-            ("v, ctrl .", "Next view, to the right: Conversation, Lens, Outline, Flow, Diff"),
+            ("v, ctrl .", "Next view, to the right: Conversation, Map, Lens, Outline, Flow, Diff"),
             ("ctrl ,", "Previous view, to the left"),
-            ("ctrl 1 3 4 5 6", "Switch to Conversation, Lens, Outline, Flow, Diff"),
+            ("ctrl 1–6", "Switch to Conversation, Map, Lens, Outline, Flow, Diff"),
             ("l", "Diff layout: inline or split"),
             ("t", "Show or hide the file tree"),
             ("T", "Show or hide test files, in every view"),
@@ -1452,7 +1452,7 @@ const TOUR: [(&str, &str); 5] = [
     ("Welcome", "I'll take you through this PR one page at a time, in dependency order: the code a change relies on, then the change, then what it affects. Four quick tips, or esc to skip."),
     ("Where you are", "The bar under the top shows the PR, the core change you're in, and the page you're on. enter zooms in and esc zooms out: overview, core, page."),
     ("The walk", "j and k step through it. ◆ is a core change, ● changed code, ○ untouched code around it. a marks a page reviewed and moves on, x flags it for later, c comments on a line."),
-    ("Ways to see it", "Lens, Outline, Flow and Diff show the same walk; Conversation is the PR's thread. v switches, ctrl-, goes back, and you keep your place."),
+    ("Ways to see it", "Lens, Outline, Flow and Diff show the same walk; Conversation is the PR's thread and Map how its behaviour changes. v switches, ctrl-, goes back, and you keep your place."),
     ("Keys when you need them", "The hints along the bottom change with where you are. ? lists every key, ⌘K searches every command, and s submits your review."),
 ];
 
