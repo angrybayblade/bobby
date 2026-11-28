@@ -34,7 +34,7 @@ actions!(
         Next, Prev, Left, Right, Up, Down, Back, Forth, NextCore, PrevCore, Entry, NextUnreviewed, NextFlagged, NextUnresolved, ZoomIn, ZoomOut,
         Fill, Fit, FullScreen, Expand, NextView, PrevView, ViewConversation, ViewLens, ViewOutline, ViewFlow, ViewDiff, Layout, Files, Tests,
         Generated, Untouched, Comments, Reviewed, Unmark, Flag, LineDown, LineUp, LineDownMore, LineUpMore, Comment, Note, NotesDialog, ParkThought,
-        Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome, SwitchTree
+        Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome, SwitchTree, AskClaude
     ]
 );
 
@@ -72,6 +72,8 @@ pub struct ReviewView {
     /// The note in the corner: a bold line, lines under it, and whether it offers to undo a delete.
     toast: Option<Toast>,
     toasts: usize,
+    /// Answers that came in while you were elsewhere, newest last: the question's id, until you look or dismiss it.
+    notices: Vec<String>,
     /// The new head the toast last told of, so each is told once; and whether a refresh is under way.
     announced: String,
     refreshing: bool,
@@ -119,6 +121,7 @@ impl ReviewView {
                 match change {
                     Changed::Toast(text) => this.say(String::new(), text.clone(), 6, cx),
                     Changed::Release => this.tell_release(cx),
+                    Changed::Answered(ask) => this.tell_answer(ask.clone(), cx),
                     Changed::ClaudeReady => {
                         let key = keys::ACTIONS.iter().find(|a| a.id == "switchTree").and_then(|a| keys::keys_of(&review.read(cx).settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_else(|| "R".into());
                         this.say_lines(String::new(), vec![Line::plain(format!("Claude's tree is ready. {key} switches; you keep your place."))], 0, cx);
@@ -285,7 +288,7 @@ impl ReviewView {
         let tree = cx.new(|_| crate::ui::Island::new(owner, |this: &mut Self, cx| this.file_tree(cx).into_any_element()));
         let me = cx.entity();
         subscriptions.push(cx.observe(&me, |this: &mut Self, _, cx| this.tree.update(cx, |_, cx| cx.notify())));
-        Self { tree, review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -354,6 +357,94 @@ impl ReviewView {
             }
         }
         (format!("✓ Core {} of {n} done · {}", ci + 1, r.graph.cores[ci].title), lines)
+    }
+
+    /// An answer from Claude came in: a notice in the corner, unless you're reading its page. It goes after 30 s, or
+    /// when you look or dismiss it; three at most.
+    fn tell_answer(&mut self, ask: String, cx: &mut Context<Self>) {
+        let r = self.review.read(cx);
+        let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return };
+        if r.level == 2 && r.pid_at(&a.path, Some(a.line)).is_some_and(|pid| pid == r.focus) {
+            return;
+        }
+        self.notices.retain(|n| *n != ask);
+        self.notices.push(ask.clone());
+        if self.notices.len() > 3 {
+            self.notices.remove(0);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
+            this.update(cx, |this, cx| {
+                this.notices.retain(|n| *n != ask);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Goes to a question's lines: its page, on its own.
+    fn show_ask(&mut self, ask: &str, cx: &mut Context<Self>) {
+        self.notices.retain(|n| n != ask);
+        cx.notify();
+        let found = self.review.update(cx, |r, cx| {
+            let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return true };
+            match r.pid_at(&a.path, Some(a.line)) {
+                Some(pid) => {
+                    r.set_focus(&pid, Some(2), cx);
+                    true
+                }
+                None => false,
+            }
+        });
+        if !found {
+            self.say(String::new(), "Those lines are hidden by a filter (Tests, Generated or Unchanged).".into(), 5, cx);
+        }
+    }
+
+    /// The notices of answers, in the corner over the toast.
+    fn render_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.notices.is_empty() {
+            return None;
+        }
+        let l = look(cx);
+        let r = self.review.read(cx);
+        let cards = self.notices.iter().filter_map(|id| r.asks.iter().find(|a| a.id == *id)).map(|a| {
+            let turn = a.turns.last();
+            let failed = turn.and_then(|t| t.error.as_deref()).is_some();
+            let file = a.path.rsplit('/').next().unwrap_or(&a.path);
+            let at = match a.start_line {
+                Some(start) => format!("{file}:{start}–{}", a.line),
+                None => format!("{file}:{}", a.line),
+            };
+            let (show, dismiss) = (a.id.clone(), a.id.clone());
+            v_flex()
+                .w(px(320.))
+                .gap(px(4.))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if failed { l.risk } else { l.line })
+                .bg(l.bg)
+                .shadow_lg()
+                .text_size(px(13.))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_color(l.signal).child("✦"))
+                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(if failed { "Claude couldn't answer" } else { "Claude answered" }))
+                        .child(div().id(SharedString::from(format!("notice-x:{}", a.id))).cursor_pointer().text_color(l.muted).child("✕").on_click(cx.listener(move |this, _, _, cx| {
+                            this.notices.retain(|n| *n != dismiss);
+                            cx.notify();
+                        }))),
+                )
+                .child(div().truncate().child(turn.map(|t| t.q.clone()).unwrap_or_default()))
+                .child(div().text_xs().text_color(l.muted).font_family(l.mono.clone()).child(at))
+                .child(h_flex().child(Button::new(SharedString::from(format!("notice-show:{}", a.id))).small().primary().label("Show answer").on_click(cx.listener(move |this, _, _, cx| this.show_ask(&show, cx)))))
+        });
+        Some(v_flex().gap_2().children(cards).into_any_element())
     }
 
     /// New work on the PR, once per new head: what came, and a button to move the review to it.
@@ -1227,8 +1318,9 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &LineUp, window, cx| this.on_code(window, cx, |pane, pid, _, cx| pane.move_line(pid, -1, false, cx))))
             .on_action(cx.listener(|this, _: &LineDownMore, window, cx| this.on_code(window, cx, |pane, pid, _, cx| pane.move_line(pid, 1, true, cx))))
             .on_action(cx.listener(|this, _: &LineUpMore, window, cx| this.on_code(window, cx, |pane, pid, _, cx| pane.move_line(pid, -1, true, cx))))
-            .on_action(cx.listener(|this, _: &Comment, window, cx| this.on_code(window, cx, |pane, pid, window, cx| pane.compose_on(pid, false, window, cx))))
-            .on_action(cx.listener(|this, _: &Note, window, cx| this.on_code(window, cx, |pane, pid, window, cx| pane.compose_on(pid, true, window, cx))))
+            .on_action(cx.listener(|this, _: &Comment, window, cx| this.on_code(window, cx, |pane, pid, window, cx| pane.compose_on(pid, code::Kind::Comment, window, cx))))
+            .on_action(cx.listener(|this, _: &AskClaude, window, cx| this.on_code(window, cx, |pane, pid, window, cx| pane.compose_on(pid, code::Kind::Ask, window, cx))))
+            .on_action(cx.listener(|this, _: &Note, window, cx| this.on_code(window, cx, |pane, pid, window, cx| pane.compose_on(pid, code::Kind::Note, window, cx))))
             .on_action(cx.listener(|this, _: &Submit, window, cx| dialogs::Submit::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &NotesDialog, window, cx| dialogs::Notes::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &ParkThought, window, cx| dialogs::Park::open(this.review.clone(), window, cx)))
@@ -1253,11 +1345,8 @@ impl Render for ReviewView {
                     .when(tree && right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full()))),
             )
             .child(self.key_hints(cx))
-            .children(self.toast.clone().map(|Toast { title, lines, undo, act, .. }| {
+            .child(v_flex().absolute().bottom(px(52.)).right(px(20.)).items_end().gap_2().children(self.render_notices(cx)).children(self.toast.clone().map(|Toast { title, lines, undo, act, .. }| {
                 v_flex()
-                    .absolute()
-                    .bottom(px(52.))
-                    .right(px(20.))
                     .max_w(px(360.))
                     .gap(px(4.))
                     .px(px(16.))
@@ -1281,7 +1370,7 @@ impl Render for ReviewView {
                             cx.notify();
                         })))
                     })
-            }))
+            })))
     }
 }
 

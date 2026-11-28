@@ -37,6 +37,17 @@ pub struct HunkHead {
     after: Option<(DiffSide, u32)>,
 }
 
+/// What the composer writes: a draft comment, a question to Claude, or a private note.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Comment,
+    Ask,
+    Note,
+}
+
+/// Starters for a question, as chips: a click asks it.
+const STARTERS: [&str; 4] = ["Explain what this does", "What could break here?", "Is this tested?", "Review these lines"];
+
 /// A comment or note being written under a line.
 struct Composer {
     key: SharedString,
@@ -44,7 +55,7 @@ struct Composer {
     line: usize,
     /// A range's first line, when it's more than the one.
     start: Option<(DiffSide, usize)>,
-    note: bool,
+    kind: Kind,
     /// The unfinished draft this continues: replaced when it's saved.
     editing: Option<String>,
     input: Entity<TextareaState>,
@@ -68,7 +79,7 @@ enum Card {
     Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String>, full: std::collections::HashSet<String> },
     Draft(Comment),
     Note(PrivateNote),
-    Composer { note: bool, range: Option<String>, input: Entity<TextareaState>, suggest: Option<String> },
+    Composer { kind: Kind, range: Option<String>, input: Entity<TextareaState>, suggest: Option<String> },
     /// Threads on lines this diff no longer has: how many, and how many of them are resolved.
     Outdated(usize, usize),
     /// A note on the file, being written.
@@ -77,6 +88,8 @@ enum Card {
     Selection(usize),
     /// A hunk's heading.
     Hunk(HunkHead),
+    /// A question to Claude and its answers; `follow` is the box for the next question, once it's answered.
+    Ask { ask: crate::api::Ask, open: bool, follow: Option<Entity<TextareaState>> },
 }
 
 pub struct CodePane {
@@ -104,6 +117,8 @@ pub struct CodePane {
     full: std::collections::HashSet<String>,
     /// A note being written on the file itself.
     file_note: Option<(SharedString, Entity<TextareaState>)>,
+    /// The box under each answered question here, for the next one: kept across redraws.
+    follows: HashMap<String, (Entity<TextareaState>, Subscription)>,
     /// Where this frame drew the pages' headings: the canvas reads it back.
     pub drawn: Rc<std::cell::RefCell<Drawn>>,
     _subscriptions: Vec<Subscription>,
@@ -309,7 +324,7 @@ impl CodePane {
             }
             _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, drawn: Default::default(), _subscriptions: vec![subscription, selection] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), drawn: Default::default(), _subscriptions: vec![subscription, selection] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -451,13 +466,13 @@ impl CodePane {
     // ── Writing ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
     /// Opens the composer under the last of some lines: for a draft comment, or a private note.
-    fn compose(&mut self, range: &DiffLineRange, note: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.compose_with(range, note, String::new(), None, window, cx)
+    fn compose(&mut self, range: &DiffLineRange, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.compose_with(range, kind, String::new(), None, window, cx)
     }
 
-    fn compose_with(&mut self, range: &DiffLineRange, note: bool, text: String, editing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn compose_with(&mut self, range: &DiffLineRange, kind: Kind, text: String, editing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_draft(cx);
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder(if note { "A private note: only you see it, and it's never posted to GitHub" } else { "Leave a comment: saved as a draft for your review" }).default_value(text));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder(placeholder(kind)).default_value(text));
         input.update(cx, |state, cx| {
             state.focus(window, cx);
             // Continuing a draft: the caret goes after what's written.
@@ -477,8 +492,44 @@ impl CodePane {
         };
         let ((start_side, start_line), (side, line)) = (now(range.side(), range.start()), now(range.end_side(), range.end()));
         let start = (start_line != line || start_side != side).then_some((start_side, start_line));
-        self.composer = Some(Composer { key: range.path().clone(), side, line, start, note, editing, input, _subscription: subscription });
+        self.composer = Some(Composer { key: range.path().clone(), side, line, start, kind, editing, input, _subscription: subscription });
         cx.notify();
+    }
+
+    /// A box for the next question under each answered one here: made when a question first shows, as boxes need a
+    /// window to be made in.
+    fn keep_follows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.review.read(cx).asks.iter().map(|a| a.id.clone()).collect();
+        self.follows.retain(|id, _| ids.contains(id));
+        for id in ids {
+            if self.follows.contains_key(&id) {
+                continue;
+            }
+            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder("Ask a follow-up…"));
+            let asked = id.clone();
+            let subscription = cx.subscribe(&input, move |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                    this.follow_up(&asked, cx);
+                }
+            });
+            self.follows.insert(id, (input, subscription));
+        }
+    }
+
+    fn follow_up(&mut self, ask: &str, cx: &mut Context<Self>) {
+        let Some((input, _)) = self.follows.remove(ask) else { return };
+        let question = input.read(cx).value().trim().to_string();
+        self.review.update(cx, |r, cx| r.follow_up(ask, question, cx));
+        cx.notify();
+    }
+
+    /// Comment from it: the composer on the question's lines, with Claude's last answer to edit into a comment.
+    fn comment_from(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(a) = self.review.read(cx).asks.iter().find(|a| a.id == ask).cloned() else { return };
+        let Some(at) = self.place(&a.path, side_of(&a.side), a.line, cx) else { return };
+        let answer = a.turns.iter().rev().find_map(|t| t.a.clone()).unwrap_or_default();
+        let range = DiffLineRange::new(at.path().clone(), at.side(), a.start_line.unwrap_or(a.line) as usize, a.line as usize);
+        self.compose_with(&range, Kind::Comment, answer, None, window, cx);
     }
 
     /// Esc, or moving on with a composer open: what's written is kept as an unfinished draft, to continue later.
@@ -496,7 +547,7 @@ impl CodePane {
         if range.side() != at.side() {
             range = range.with_end_side(at.side());
         }
-        self.compose_with(&range, draft.kind.as_deref() == Some("note"), draft.body, Some(draft.id), window, cx);
+        self.compose_with(&range, if draft.kind.as_deref() == Some("note") { Kind::Note } else { Kind::Comment }, draft.body, Some(draft.id), window, cx);
     }
 
     /// Saves what the composer holds: a draft or a note, or (`unfinished`) a draft to continue later.
@@ -515,7 +566,14 @@ impl CodePane {
             if text.is_empty() {
                 return;
             }
-            if composer.note && !unfinished {
+            // A question is asked, or (left unasked) not kept.
+            if composer.kind == Kind::Ask {
+                if !unfinished {
+                    review.ask(&section.path, side, composer.line as u32, start.map(|s| s.1 as u32), text, cx);
+                }
+                return;
+            }
+            if composer.kind == Kind::Note && !unfinished {
                 let mut note = json!({ "body": text, "path": section.path, "line": composer.line, "side": side });
                 if let Some((start_side, start_line)) = start {
                     note["startLine"] = json!(start_line);
@@ -533,7 +591,7 @@ impl CodePane {
                         body: text,
                         in_diff,
                         wip: unfinished,
-                        kind: (unfinished && composer.note).then(|| "note".to_string()),
+                        kind: (unfinished && composer.kind == Kind::Note).then(|| "note".to_string()),
                         ..Default::default()
                     },
                     cx,
@@ -575,13 +633,13 @@ impl CodePane {
         Some(DiffLineRange::new(key, side, line as usize, line as usize))
     }
 
-    /// `c` and `m`: a comment or a note on the selected lines, else on the page's likeliest line.
-    pub fn compose_on(&mut self, pid: &str, note: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `c`, `q` and `m`: a comment, a question or a note on the selected lines, else on the page's likeliest line.
+    pub fn compose_on(&mut self, pid: &str, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.unfold(pid, cx);
         let range = self.diff.read(cx).selected_lines().or_else(|| self.target(pid, cx));
         if let Some(range) = range {
             self.diff.update(cx, |diff, cx| diff.scroll_to_line(DiffLinePosition::new(range.path().clone(), range.end_side(), range.end()), cx));
-            self.compose(&range, note, window, cx);
+            self.compose(&range, kind, window, cx);
         }
     }
 
@@ -745,17 +803,144 @@ impl CodePane {
         if let Some((key, input)) = &self.file_note {
             add("filenote".into(), None, Some(key.clone()), Card::FileNote(input.clone()));
         }
+        for ask in &review.asks {
+            let key = format!("q:{}", ask.id);
+            let open = self.folds.get(&key).copied().unwrap_or(!self.quiet && review.setting("comments", "open") != "collapsed");
+            let follow = self.follows.get(&ask.id).map(|f| f.0.clone());
+            add(key, self.place(&ask.path, side_of(&ask.side), ask.line, cx), None, Card::Ask { ask: ask.clone(), open, follow });
+        }
         if let Some(composer) = &self.composer {
             let range = composer.start.map(|(side, line)| format!("{}L{line}–L{}", if side == DiffSide::Original { "old " } else { "" }, composer.line));
             // A suggestion starts from the lines as they are now: only for a comment on the new side.
-            let suggest = self.sections.get(&composer.key).filter(|_| !composer.note && composer.side == DiffSide::Modified && composer.start.is_none_or(|s| s.0 == DiffSide::Modified)).and_then(|section| {
+            let suggest = self.sections.get(&composer.key).filter(|_| composer.kind == Kind::Comment && composer.side == DiffSide::Modified && composer.start.is_none_or(|s| s.0 == DiffSide::Modified)).and_then(|section| {
                 let (from, to) = (composer.start.map_or(composer.line, |s| s.1) as u32, composer.line as u32);
                 let lines: Vec<&str> = review.graph.hunks.iter().filter(|h| h.file == section.path).flat_map(|h| &h.lines).filter(|l| l.t != "-" && l.n.is_some_and(|n| n >= from && n <= to)).map(|l| l.s.as_str()).collect();
                 (lines.len() as u32 == to - from + 1).then(|| lines.join("\n"))
             });
-            add("composer".into(), Some(DiffLinePosition::new(composer.key.clone(), composer.side, composer.line)), None, Card::Composer { note: composer.note, range, input: composer.input.clone(), suggest });
+            add("composer".into(), Some(DiffLinePosition::new(composer.key.clone(), composer.side, composer.line)), None, Card::Composer { kind: composer.kind, range, input: composer.input.clone(), suggest });
         }
         (annotations, cards)
+    }
+
+    /// A question to Claude on these lines: each question and its answer, the one being written filling in, then a
+    /// box for the next. Folded, a line saying what you asked.
+    fn render_ask(pane: &WeakEntity<Self>, review: &Entity<Review>, a: &crate::api::Ask, open: bool, follow: Option<Entity<TextareaState>>, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let l = crate::ui::look(cx);
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let key = format!("q:{}", a.id);
+        let fold = {
+            let (pane, key) = (pane.clone(), key.clone());
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                pane.update(cx, |this, cx| {
+                    this.folds.insert(key.clone(), !open);
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let card = v_flex().m_2().rounded_md().border_1().border_color(border).border_l_2().border_color(theme.blue).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
+        if !open {
+            return card
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("fold:{key}")))
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .cursor_pointer()
+                        .on_click(fold)
+                        .child(div().text_color(theme.blue).child("✦"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("You asked Claude"))
+                        .child(div().flex_1().min_w_0().truncate().text_color(muted).child(a.turns.last().map(|t| t.q.clone()).unwrap_or_default()))
+                        .when(a.running, |row| row.child(div().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child("answering…"))),
+                )
+                .into_any_element();
+        }
+        let range = match a.start_line {
+            Some(start) => format!("{}L{start}–L{}", if a.side == "LEFT" { "old " } else { "" }, a.line),
+            None => format!("{}L{}", if a.side == "LEFT" { "old " } else { "" }, a.line),
+        };
+        let me = review.read(cx).me.as_ref().map(|m| m.login.clone()).unwrap_or_else(|| "You".into());
+        let last = a.turns.len().saturating_sub(1);
+        let answered = a.turns.iter().any(|t| t.a.is_some());
+        let mut body = v_flex().gap_2().px_3().py_2();
+        for (k, turn) in a.turns.iter().enumerate() {
+            let live = k == last && a.running;
+            let answer: AnyElement = if live {
+                match a.partial.as_deref().filter(|p| !p.is_empty()) {
+                    Some(partial) => div().font_family(l.prose.clone()).child(super::dialogs::claude_md(format!("ans:{}:{k}", a.id), format!("{partial} ▍"), review)).into_any_element(),
+                    None => div().text_color(muted).child(format!("{}…", a.step.clone().unwrap_or_else(|| "Starting".into()))).into_any_element(),
+                }
+            } else if let Some(text) = &turn.a {
+                div().font_family(l.prose.clone()).child(super::dialogs::claude_md(format!("ans:{}:{k}", a.id), text.clone(), review)).into_any_element()
+            } else {
+                div().into_any_element()
+            };
+            let error: Option<AnyElement> = match turn.error.as_deref() {
+                Some("Stopped") => Some(div().text_xs().text_color(muted).child("Stopped").into_any_element()),
+                Some(error) => Some(div().text_xs().text_color(theme.red).child(error.to_string()).into_any_element()),
+                None => None,
+            };
+            body = body
+                .child(h_flex().gap_2().items_start().child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(me.clone())).child(div().flex_1().min_w_0().child(turn.q.clone())))
+                .child(h_flex().gap_2().items_start().child(div().flex_none().text_color(theme.blue).child("✦")).child(v_flex().flex_1().min_w_0().gap_1().child(answer).children(error)));
+        }
+        let id = a.id.clone();
+        let acts = (!a.running).then(|| {
+            let (from, note, delete) = ((pane.clone(), id.clone()), (review.clone(), id.clone()), (review.clone(), id.clone()));
+            h_flex()
+                .gap_2()
+                .when(answered, |row| {
+                    row.child(Button::new(SharedString::from(format!("qcomment:{id}"))).xsmall().outline().label("Comment from it").tooltip("Start a comment from Claude's last answer: a draft, to edit").on_click(move |_, window, cx| {
+                        from.0.update(cx, |this, cx| this.comment_from(&from.1, window, cx)).ok();
+                    }))
+                    .child(Button::new(SharedString::from(format!("qnote:{id}"))).xsmall().outline().label("Save as note").tooltip("Keep the questions and answers as a private note on these lines").on_click(move |_, _, cx| note.0.update(cx, |r, cx| r.ask_as_note(&note.1, cx))))
+                })
+                .child(Button::new(SharedString::from(format!("qdelete:{id}"))).xsmall().ghost().label("Delete").tooltip("Delete this conversation").on_click(move |_, _, cx| delete.0.update(cx, |r, cx| r.delete_ask(&delete.1, cx))))
+        });
+        let foot: AnyElement = if a.running {
+            let (review, id) = (review.clone(), id.clone());
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .border_t_1()
+                .border_color(border)
+                .child(div().flex_1().text_xs().text_color(muted).child("Claude is answering"))
+                .child(Button::new(SharedString::from(format!("qstop:{id}"))).xsmall().outline().label("Stop").on_click(move |_, _, cx| review.update(cx, |r, cx| r.stop_ask(&id, cx))))
+                .into_any_element()
+        } else if let Some(input) = follow {
+            let (pane, id) = (pane.clone(), id.clone());
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .border_t_1()
+                .border_color(border)
+                .child(div().flex_1().child(Textarea::new(&input)))
+                .child(Button::new(SharedString::from(format!("qfollow:{id}"))).xsmall().outline().label("Ask").tooltip("Ask (⌘↵)").on_click(move |_, _, cx| pane.update(cx, |this, cx| this.follow_up(&id, cx)).ok().unwrap_or(())))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        card.child(
+            h_flex()
+                .id(SharedString::from(format!("head:{key}")))
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .border_b_1()
+                .border_color(border)
+                .cursor_pointer()
+                .on_click(fold)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("✦ Claude"))
+                .child(div().text_xs().text_color(muted).child(range))
+                .child(div().flex_1()),
+        )
+        .child(body.children(acts))
+        .child(foot)
+        .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1096,11 +1281,11 @@ impl CodePane {
             }
             Card::Selection(lines) => {
                 let on = if *lines > 1 { format!(" on {lines} lines") } else { String::new() };
-                let start = |note: bool, pane: WeakEntity<Self>| {
+                let start = |kind: Kind, pane: WeakEntity<Self>| {
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         pane.update(cx, |this, cx| {
                             if let Some(range) = this.diff.read(cx).selected_lines() {
-                                this.compose(&range, note, window, cx);
+                                this.compose(&range, kind, window, cx);
                             }
                         })
                         .ok();
@@ -1111,8 +1296,9 @@ impl CodePane {
                     .my_1()
                     .gap_2()
                     .font_family(theme.font_family.clone())
-                    .child(Button::new("sel-comment").xsmall().outline().label(format!("Comment{on}")).tooltip("A draft for your GitHub review (c)").on_click(start(false, pane.clone())))
-                    .child(Button::new("sel-note").xsmall().ghost().label(format!("Private note{on}")).tooltip("Only you see it, never posted (m)").on_click(start(true, pane.clone())))
+                    .child(Button::new("sel-comment").xsmall().outline().label(format!("Comment{on}")).tooltip("A draft for your GitHub review (c)").on_click(start(Kind::Comment, pane.clone())))
+                    .child(Button::new("sel-ask").xsmall().ghost().label("✦ Ask Claude").tooltip(if *lines > 1 { format!("Ask Claude about these {lines} lines (q)") } else { "Ask Claude about this line (q)".to_string() }).on_click(start(Kind::Ask, pane.clone())))
+                    .child(Button::new("sel-note").xsmall().ghost().label(format!("Private note{on}")).tooltip("Only you see it, never posted (m)").on_click(start(Kind::Note, pane.clone())))
                     .into_any_element()
             }
             Card::FileNote(input) => {
@@ -1159,13 +1345,15 @@ impl CodePane {
                     .child(format!("◌ {n} outdated thread{}{detail} on this file  ·  Open in Conversation →", if *n == 1 { "" } else { "s" }))
                     .into_any_element()
             }
-            Card::Composer { note, range, input, suggest } => {
-                let note = *note;
-                let kind = |to_note: bool, pane: WeakEntity<Self>| {
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            Card::Ask { ask, open, follow } => Self::render_ask(pane, review, ask, *open, follow.clone(), cx),
+            Card::Composer { kind: now, range, input, suggest } => {
+                let (now, note, ask) = (*now, *now == Kind::Note, *now == Kind::Ask);
+                let kind = |to: Kind, pane: WeakEntity<Self>| {
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         pane.update(cx, |this, cx| {
                             if let Some(composer) = &mut this.composer {
-                                composer.note = to_note;
+                                composer.kind = to;
+                                composer.input.update(cx, |state, cx| state.set_placeholder(placeholder(to), window, cx));
                             }
                             cx.notify();
                         })
@@ -1174,7 +1362,7 @@ impl CodePane {
                 };
                 let (save, cancel) = (pane.clone(), pane.clone());
                 let keep = pane.clone();
-                boxed(if note { theme.magenta } else { theme.yellow })
+                boxed(if note { theme.magenta } else if ask { theme.blue } else { theme.yellow })
                     .gap_2()
                     .on_key_down(move |event, _, cx| {
                         if event.keystroke.key == "escape" {
@@ -1188,13 +1376,23 @@ impl CodePane {
                             .child(
                                 ButtonGroup::new("kind")
                                     .xsmall()
-                                    .child(Button::new("kind-comment").label("Comment").selected(!note).on_click(kind(false, pane.clone())))
-                                    .child(Button::new("kind-note").label("Private note").selected(note).on_click(kind(true, pane.clone()))),
+                                    .child(Button::new("kind-comment").label("Comment").selected(now == Kind::Comment).on_click(kind(Kind::Comment, pane.clone())))
+                                    .child(Button::new("kind-ask").label("✦ Ask").selected(ask).on_click(kind(Kind::Ask, pane.clone())))
+                                    .child(Button::new("kind-note").label("Private note").selected(note).on_click(kind(Kind::Note, pane.clone()))),
                             )
                             .child(div().flex_1())
                             .children(range.clone().map(|r| div().text_xs().text_color(muted).child(r))),
                     )
                     .child(Textarea::new(input))
+                    .when(ask, |card| {
+                        card.child(h_flex().flex_wrap().gap_1().children(STARTERS.iter().enumerate().map(|(i, starter)| {
+                            let (pane, input) = (pane.clone(), input.clone());
+                            Button::new(("starter", i)).xsmall().outline().label(*starter).on_click(move |_, window, cx| {
+                                input.update(cx, |state, cx| state.set_value(starter.to_string(), window, cx));
+                                pane.update(cx, |this, cx| this.save(false, cx)).ok();
+                            })
+                        })))
+                    })
                     .child(
                         h_flex()
                             .gap_2()
@@ -1208,7 +1406,7 @@ impl CodePane {
                                     })
                                 })
                             }))
-                            .child(div().flex_1().text_xs().text_color(muted).child(if note { "⌘↵ to add · esc keeps it for later" } else { "⌘↵ to save · esc keeps it for later" }))
+                            .child(div().flex_1().text_xs().text_color(muted).child(if ask { "⌘↵ to ask · esc closes" } else if note { "⌘↵ to add · esc keeps it for later" } else { "⌘↵ to save · esc keeps it for later" }))
                             .child(Button::new("compose-cancel").small().ghost().label("Cancel").on_click(move |_, _, cx| {
                                 cancel
                                     .update(cx, |this, cx| {
@@ -1217,7 +1415,7 @@ impl CodePane {
                                     })
                                     .ok();
                             }))
-                            .child(Button::new("compose-save").small().primary().label(if note { "Add note" } else { "Save draft" }).on_click(move |_, _, cx| {
+                            .child(Button::new("compose-save").small().primary().label(if ask { "Ask Claude" } else if note { "Add note" } else { "Save draft" }).on_click(move |_, _, cx| {
                                 save.update(cx, |this, cx| this.save(false, cx)).ok();
                             })),
                     )
@@ -1229,6 +1427,7 @@ impl CodePane {
 
 impl Render for CodePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_follows(window, cx);
         // Where the body is this frame: laid out before the headings in it, which then say where they are.
         let drawn = self.drawn.clone();
         let diff = div().relative().size_full().child(canvas(
@@ -1338,7 +1537,7 @@ impl CodePane {
                     None => div().child(id).into_any_element(),
                 }
             })
-            .on_add_annotation(cx.listener(|this, range: &DiffLineRange, window, cx| this.compose(range, false, window, cx)))
+            .on_add_annotation(cx.listener(|this, range: &DiffLineRange, window, cx| this.compose(range, Kind::Comment, window, cx)))
             // ⌘-click a name: where it's declared and what it is; with shift, where it's used.
             .on_text_click({
                 let (sections, review) = (self.sections.clone(), self.review.clone());
@@ -1439,6 +1638,15 @@ impl CodePane {
 }
 
 /// A plain message where a view has nothing to draw.
+/// What the composer's box says before you type, by what it writes.
+fn placeholder(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Ask => "What do you want to know about these lines? Claude checks the code around them; only you see it",
+        Kind::Note => "A private note: only you see it, and it's never posted to GitHub",
+        Kind::Comment => "Leave a comment: saved as a draft for your review",
+    }
+}
+
 pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
     v_flex().size_full().items_center().justify_center().text_color(cx.theme().muted_foreground).child(text.into())
 }
