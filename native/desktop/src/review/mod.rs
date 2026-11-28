@@ -804,7 +804,7 @@ impl ReviewView {
             .flex_none()
             .pl(px(84.)) // clear of the window's buttons
             .pr(px(20.))
-            .gap(px(12.))
+            .gap(px(10.))
             .border_b_1()
             .border_color(l.line_soft)
             .bg(l.bg)
@@ -875,7 +875,7 @@ impl ReviewView {
                 }))
             }))
             .children(review.since.clone().map(|since| {
-                div().id("since").cursor_pointer().child(pill(format!("Since your review · {} commit{}", since.commits, if since.commits == 1 { "" } else { "s" }), false, &l)).on_click(cx.listener(|this, _, window, cx| dialogs::open_since(&this.review, &this.bobby, window, cx)))
+                div().id("since").cursor_pointer().flex_shrink(1.).min_w(px(80.)).child(pill(format!("Since your review · {} commit{}", since.commits, if since.commits == 1 { "" } else { "s" }), false, &l).flex_shrink(1.).min_w_0().truncate()).on_click(cx.listener(|this, _, window, cx| dialogs::open_since(&this.review, &this.bobby, window, cx)))
             }))
             .children(core.map(|(ci, (done, total))| h_flex().flex_none().gap(px(8.)).text_size(px(13.)).text_color(l.muted).child(format!("core {}", ci + 1)).child(bar(56., done, total, l.muted)).child(format!("{done}/{total}"))))
             .child(bar(140., progress.done, progress.total, l.signal))
