@@ -113,6 +113,13 @@ fn plain(kind: &str) -> bool {
 fn pad_x(kind: &str) -> f32 {
     if kind == "actor" { 16. } else { 12. }
 }
+/// A zoom on the steps the camera keeps to, 24 to a doubling: text is shaped and drawn afresh for every size it's
+/// shown at, so sizes that come round again cost nothing, where a size for every frame of a pinch costs them all.
+fn snap(scale: f32, down: bool) -> f32 {
+    let steps = scale.max(0.01).log2() * 24.;
+    2f32.powf(if down { (steps + 0.001).floor() } else { steps.round() } / 24.).clamp(MIN, MAX)
+}
+
 const PAD_TOP: f32 = 8.;
 const PAD_BOTTOM: f32 = 9.;
 /// The kind's line above a box's label, and the gap below it.
@@ -137,6 +144,8 @@ pub struct MapView {
     /// The camera: offset and scale; framed to fit until you pan or zoom (`mine`), then yours until another map,
     /// layer or mode is drawn.
     camera: (f32, f32, f32),
+    /// The zoom asked for, which the camera's is the nearest step to.
+    want: f32,
     mine: bool,
     framed: String,
     stage: Option<Bounds<Pixels>>,
@@ -162,7 +171,7 @@ impl MapView {
             }),
             cx.observe(&review, |_, _, cx| cx.notify()),
         ];
-        let mut view = Self { review, data: None, layer: 0, t: 1., slider, camera: (0., 0., 1.), mine: false, framed: String::new(), stage: None, drag: None, dragged: false, drawings: HashMap::new(), loads: 0, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, layer: 0, t: 1., slider, camera: (0., 0., 1.), want: 1., mine: false, framed: String::new(), stage: None, drag: None, dragged: false, drawings: HashMap::new(), loads: 0, _subscriptions: subscriptions };
         view.load(cx);
         view
     }
@@ -358,18 +367,29 @@ impl MapView {
     /// The whole map in view, centred; never bigger than life.
     fn fitted(&self, w: f32, h: f32) -> (f32, f32, f32) {
         let (sw, sh) = self.stage.map_or((1000., 600.), |b| (f32::from(b.size.width), f32::from(b.size.height)));
-        let s = ((sw - 2. * PAD) / w.max(1.)).min((sh - 2. * PAD) / h.max(1.)).min(1.).max(MIN);
+        let s = snap(((sw - 2. * PAD) / w.max(1.)).min((sh - 2. * PAD) / h.max(1.)).min(1.), true);
         ((sw - w * s) / 2., ((sh - h * s) / 2.).max(PAD), s)
     }
 
     fn zoom(&mut self, k: f32, at: Option<(f32, f32)>, cx: &mut Context<Self>) {
         let (sw, sh) = self.stage.map_or((1000., 600.), |b| (f32::from(b.size.width), f32::from(b.size.height)));
         let (tx, ty, s) = self.camera;
-        let s2 = (s * k).clamp(MIN, MAX);
+        self.want = (self.want * k).clamp(MIN, MAX);
+        let s2 = snap(self.want, false);
+        if s2 == s {
+            return;
+        }
         let (px_, py) = at.unwrap_or((sw / 2., sh / 2.));
         self.camera = (px_ - (px_ - tx) / s * s2, py - (py - ty) / s * s2, s2);
         self.mine = true;
         cx.notify();
+    }
+
+    /// A point of the window, within the pane it's over: the panes share the camera, each from its own corner.
+    fn within(&self, at: Point<Pixels>) -> Option<(f32, f32)> {
+        let stage = self.stage?;
+        let (x, w) = (f32::from(at.x - stage.origin.x), f32::from(stage.size.width).max(1.));
+        Some((x.rem_euclid(w), f32::from(at.y - stage.origin.y)))
     }
 
     /// Before there's a map, or while Claude draws it: one card near the top.
@@ -427,6 +447,8 @@ impl MapView {
         let layer = &map.layers[self.layer];
         let (tx, ty, s) = self.camera;
         let r = |x: f32| px(x * s);
+        // places and sizes on whole pixels, so a box and its words keep together as the camera moves
+        let whole = |x: f32| px((x * s).round());
         let fade = |status: &str| match status {
             "added" => t,
             "removed" => 1. - t,
@@ -492,10 +514,10 @@ impl MapView {
             div()
                 .id(SharedString::from(format!("mn:{}", n.id)))
                 .absolute()
-                .left(r(*x))
-                .top(r(*y))
-                .w(r(*w))
-                .h(r(*h))
+                .left(whole(*x))
+                .top(whole(*y))
+                .w(whole(*w))
+                .h(whole(*h))
                 .opacity(o)
                 .px(pad(pad_x(&n.kind), 1.))
                 .pt(pad(PAD_TOP, 1.))
@@ -540,10 +562,10 @@ impl MapView {
             Some(
                 div()
                     .absolute()
-                    .left(r(x - w / 2.))
-                    .top(r(y - h / 2.))
-                    .w(r(w))
-                    .h(r(h))
+                    .left(whole(x - w / 2.))
+                    .top(whole(y - h / 2.))
+                    .w(whole(w))
+                    .h(whole(h))
                     .opacity(o)
                     .rounded(r(3.))
                     .bg(l.bg)
@@ -554,7 +576,7 @@ impl MapView {
                     .when(!two, |b| b.child(text(e.label.clone(), 1.))),
             )
         });
-        div().absolute().left(px(tx)).top(px(ty)).w(px(d.width * s)).h(px(d.height * s)).child(wires).children(boxes).children(labels).into_any_element()
+        div().absolute().left(px(tx.round())).top(px(ty.round())).w(px(d.width * s)).h(px(d.height * s)).child(wires).children(boxes).children(labels).into_any_element()
     }
 }
 
@@ -578,6 +600,7 @@ impl Render for MapView {
         }
         if !self.mine {
             self.camera = self.fitted(w, h);
+            self.want = self.camera.2;
         }
         let banner: Option<AnyElement> = if data.running {
             Some(h_flex().gap_3().child(format!("Redrawing the map: {}…", data.steps.last().cloned().unwrap_or_else(|| "starting".into()))).child(Button::new("map-stop").xsmall().ghost().label("Stop").on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))).into_any_element())
@@ -641,8 +664,7 @@ impl Render for MapView {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let d = event.delta.pixel_delta(window.line_height());
                 if event.modifiers.platform || event.modifiers.control {
-                    let at = this.stage.map(|stage| (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y)));
-                    this.zoom((f32::from(d.y) * 0.01).exp(), at, cx);
+                    this.zoom((f32::from(d.y) * 0.01).exp(), this.within(event.position), cx);
                 } else {
                     let (tx, ty, s) = this.camera;
                     this.camera = (tx + f32::from(d.x), ty + f32::from(d.y), s);
@@ -651,8 +673,7 @@ impl Render for MapView {
                 }
             }))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
-                let at = this.stage.map(|stage| (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y)));
-                this.zoom(1. + event.delta, at, cx);
+                this.zoom(1. + event.delta, this.within(event.position), cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| {
                 this.drag = Some((event.position, (this.camera.0, this.camera.1)));
