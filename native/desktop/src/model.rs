@@ -1010,15 +1010,9 @@ impl Review {
                 let (client, id) = (client.clone(), id.clone());
                 if let Ok(d) = cx.background_spawn(async move { client.review::<Discussion>(&id, "discussion") }).await {
                     this.update(cx, |this, cx| {
-                        // Say who wrote what's new, unless it was you.
-                        let known: HashSet<&str> = this.graph.discussion.iter().map(|c| c.id.as_str()).collect();
                         let me = this.me.as_ref().map(|m| m.login.as_str()).unwrap_or("");
-                        let fresh: Vec<&GDiscussion> = d.comments.iter().filter(|c| !known.contains(c.id.as_str()) && c.author != me).collect();
-                        if !fresh.is_empty() {
-                            let mut authors: Vec<&str> = fresh.iter().map(|c| c.author.as_str()).collect();
-                            authors.sort();
-                            authors.dedup();
-                            cx.emit(Changed::Toast(format!("{} new comment{} from {}.", fresh.len(), if fresh.len() == 1 { "" } else { "s" }, authors.join(", "))));
+                        if let Some(news) = new_comments(&this.graph.discussion, &d.comments, me) {
+                            cx.emit(Changed::Toast(news));
                         }
                         this.set_discussion(d.comments, d.outdated, cx)
                     })
@@ -1027,5 +1021,38 @@ impl Review {
             }
         })
         .detach();
+    }
+}
+
+/// Who wrote what's new in a reread of the discussion, unless it was only you: `2 new comments from ana, bo.`
+fn new_comments(before: &[GDiscussion], now: &[GDiscussion], me: &str) -> Option<String> {
+    let known: HashSet<&str> = before.iter().map(|c| c.id.as_str()).collect();
+    let fresh: Vec<&GDiscussion> = now.iter().filter(|c| !known.contains(c.id.as_str()) && c.author != me).collect();
+    let mut authors: Vec<&str> = fresh.iter().map(|c| c.author.as_str()).collect();
+    authors.sort();
+    authors.dedup();
+    (!fresh.is_empty()).then(|| format!("{} new comment{} from {}.", fresh.len(), if fresh.len() == 1 { "" } else { "s" }, authors.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comment(id: &str, author: &str) -> GDiscussion {
+        GDiscussion { id: id.into(), author: author.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn new_comments_name_their_authors_once() {
+        let before = [comment("1", "ana")];
+        let now = [comment("1", "ana"), comment("2", "bo"), comment("3", "ana"), comment("4", "bo")];
+        assert_eq!(new_comments(&before, &now, "me").as_deref(), Some("3 new comments from ana, bo."));
+        assert_eq!(new_comments(&before, &now[..2], "me").as_deref(), Some("1 new comment from bo."));
+    }
+
+    #[test]
+    fn your_own_comments_and_known_ones_are_not_news() {
+        let before = [comment("1", "ana")];
+        assert_eq!(new_comments(&before, &[comment("1", "ana"), comment("2", "me")], "me"), None);
     }
 }
