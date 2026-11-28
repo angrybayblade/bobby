@@ -34,6 +34,8 @@ pub enum Changed {
     ClaudeReady,
     /// Claude finished answering a question (its id), or failed to.
     Answered(String),
+    /// Claude's review moved on: started, a step, done, or its findings changed.
+    Agent,
     /// The PR moved on (new commits, another base) or stopped having moved on.
     Update,
 }
@@ -89,6 +91,11 @@ pub struct Review {
     pub asks: Vec<Ask>,
     asks_loaded: bool,
     was_asking: bool,
+    /// Claude reviewing the PR, as the status last said; and its last review of this head, with the findings.
+    pub agent: AgentStatus,
+    pub agent_review: Option<AgentReview>,
+    /// The failure the pill last said, once you've opened the review dialog: it's said.
+    pub agent_error_seen: Option<String>,
     /// The whole PR's commits, oldest first, once read.
     pub commits: Vec<PrCommit>,
     /// What's new since your last review on GitHub, if there's any.
@@ -161,6 +168,9 @@ impl Review {
             asks: Vec::new(),
             asks_loaded: false,
             was_asking: false,
+            agent: AgentStatus::default(),
+            agent_review: None,
+            agent_error_seen: None,
             commits: Vec::new(),
             since: None,
             recents: Vec::new(),
@@ -191,6 +201,7 @@ impl Review {
         review.focus = entry.or(resume).or_else(|| review.ix.walk.iter().find(|p| p.as_str() != DONE && !review.is_reviewed(p)).cloned()).unwrap_or_else(|| review.ix.walk[0].clone());
         review.poll(cx);
         review.load_asks(cx);
+        review.load_agent(cx);
         review.read_github(cx);
         review
     }
@@ -473,6 +484,89 @@ impl Review {
     }
 
     // ── Focus, level, the walk ──────────────────────────────────────────────────────────────────────────────────────
+
+    /// Claude's review, once at the start: how it stands, and its findings.
+    fn load_agent(&mut self, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let Ok(answer) = cx.background_spawn(async move { client.review::<Value>(&id, "agent") }).await else { return };
+            this.update(cx, |this, cx| {
+                this.agent = serde_json::from_value(answer.clone()).unwrap_or_default();
+                let review = answer.get("review").cloned().and_then(|r| serde_json::from_value(r).ok());
+                this.set_agent_review(review, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_agent_review(&mut self, review: Option<AgentReview>, cx: &mut Context<Self>) {
+        self.agent_review = review;
+        cx.emit(Changed::Agent);
+        cx.emit(Changed::Comments);
+        cx.notify();
+    }
+
+    /// Claude's findings still open, worst first, then in the walk's order.
+    pub fn open_findings(&self) -> Vec<Finding> {
+        let mut open: Vec<Finding> = self.agent_review.iter().flat_map(|r| &r.findings).filter(|f| f.status == "open").cloned().collect();
+        let pos = |f: &Finding| self.pid_at(&f.path, Some(f.line)).and_then(|p| self.walk_pos(&p)).unwrap_or(usize::MAX);
+        open.sort_by_key(|f| (f.severity_rank(), pos(f), f.line));
+        open
+    }
+
+    /// Asks Claude to review the PR, about `focus` if you said.
+    pub fn start_agent(&mut self, focus: String, cx: &mut Context<Self>) {
+        let body = if focus.trim().is_empty() { json!({}) } else { json!({ "focus": focus.trim() }) };
+        self.agent.running = true;
+        self.agent.error = None;
+        self.agent.step = Some("Starting".into());
+        self.agent.steps = vec!["Starting".into()];
+        self.agent.focus = (!focus.trim().is_empty()).then(|| focus.trim().to_string());
+        cx.emit(Changed::Agent);
+        cx.notify();
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let started = cx.background_spawn(async move { client.send::<Value>(&id, "agent/start", body) }).await;
+            if let Err(error) = started {
+                this.update(cx, |this, cx| {
+                    this.agent.running = false;
+                    this.agent.error = Some(error);
+                    cx.emit(Changed::Agent);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn cancel_agent(&mut self, cx: &mut Context<Self>) {
+        self.post("agent/cancel", json!({}), cx);
+    }
+
+    /// Adds a finding to your drafts (as it is, or as you edited it), dismisses it, or brings a dismissed one back.
+    pub fn finding_act(&mut self, finding: &str, act: &'static str, body: Option<String>, undo: bool, cx: &mut Context<Self>) {
+        let mut req = json!({ "id": finding, "act": act });
+        if let Some(body) = body {
+            req["body"] = json!(body);
+        }
+        let gone = finding.to_string();
+        self.write("Couldn't do that", "agent/finding", req, cx, move |this, answer: FindingAnswer, cx| {
+            this.agent.open = answer.review.findings.iter().filter(|f| f.status == "open").count() as u64;
+            if let Some(comment) = answer.comment {
+                this.state.comments.push(comment);
+            }
+            this.agent_review = Some(answer.review);
+            if act == "dismiss" && undo {
+                this.deleted = Some(json!({ "finding": gone }));
+                cx.emit(Changed::Deleted("Finding dismissed"));
+            }
+            cx.emit(Changed::Agent);
+            cx.emit(Changed::Comments);
+            cx.notify();
+        });
+    }
 
     /// Your questions to Claude, once at the start.
     fn load_asks(&mut self, cx: &mut Context<Self>) {
@@ -1020,6 +1114,8 @@ impl Review {
         let Some(deleted) = self.deleted.take() else { return };
         if let Some(draft) = deleted.get("draft").and_then(|d| serde_json::from_value::<Comment>(d.clone()).ok()) {
             self.add_draft(draft, cx);
+        } else if let Some(finding) = deleted.get("finding").and_then(Value::as_str) {
+            self.finding_act(finding, "restore", None, false, cx);
         } else if let Some(note) = deleted.get("note") {
             let mut note = note.clone();
             note.as_object_mut().map(|o| o.retain(|_, v| !v.is_null()));
@@ -1160,6 +1256,8 @@ impl Review {
                 .update(cx, |this, _| {
                     if this.was_asking {
                         700
+                    } else if this.agent.running {
+                        1500
                     } else if this.llm == "pending" || this.servers.iter().any(|s| matches!(s["state"].as_str(), Some("pending" | "installing"))) {
                         3000
                     } else {
@@ -1173,6 +1271,25 @@ impl Review {
                 cx.background_spawn(async move { client.review::<Status>(&id, "status") }).await
             };
             let Ok(status) = status else { continue };
+            // Claude's review: its findings fetched again when a review lands.
+            let reload = this
+                .update(cx, |this, cx| {
+                    if this.agent == status.agent {
+                        return false;
+                    }
+                    let landed = status.agent.at != this.agent.at || (status.agent.at.is_none() && this.agent_review.is_some());
+                    this.agent = status.agent.clone();
+                    cx.emit(Changed::Agent);
+                    cx.notify();
+                    landed
+                })
+                .unwrap_or(false);
+            if reload {
+                let (client, id) = (client.clone(), id.clone());
+                if let Ok(answer) = cx.background_spawn(async move { client.review::<AgentAnswer>(&id, "agent") }).await {
+                    this.update(cx, |this, cx| this.set_agent_review(answer.review, cx)).ok();
+                }
+            }
             // The questions: fetched once, then while one is being answered, and once more as it ends.
             let fetch = this.update(cx, |this, _| !this.asks_loaded || status.asking > 0 || this.was_asking).unwrap_or(false);
             if fetch {

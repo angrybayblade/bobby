@@ -434,6 +434,86 @@ pub struct Asked1 {
     pub ask: Ask,
 }
 
+/// Claude reviewing the PR, as the status says: what it's doing while it runs, how it ended, and the last review's
+/// time and its findings still open.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct AgentStatus {
+    #[serde(default)]
+    pub running: bool,
+    pub step: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<String>,
+    pub focus: Option<String>,
+    pub error: Option<String>,
+    pub at: Option<String>,
+    #[serde(default)]
+    pub open: u64,
+}
+
+/// Claude's review of this head: a summary, and findings to add to your review or dismiss.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct AgentReview {
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+    pub focus: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Finding {
+    pub id: String,
+    pub path: String,
+    #[serde(default)]
+    pub side: String,
+    pub line: u32,
+    pub start_line: Option<u32>,
+    /// "bug", "risk", "question" or "nit".
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    /// "open", "drafted" or "dismissed".
+    #[serde(default)]
+    pub status: String,
+}
+
+impl Finding {
+    pub fn severity_name(&self) -> &str {
+        match self.severity.as_str() {
+            "bug" => "Bug",
+            "risk" => "Risk",
+            "question" => "Question",
+            "nit" => "Nit",
+            other => other,
+        }
+    }
+    pub fn severity_rank(&self) -> u8 {
+        match self.severity.as_str() {
+            "bug" => 0,
+            "risk" => 1,
+            "question" => 2,
+            _ => 3,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct AgentAnswer {
+    pub review: Option<AgentReview>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct FindingAnswer {
+    pub review: AgentReview,
+    pub comment: Option<Comment>,
+}
+
 /// What made the graph: `tree` is "claude" when Claude organised it, else "static".
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Generator {
@@ -549,6 +629,8 @@ pub struct Status {
     /// How many questions to Claude are being answered.
     #[serde(default)]
     pub asking: u64,
+    #[serde(default)]
+    pub agent: AgentStatus,
     pub release: Option<Release>,
     pub update: Option<Update>,
     /// The language servers behind inspection: each `{ id, title, state }`.
