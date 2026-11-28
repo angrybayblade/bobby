@@ -958,12 +958,12 @@ impl ReviewView {
                 )
             })
             .child(Button::new("mredraw").xsmall().ghost().label("Redraw").disabled(data.running).tooltip(when).on_click(cx.listener(|this, _, _, cx| this.map.update(cx, |m, cx| m.draw(cx)))))
-            .child(seg("layout", vec![("inline", "Inline".into(), !split, "Before and after: inline on a slider, or side by side (l)".into()), ("split", "Split".into(), split, "Before and after: inline on a slider, or side by side (l)".into())], &l, move |value, _, cx| model.update(cx, |r, cx| r.save_settings(json!({ "diffLayout": *value }), cx))))
             .when(n > 1, |bar| {
                 bar.child(
                     h_flex()
                         .flex_none()
                         .gap(px(10.))
+                        .child(div().text_color(l.muted).child(format!("Layer {} of {n}", layer + 1)))
                         .child(h_flex().gap(px(3.)).children(map.layers.iter().enumerate().map(|(i, x)| {
                             let (name, about) = (x.name.clone(), x.about.clone());
                             div()
@@ -975,10 +975,10 @@ impl ReviewView {
                                 .bg(if i <= layer { l.signal } else { l.raised })
                                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{name}: {about}")).build(window, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| this.map.update(cx, |m, cx| m.to_layer(i, cx))))
-                        })))
-                        .child(div().text_color(l.muted).child(format!("Layer {} of {n}", layer + 1))),
+                        }))),
                 )
             })
+            .child(seg("layout", vec![("inline", "Inline".into(), !split, "Before and after: inline on a slider, or side by side (l)".into()), ("split", "Split".into(), split, "Before and after: inline on a slider, or side by side (l)".into())], &l, move |value, _, cx| model.update(cx, |r, cx| r.save_settings(json!({ "diffLayout": *value }), cx))))
             .into_any_element()
     }
 
@@ -1060,7 +1060,6 @@ impl ReviewView {
                 let short: String = note.chars().take(48).collect();
                 div().id("parked").flex_none().max_w(px(320.)).truncate().cursor_pointer().text_color(l.muted).child(format!("📌 {short}{}", if note.chars().count() > 48 { "…" } else { "" })).on_click(cx.listener(|this, _, window, cx| dialogs::Park::open(this.review.clone(), window, cx)))
             }))
-            .child(seg("layout", vec![("inline", "Inline".into(), !split, "Diff layout for every file (l)".into()), ("split", "Split".into(), split, "Diff layout for every file (l)".into())], &l, move |value, _, cx| model.update(cx, |r, cx| r.save_settings(json!({ "diffLayout": *value }), cx))))
             .child(
                 h_flex()
                     .id("level")
@@ -1068,9 +1067,10 @@ impl ReviewView {
                     .gap(px(10.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.review.update(cx, |r, cx| r.set_level((level + 1) % 3, cx))))
-                    .child(h_flex().gap(px(3.)).children((0..3u8).map(|i| div().w(px(16.)).h(px(4.)).rounded(px(1.)).bg(if i <= level { l.signal } else { l.raised }))))
-                    .child(div().w(px(64.)).text_color(l.muted).child(LEVELS[level as usize])),
+                    .child(div().w(px(64.)).text_right().text_color(l.muted).child(LEVELS[level as usize]))
+                    .child(h_flex().gap(px(3.)).children((0..3u8).map(|i| div().w(px(16.)).h(px(4.)).rounded(px(1.)).bg(if i <= level { l.signal } else { l.raised })))),
             )
+            .child(seg("layout", vec![("inline", "Inline".into(), !split, "Diff layout for every file (l)".into()), ("split", "Split".into(), split, "Diff layout for every file (l)".into())], &l, move |value, _, cx| model.update(cx, |r, cx| r.save_settings(json!({ "diffLayout": *value }), cx))))
             .into_any_element()
     }
 
