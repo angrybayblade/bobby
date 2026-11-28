@@ -90,6 +90,8 @@ enum Card {
     Hunk(HunkHead),
     /// A question to Claude and its answers; `follow` is the box for the next question, once it's answered.
     Ask { ask: crate::api::Ask, open: bool, follow: Option<Entity<TextareaState>> },
+    /// One of Claude's findings, until you add it to your review or dismiss it.
+    Finding { finding: crate::api::Finding, open: bool },
 }
 
 pub struct CodePane {
@@ -803,6 +805,11 @@ impl CodePane {
         if let Some((key, input)) = &self.file_note {
             add("filenote".into(), None, Some(key.clone()), Card::FileNote(input.clone()));
         }
+        for finding in review.agent_review.iter().flat_map(|r| &r.findings).filter(|f| f.status == "open") {
+            let key = format!("a:{}", finding.id);
+            let open = self.folds.get(&key).copied().unwrap_or(!self.quiet && review.setting("comments", "open") != "collapsed");
+            add(key, self.place(&finding.path, side_of(&finding.side), finding.line, cx), None, Card::Finding { finding: finding.clone(), open });
+        }
         for ask in &review.asks {
             let key = format!("q:{}", ask.id);
             let open = self.folds.get(&key).copied().unwrap_or(!self.quiet && review.setting("comments", "open") != "collapsed");
@@ -820,6 +827,63 @@ impl CodePane {
             add("composer".into(), Some(DiffLinePosition::new(composer.key.clone(), composer.side, composer.line)), None, Card::Composer { kind: composer.kind, range, input: composer.input.clone(), suggest });
         }
         (annotations, cards)
+    }
+
+    /// One of Claude's findings on its lines: its title, its comment as it would be posted, and adding it to your
+    /// review or dismissing it. Folded, a line with its title.
+    fn render_finding(pane: &WeakEntity<Self>, review: &Entity<Review>, f: &crate::api::Finding, open: bool, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let l = crate::ui::look(cx);
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let key = format!("a:{}", f.id);
+        let fold = {
+            let (pane, key) = (pane.clone(), key.clone());
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                pane.update(cx, |this, cx| {
+                    this.folds.insert(key.clone(), !open);
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let tag = |text: String, color: Hsla| div().px_1p5().rounded_full().border_1().border_color(color).text_xs().text_color(muted).child(text);
+        let sev_color = match f.severity.as_str() {
+            "bug" => theme.red,
+            "risk" => theme.yellow,
+            _ => border,
+        };
+        let card = v_flex().m_2().rounded_md().border_1().border_color(border).border_l_2().border_color(theme.blue).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
+        let head = h_flex()
+            .id(SharedString::from(format!("fold:{key}")))
+            .gap_2()
+            .px_3()
+            .py_1p5()
+            .cursor_pointer()
+            .on_click(fold)
+            .child(div().text_color(theme.blue).child("✦"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Claude"));
+        if !open {
+            return card.child(head.child(tag(f.severity_name().to_string(), sev_color)).child(div().flex_1().min_w_0().truncate().text_color(muted).child(f.title.clone()))).into_any_element();
+        }
+        let range = match f.start_line {
+            Some(start) => format!("L{start}–L{}", f.line),
+            None => format!("L{}", f.line),
+        };
+        let (add, dismiss) = ((review.clone(), f.id.clone()), (review.clone(), f.id.clone()));
+        card.child(head.child(tag("suggestion".into(), border)).child(tag(f.severity_name().to_string(), sev_color)).child(div().text_xs().text_color(muted).child(range)).child(div().flex_1()))
+            .child(v_flex().gap_1().px_3().pb_2().child(div().font_weight(FontWeight::SEMIBOLD).child(f.title.clone())).child(div().font_family(l.prose.clone()).child(super::dialogs::claude_md(format!("finding:{}", f.id), f.body.clone(), review))))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(Button::new(SharedString::from(format!("fadd:{}", f.id))).xsmall().primary().label("Add to review").tooltip("Add it to your review as a draft comment: edit it there, and it's posted when you submit").on_click(move |_, _, cx| add.0.update(cx, |r, cx| r.finding_act(&add.1, "draft", None, false, cx))))
+                    .child(Button::new(SharedString::from(format!("fdismiss:{}", f.id))).xsmall().outline().label("Dismiss").on_click(move |_, _, cx| dismiss.0.update(cx, |r, cx| r.finding_act(&dismiss.1, "dismiss", None, true, cx))))
+                    .child(div().text_xs().text_color(muted).child("only you see it")),
+            )
+            .into_any_element()
     }
 
     /// A question to Claude on these lines: each question and its answer, the one being written filling in, then a
@@ -1346,6 +1410,7 @@ impl CodePane {
                     .into_any_element()
             }
             Card::Ask { ask, open, follow } => Self::render_ask(pane, review, ask, *open, follow.clone(), cx),
+            Card::Finding { finding, open } => Self::render_finding(pane, review, finding, *open, cx),
             Card::Composer { kind: now, range, input, suggest } => {
                 let (now, note, ask) = (*now, *now == Kind::Note, *now == Kind::Ask);
                 let kind = |to: Kind, pane: WeakEntity<Self>| {

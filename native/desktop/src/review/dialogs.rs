@@ -475,6 +475,7 @@ pub const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("} {", "Grow the selection down or up"),
             ("c", "Comment on a line (the selected ones, else the likeliest)"),
             ("q", "Ask Claude about the selected lines (else the likeliest)"),
+            ("Q", "Review with Claude: what it's doing, or its findings once it's done"),
             ("m", "Private note on a line: only you see it"),
             ("M", "Your notes"),
             ("p", "Park a thought, shown when you return"),
@@ -622,6 +623,8 @@ enum Run {
     Gh,
     Claude,
     SwitchTree,
+    AgentTools,
+    Findings,
     /// Another review: its id if the server holds it, else what to ask the server to open.
     Other(Option<String>, Value, String),
 }
@@ -664,6 +667,8 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             ("Customize keyboard shortcuts".into(), "bind any action to the keys you like".into(), Run::Keys),
             ("Take the tour".into(), "how the walk, the views and the keys fit together".into(), Run::Tour),
             ("Set up GitHub CLI".into(), "install gh and sign in to GitHub, for PRs and posting reviews".into(), Run::Gh),
+            ("Claude's tools for this PR…".into(), "which of your MCP servers and connectors (Linear, Notion, Slack…) Claude may use".into(), Run::AgentTools),
+            ("Go through Claude's findings".into(), "one at a time, with the code each is about".into(), Run::Findings),
             ("Set up Claude Code".into(), "install it and sign in, for Claude's tree of the change".into(), Run::Claude),
             ("Zoom: Overview".into(), "level".into(), Run::Level(0)),
             ("Zoom: Core".into(), "level".into(), Run::Level(1)),
@@ -852,6 +857,14 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                     }
                     Run::Tour => window.defer(cx, |window, cx| Tour::open(window, cx)),
                     Run::SwitchTree => review.update(cx, |r, cx| r.switch_tree(cx)),
+                    Run::AgentTools => {
+                        let review = review.clone();
+                        window.defer(cx, move |window, cx| super::agent::Ask::open(review, true, window, cx));
+                    }
+                    Run::Findings => {
+                        let review = review.clone();
+                        window.defer(cx, move |window, cx| super::agent::next_finding(review, window, cx));
+                    }
                     Run::Gh => crate::gh::offer(review.read(cx).client.clone(), true, window, cx),
                     Run::Claude => crate::claude::offer(review.read(cx).client.clone(), true, window, cx),
                     Run::Stack => {

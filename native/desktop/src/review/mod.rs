@@ -1,4 +1,5 @@
 //! A review: the bar on top, where you are, the file tree, and the view you've chosen (native/WEBAPP.md §3).
+mod agent;
 mod canvas;
 pub mod code;
 mod conversation;
@@ -34,7 +35,7 @@ actions!(
         Next, Prev, Left, Right, Up, Down, Back, Forth, NextCore, PrevCore, Entry, NextUnreviewed, NextFlagged, NextUnresolved, ZoomIn, ZoomOut,
         Fill, Fit, FullScreen, Expand, NextView, PrevView, ViewConversation, ViewLens, ViewOutline, ViewFlow, ViewDiff, Layout, Files, Tests,
         Generated, Untouched, Comments, Reviewed, Unmark, Flag, LineDown, LineUp, LineDownMore, LineUpMore, Comment, Note, NotesDialog, ParkThought,
-        Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome, SwitchTree, AskClaude
+        Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome, SwitchTree, AskClaude, ClaudeReview
     ]
 );
 
@@ -359,6 +360,28 @@ impl ReviewView {
         (format!("✓ Core {} of {n} done · {}", ci + 1, r.graph.cores[ci].title), lines)
     }
 
+    /// The top bar's way to Claude's review: at rest a ✦; while Claude works, or when it has something to say, a pill.
+    fn agent_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = look(cx);
+        let r = self.review.read(cx);
+        let a = &r.agent;
+        let failed = !a.running && a.error.as_deref().is_some_and(|e| e != "Stopped") && r.agent_error_seen != a.error;
+        let click = cx.listener(|this, _, window, cx| agent::open(this.review.clone(), window, cx));
+        if !a.running && !failed && a.open == 0 {
+            let nothing = r.agent_review.as_ref().is_some_and(|rv| rv.findings.is_empty());
+            let tip = if nothing { "Review with Claude: its last review found nothing to raise. Click to ask again, about something in particular (Q)" } else { "Review with Claude: ask it to review the PR, about what you choose; it suggests comments for you to add or dismiss (Q)" };
+            return Button::new("agent").ghost().small().label("✦").tooltip(tip).on_click(click).into_any_element();
+        }
+        let (text, tip, signal) = if a.running {
+            ("✦ Reviewing…".to_string(), format!("Claude is reviewing: {}. Click to see what it's doing, or stop it", a.step.clone().unwrap_or_default()), false)
+        } else if failed {
+            ("✦ Claude's review failed".to_string(), a.error.clone().unwrap_or_default(), false)
+        } else {
+            (format!("✦ {} finding{}", a.open, if a.open == 1 { "" } else { "s" }), "Claude's findings: go through them, one at a time".to_string(), true)
+        };
+        div().id("agent").cursor_pointer().child(pill(text, signal, &l)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).on_click(click).into_any_element()
+    }
+
     /// An answer from Claude came in: a notice in the corner, unless you're reading its page. It goes after 30 s, or
     /// when you look or dismiss it; three at most.
     fn tell_answer(&mut self, ask: String, cx: &mut Context<Self>) {
@@ -391,8 +414,9 @@ impl ReviewView {
         let found = self.review.update(cx, |r, cx| {
             let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return true };
             match r.pid_at(&a.path, Some(a.line)) {
-                Some(pid) => {
-                    r.set_focus(&pid, Some(2), cx);
+                Some(_) => {
+                    let (path, line) = (a.path.clone(), a.line);
+                    r.go_to_line(&path, Some(line), 2, cx);
                     true
                 }
                 None => false,
@@ -865,6 +889,7 @@ impl ReviewView {
                     .flex_none()
                     .gap(px(2.))
                     .child(icon("notes", gpui_kit::assets::IconName::Pencil, true, if notes > 0 { format!("Your {notes} private note{}. Never posted to GitHub.", if notes == 1 { "" } else { "s" }) } else { "Your private notes. Never posted to GitHub.".to_string() }).on_click(cx.listener(|this, _, window, cx| dialogs::Notes::open(this.review.clone(), window, cx))))
+                    .child(self.agent_pill(cx))
                     .child(icon("tree", gpui_kit::assets::IconName::PanelRight, tree_shown, if tree_shown { "File tree shown. Click to hide".into() } else { "File tree hidden. Click to show".into() }).on_click(cx.listener(|this, _, _, cx| this.flip("fileTree", "hide", "show", "show", cx))))
                     .child(icon("settings", gpui_kit::assets::IconName::Settings, true, "Settings".into()).on_click(cx.listener(|this, _, window, cx| dialogs::Settings::open(this.review.clone(), window, cx)))),
             )
@@ -1319,6 +1344,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &LineDownMore, window, cx| this.on_code(window, cx, |pane, pid, _, cx| pane.move_line(pid, 1, true, cx))))
             .on_action(cx.listener(|this, _: &LineUpMore, window, cx| this.on_code(window, cx, |pane, pid, _, cx| pane.move_line(pid, -1, true, cx))))
             .on_action(cx.listener(|this, _: &Comment, window, cx| this.on_code(window, cx, |pane, pid, window, cx| pane.compose_on(pid, code::Kind::Comment, window, cx))))
+            .on_action(cx.listener(|this, _: &ClaudeReview, window, cx| agent::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &AskClaude, window, cx| this.on_code(window, cx, |pane, pid, window, cx| pane.compose_on(pid, code::Kind::Ask, window, cx))))
             .on_action(cx.listener(|this, _: &Note, window, cx| this.on_code(window, cx, |pane, pid, window, cx| pane.compose_on(pid, code::Kind::Note, window, cx))))
             .on_action(cx.listener(|this, _: &Submit, window, cx| dialogs::Submit::open(this.review.clone(), window, cx)))

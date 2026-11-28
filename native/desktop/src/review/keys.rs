@@ -64,6 +64,7 @@ pub const ACTIONS: &[Bound] = &[
     bound!("lineDownMore", "Grow the selection down", "Reviewing", ["}"], LineDownMore),
     bound!("lineUpMore", "Grow the selection up", "Reviewing", ["{"], LineUpMore),
     bound!("ask", "Ask Claude about the selected lines (else the likeliest)", "Reviewing", ["q"], AskClaude),
+    bound!("claudeReview", "Review with Claude: what it's doing, or its findings once it's done", "Reviewing", ["Q"], ClaudeReview),
     bound!("comment", "Comment on a line (the selected ones, else the likeliest)", "Reviewing", ["c"], Comment),
     bound!("note", "Private note on a line: only you see it", "Reviewing", ["m"], Note),
     bound!("notes", "Your notes", "Reviewing", ["M"], NotesDialog),
