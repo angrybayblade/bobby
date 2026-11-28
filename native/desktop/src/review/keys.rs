@@ -46,6 +46,7 @@ pub const ACTIONS: &[Bound] = &[
     bound!("nextView", "Next view, to the right: Conversation, Lens, Outline, Flow, Diff", "Reading", ["v", "Ctrl+."], NextView),
     bound!("prevView", "Previous view, to the left", "Reading", ["Ctrl+,"], PrevView),
     bound!("view:conversation", "Switch to Conversation", "Reading", ["Ctrl+1"], ViewConversation),
+    bound!("view:map", "Switch to Map", "Reading", ["Ctrl+2"], ViewMap),
     bound!("view:lens", "Switch to Lens", "Reading", ["Ctrl+3"], ViewLens),
     bound!("view:outline", "Switch to Outline", "Reading", ["Ctrl+4"], ViewOutline),
     bound!("view:flow", "Switch to Flow", "Reading", ["Ctrl+5"], ViewFlow),

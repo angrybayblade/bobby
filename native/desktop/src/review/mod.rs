@@ -8,6 +8,7 @@ mod diff_view;
 mod flow;
 pub mod keys;
 mod layered;
+mod map;
 mod map_layout;
 mod lens;
 mod outline;
@@ -34,15 +35,16 @@ actions!(
     review,
     [
         Next, Prev, Left, Right, Up, Down, Back, Forth, NextCore, PrevCore, Entry, NextUnreviewed, NextFlagged, NextUnresolved, ZoomIn, ZoomOut,
-        Fill, Fit, FullScreen, Expand, NextView, PrevView, ViewConversation, ViewLens, ViewOutline, ViewFlow, ViewDiff, Layout, Files, Tests,
+        Fill, Fit, FullScreen, Expand, NextView, PrevView, ViewConversation, ViewMap, ViewLens, ViewOutline, ViewFlow, ViewDiff, Layout, Files, Tests,
         Generated, Untouched, Comments, Reviewed, Unmark, Flag, LineDown, LineUp, LineDownMore, LineUpMore, Comment, Note, NotesDialog, ParkThought,
         Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome, SwitchTree, AskClaude, ClaudeReview
     ]
 );
 
 /// The views, in the switcher's order: id, name, and what it is.
-pub const VIEWS: [(&str, &str, &str); 5] = [
+pub const VIEWS: [(&str, &str, &str); 6] = [
     ("conversation", "Conversation", "The PR's description, comments, reviews and checks, as on GitHub"),
+    ("map", "Map", "How behaviour changes, before and after"),
     ("lens", "Lens", "Focus-centred: neighbours only"),
     ("outline", "Outline", "Document outline + reading pane"),
     ("flow", "Flow", "Node-link canvas: relies on ← core → affects"),
@@ -69,6 +71,7 @@ pub struct ReviewView {
     lens: Entity<LensView>,
     conversation: Entity<ConversationView>,
     flow: Entity<FlowView>,
+    map: Entity<map::MapView>,
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
     /// The note in the corner: a bold line, lines under it, and whether it offers to undo a delete.
@@ -108,6 +111,7 @@ impl ReviewView {
         let lens = cx.new(|cx| LensView::new(review.clone(), cx));
         let conversation = cx.new(|cx| ConversationView::new(review.clone(), window, cx));
         let flow = cx.new(|cx| FlowView::new(review.clone(), cx));
+        let map = cx.new(|cx| map::MapView::new(review.clone(), window, cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -290,7 +294,7 @@ impl ReviewView {
         let tree = cx.new(|_| crate::ui::Island::new(owner, |this: &mut Self, cx| this.file_tree(cx).into_any_element()));
         let me = cx.entity();
         subscriptions.push(cx.observe(&me, |this: &mut Self, _, cx| this.tree.update(cx, |_, cx| cx.notify())));
-        Self { tree, review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -899,7 +903,79 @@ impl ReviewView {
 
     // ── Where you are ───────────────────────────────────────────────────────────────────────────────────────────────
 
-    fn crumb_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Map's crumb bar: the PR, then the layers down to the one shown; the slider from before to after (inline), a way
+    /// to draw it again, the layout switch, and the layers as a meter.
+    fn map_crumb_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = look(cx);
+        let review = self.review.read(cx);
+        let pr = &review.graph.pr;
+        let split = review.setting("diffLayout", "split") == "split";
+        let m = self.map.read(cx);
+        let (layer, t, slider, data) = (m.layer, m.t, m.slider.clone(), m.data.clone().unwrap_or_default());
+        use gpui_kit::component::{Disableable as _, Selectable as _};
+        let model = self.review.clone();
+        let mut bar = h_flex().min_h(px(42.)).flex_none().px(px(20.)).gap(px(10.)).border_b_1().border_color(l.line_soft).text_size(px(13.));
+        bar = bar.child(div().text_color(l.muted).child(if pr.local() { format!("{} ⎇ {}", pr.repo, pr.branch.clone().unwrap_or_default()) } else { format!("{} #{}", pr.repo, pr.number) }));
+        let Some(map) = data.map.clone().filter(|m| !m.layers.is_empty()) else {
+            return bar.child(div().text_color(l.faint).child("›")).child(div().font_weight(FontWeight::SEMIBOLD).child("Map")).into_any_element();
+        };
+        let n = map.layers.len();
+        for (i, x) in map.layers.iter().enumerate().take(layer + 1) {
+            let about = x.about.clone();
+            bar = bar.child(div().flex_none().text_color(l.faint).child("›")).child(
+                div()
+                    .id(("mlayer", i))
+                    .max_w(px(260.))
+                    .truncate()
+                    .cursor_pointer()
+                    .text_color(if i == layer { l.text } else { l.muted })
+                    .when(i == layer, |c| c.font_weight(FontWeight::SEMIBOLD))
+                    .hover(|c| c.text_color(l.text))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(about.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.map.update(cx, |m, cx| m.to_layer(i, cx))))
+                    .child(x.name.clone()),
+            );
+        }
+        let when = format!("Drawn by Claude {}{}. Click to draw it again", map.at.get(..16).unwrap_or(&map.at).replace('T', " "), map.cost.map(|c| format!(", ${c:.2}")).unwrap_or_default());
+        bar.child(div().flex_1())
+            .when(!split, |bar| {
+                bar.child(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new("mbefore").xsmall().ghost().label("Before").selected(t < 0.5).on_click(cx.listener(|this, _, window, cx| this.map.update(cx, |m, cx| m.slide(0., window, cx)))))
+                        .child(div().w(px(120.)).child(gpui_kit::component::slider::Slider::new(&slider)))
+                        .child(Button::new("mafter").xsmall().ghost().label("After").selected(t >= 0.5).on_click(cx.listener(|this, _, window, cx| this.map.update(cx, |m, cx| m.slide(1., window, cx))))),
+                )
+            })
+            .child(Button::new("mredraw").xsmall().ghost().label("Redraw").disabled(data.running).tooltip(when).on_click(cx.listener(|this, _, _, cx| this.map.update(cx, |m, cx| m.draw(cx)))))
+            .child(seg("layout", vec![("inline", "Inline".into(), !split, "Before and after: inline on a slider, or side by side (l)".into()), ("split", "Split".into(), split, "Before and after: inline on a slider, or side by side (l)".into())], &l, move |value, _, cx| model.update(cx, |r, cx| r.save_settings(json!({ "diffLayout": *value }), cx))))
+            .when(n > 1, |bar| {
+                bar.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(10.))
+                        .child(h_flex().gap(px(3.)).children(map.layers.iter().enumerate().map(|(i, x)| {
+                            let (name, about) = (x.name.clone(), x.about.clone());
+                            div()
+                                .id(("mlevel", i))
+                                .w(px(16.))
+                                .h(px(4.))
+                                .rounded(px(1.))
+                                .cursor_pointer()
+                                .bg(if i <= layer { l.signal } else { l.raised })
+                                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{name}: {about}")).build(window, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| this.map.update(cx, |m, cx| m.to_layer(i, cx))))
+                        })))
+                        .child(div().text_color(l.muted).child(format!("Layer {} of {n}", layer + 1))),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn crumb_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.review.read(cx).view == "map" {
+            return self.map_crumb_bar(cx);
+        }
         let l = look(cx);
         let review = self.review.read(cx);
         let pr = &review.graph.pr;
@@ -985,6 +1061,7 @@ impl ReviewView {
                     .child(h_flex().gap(px(3.)).children((0..3u8).map(|i| div().w(px(16.)).h(px(4.)).rounded(px(1.)).bg(if i <= level { l.signal } else { l.raised }))))
                     .child(div().w(px(64.)).text_color(l.muted).child(LEVELS[level as usize])),
             )
+            .into_any_element()
     }
 
     // ── File tree ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1220,6 +1297,7 @@ impl Render for ReviewView {
             "outline" => self.outline.clone().into_any_element(),
             "lens" => self.lens.clone().into_any_element(),
             "conversation" => self.conversation.clone().into_any_element(),
+            "map" => self.map.clone().into_any_element(),
             "flow" => self.flow.clone().into_any_element(),
             other => code::empty(format!("The {other} view isn't built yet."), cx).into_any_element(),
         };
@@ -1229,8 +1307,8 @@ impl Render for ReviewView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &Next, _, cx| this.walk(1, cx)))
             .on_action(cx.listener(|this, _: &Prev, _, cx| this.walk(-1, cx)))
-            .on_action(cx.listener(|this, _: &Left, _, cx| this.arrow(-1, 0, cx)))
-            .on_action(cx.listener(|this, _: &Right, _, cx| this.arrow(1, 0, cx)))
+            .on_action(cx.listener(|this, _: &Left, window, cx| if this.review.read(cx).view == "map" { this.map.update(cx, |m, cx| m.slide(0., window, cx)) } else { this.arrow(-1, 0, cx) }))
+            .on_action(cx.listener(|this, _: &Right, window, cx| if this.review.read(cx).view == "map" { this.map.update(cx, |m, cx| m.slide(1., window, cx)) } else { this.arrow(1, 0, cx) }))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.arrow(0, -1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.arrow(0, 1, cx)))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.trace(true, cx)))
@@ -1265,12 +1343,21 @@ impl Render for ReviewView {
                 }
             }))
             .on_action(cx.listener(|this, _: &NextUnresolved, _, cx| this.next_unresolved(cx)))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.review.update(cx, |r, cx| r.set_level(r.level + 1, cx))))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                // In Map, a layer down; elsewhere a level in.
+                if this.review.read(cx).view == "map" {
+                    return this.map.update(cx, |m, cx| m.to_layer(m.layer + 1, cx));
+                }
+                this.review.update(cx, |r, cx| r.set_level(r.level + 1, cx))
+            }))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
                 // Esc first takes the keyboard back from the code it was clicked into, to move between pages again.
                 if !this.focus_handle.is_focused(window) && this.focus_handle.contains_focused(window, cx) {
                     this.focus_handle.focus(window, cx);
                     return cx.notify();
+                }
+                if this.review.read(cx).view == "map" {
+                    return this.map.update(cx, |m, cx| m.to_layer(m.layer.saturating_sub(1), cx));
                 }
                 // Esc leaves a filled reading pane first.
                 if this.outline.read(cx).filled && this.review.read(cx).view == "outline" {
@@ -1311,6 +1398,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &ViewLens, _, cx| this.set_view("lens", cx)))
             .on_action(cx.listener(|this, _: &ViewOutline, _, cx| this.set_view("outline", cx)))
             .on_action(cx.listener(|this, _: &ViewFlow, _, cx| this.set_view("flow", cx)))
+            .on_action(cx.listener(|this, _: &ViewMap, _, cx| this.set_view("map", cx)))
             .on_action(cx.listener(|this, _: &ViewDiff, _, cx| this.set_view("diff", cx)))
             .on_action(cx.listener(|this, _: &Layout, _, cx| this.flip("diffLayout", "split", "inline", "split", cx)))
             .on_action(cx.listener(|this, _: &Files, _, cx| this.flip("fileTree", "hide", "show", "show", cx)))
