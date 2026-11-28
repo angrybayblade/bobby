@@ -69,8 +69,8 @@ pub struct ReviewView {
     flow: Entity<FlowView>,
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
-    /// The note in the corner: a bold line, more under it, and whether it offers to undo a delete.
-    toast: Option<(usize, String, String, bool)>,
+    /// The note in the corner: a bold line, lines under it, and whether it offers to undo a delete.
+    toast: Option<(usize, String, Vec<Line>, bool)>,
     toasts: usize,
     /// The pages you were on before this one, and the ones you came back from: shift-← and shift-→.
     back: Vec<String>,
@@ -122,21 +122,12 @@ impl ReviewView {
                         }
                     }
                     Changed::Marks => {
-                        // A core you've just finished: say so, and what's next.
-                        let r = review.read(cx);
-                        let done = Self::cores_done(r);
+                        // A core you've just finished: what you flagged and noted there, and what to look for next.
+                        let done = Self::cores_done(review.read(cx));
                         let fresh: Vec<usize> = done.difference(&this.done_cores).copied().collect();
                         if let [ci] = fresh[..] {
-                            let pages: Vec<&String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| x.ci == ci)).collect();
-                            let flagged = pages.iter().filter(|p| r.is_flagged(p)).count();
-                            let next = (0..r.graph.cores.len()).find(|c| !done.contains(c) && r.core_progress(*c).1 > 0);
-                            let mut text = format!("{} page{} · {flagged} flagged · {} of {} cores done. ", pages.len(), if pages.len() == 1 { "" } else { "s" }, done.len(), r.graph.cores.len());
-                            match next {
-                                Some(c) => text.push_str(&format!("Next: core {} · {}", c + 1, r.graph.cores[c].title)),
-                                None => text.push_str("That was the last core. s to submit."),
-                            }
-                            let title = format!("✓ Core {} of {} done · {}", ci + 1, r.graph.cores.len(), r.graph.cores[ci].title);
-                            this.say(title, text, 12, cx);
+                            let (title, lines) = Self::recap(review.read(cx), ci, &done);
+                            this.say_lines(title, lines, 12, cx);
                         }
                         this.done_cores = done;
                     }
@@ -301,11 +292,49 @@ impl ReviewView {
         (0..r.graph.cores.len()).filter(|ci| matches!(r.core_progress(*ci), (done, total) if total > 0 && done == total)).collect()
     }
 
+    /// A finished core's recap: its pages, flags and notes, how many cores are done, and the next one with its hook.
+    fn recap(r: &Review, ci: usize, done: &std::collections::HashSet<usize>) -> (String, Vec<Line>) {
+        let n = r.graph.cores.len();
+        let s = |k: usize| if k == 1 { "" } else { "s" };
+        let pages: Vec<&String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| x.ci == ci)).collect();
+        let flagged = pages.iter().filter(|p| r.is_flagged(p)).count();
+        let files: std::collections::HashSet<&str> = pages.iter().filter_map(|p| r.node_of(p)).map(|node| node.path()).collect();
+        let notes: Vec<&crate::api::PrivateNote> = r.state.notes.iter().filter(|note| note.path.as_deref().is_some_and(|p| files.contains(p))).collect();
+        let mut stats = format!("{} page{}", pages.len(), s(pages.len()));
+        if flagged > 0 {
+            stats.push_str(&format!(" · {flagged} flagged"));
+        }
+        if !notes.is_empty() {
+            stats.push_str(&format!(" · {} note{}", notes.len(), s(notes.len())));
+        }
+        stats.push_str(&format!(" · {} of {n} cores done", done.len()));
+        let mut lines = vec![Line::muted(stats)];
+        lines.extend(notes.iter().take(3).map(|note| Line::plain(format!("✎ {}", note.body.chars().take(80).collect::<String>()))));
+        // Next: the core a and n take you to, the first unfinished one after this, wrapping around.
+        match (1..=n).map(|i| (ci + i) % n).find(|c| !done.contains(c) && r.core_progress(*c).1 > 0) {
+            Some(next) => {
+                let core = &r.graph.cores[next];
+                lines.push(Line::muted(format!("Next: core {} · {}", next + 1, core.title)));
+                lines.extend(core.hook.clone().filter(|h| !h.is_empty()).map(Line::plain));
+            }
+            None => {
+                let submit = keys::ACTIONS.iter().find(|a| a.id == "submit").and_then(|a| keys::keys_of(&r.settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_else(|| "s".into());
+                lines.push(Line::plain(format!("That was the last core. {submit} to submit.")));
+            }
+        }
+        (format!("✓ Core {} of {n} done · {}", ci + 1, r.graph.cores[ci].title), lines)
+    }
+
     /// Shows a note in the corner for some seconds: a bold line, and more under it.
     fn say(&mut self, title: String, text: String, secs: u64, cx: &mut Context<Self>) {
+        let lines = if text.is_empty() { Vec::new() } else { vec![Line::muted(text)] };
+        self.say_lines(title, lines, secs, cx)
+    }
+
+    fn say_lines(&mut self, title: String, lines: Vec<Line>, secs: u64, cx: &mut Context<Self>) {
         self.toasts += 1;
         let id = self.toasts;
-        self.toast = Some((id, title, text, false));
+        self.toast = Some((id, title, lines, false));
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(secs)).await;
@@ -1112,7 +1141,7 @@ impl Render for ReviewView {
                     .when(tree && right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full()))),
             )
             .child(self.key_hints(cx))
-            .children(self.toast.clone().map(|(_, title, text, undo)| {
+            .children(self.toast.clone().map(|(_, title, lines, undo)| {
                 v_flex()
                     .absolute()
                     .bottom(px(52.))
@@ -1128,7 +1157,7 @@ impl Render for ReviewView {
                     .shadow_lg()
                     .text_size(px(14.))
                     .when(!title.is_empty(), |toast| toast.child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
-                    .when(!text.is_empty(), |toast| toast.child(div().text_color(l.muted).font_family(l.prose.clone()).child(text)))
+                    .children(lines.into_iter().map(|line| div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone()).child(line.text)))
                     .when(undo, |toast| {
                         toast.child(Button::new("undo").small().outline().label("Undo").on_click(cx.listener(|this, _, _, cx| {
                             this.toast = None;
@@ -1137,5 +1166,21 @@ impl Render for ReviewView {
                         })))
                     })
             }))
+    }
+}
+
+/// A line of a toast: muted, or in the text's own colour.
+#[derive(Clone)]
+struct Line {
+    text: String,
+    muted: bool,
+}
+
+impl Line {
+    fn muted(text: String) -> Self {
+        Self { text, muted: true }
+    }
+    fn plain(text: String) -> Self {
+        Self { text, muted: false }
     }
 }
