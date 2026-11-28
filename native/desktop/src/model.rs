@@ -32,6 +32,8 @@ pub enum Changed {
     Release,
     /// Claude's tree came ready while the static one is shown.
     ClaudeReady,
+    /// Claude finished answering a question (its id), or failed to.
+    Answered(String),
     /// The PR moved on (new commits, another base) or stopped having moved on.
     Update,
 }
@@ -82,6 +84,11 @@ pub struct Review {
     /// Claude organising the PR: "pending", "done", "failed" or "off"; and whether its tree is ready.
     pub llm: String,
     pub claude_ready: bool,
+    /// Your questions to Claude on this head, as last fetched; whether they've been fetched, and whether one was
+    /// being answered at the last look.
+    pub asks: Vec<Ask>,
+    asks_loaded: bool,
+    was_asking: bool,
     /// The whole PR's commits, oldest first, once read.
     pub commits: Vec<PrCommit>,
     /// What's new since your last review on GitHub, if there's any.
@@ -151,6 +158,9 @@ impl Review {
             release: None,
             llm: session.llm.clone(),
             claude_ready: false,
+            asks: Vec::new(),
+            asks_loaded: false,
+            was_asking: false,
             commits: Vec::new(),
             since: None,
             recents: Vec::new(),
@@ -180,6 +190,7 @@ impl Review {
         review.level = if entry.is_some() { 1 } else if resume.is_some() { review.state.last_level.unwrap_or(2).min(2) } else { 0 };
         review.focus = entry.or(resume).or_else(|| review.ix.walk.iter().find(|p| p.as_str() != DONE && !review.is_reviewed(p)).cloned()).unwrap_or_else(|| review.ix.walk[0].clone());
         review.poll(cx);
+        review.load_asks(cx);
         review.read_github(cx);
         review
     }
@@ -462,6 +473,102 @@ impl Review {
     }
 
     // ── Focus, level, the walk ──────────────────────────────────────────────────────────────────────────────────────
+
+    /// Your questions to Claude, once at the start.
+    fn load_asks(&mut self, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            if let Ok(asks) = cx.background_spawn(async move { client.review::<Asks>(&id, "asks") }).await {
+                this.update(cx, |this, cx| {
+                    this.was_asking = asks.asks.iter().any(|a| a.running);
+                    this.set_asks(asks.asks, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The questions as the server has them now: an answer that came in says so, unless you stopped it.
+    fn set_asks(&mut self, asks: Vec<Ask>, cx: &mut Context<Self>) {
+        let first = !self.asks_loaded;
+        self.asks_loaded = true;
+        if asks == self.asks {
+            return;
+        }
+        if !first {
+            for ask in &asks {
+                let was_running = self.asks.iter().any(|a| a.id == ask.id && a.running);
+                let stopped = ask.turns.last().and_then(|t| t.error.as_deref()) == Some("Stopped");
+                if was_running && !ask.running && !stopped {
+                    cx.emit(Changed::Answered(ask.id.clone()));
+                }
+            }
+        }
+        self.asks = asks;
+        cx.emit(Changed::Comments);
+        cx.notify();
+    }
+
+    /// Asks Claude about some lines: `start` is a range's first line.
+    pub fn ask(&mut self, path: &str, side: &str, line: u32, start: Option<u32>, question: String, cx: &mut Context<Self>) {
+        let mut body = json!({ "path": path, "side": side, "line": line, "question": question });
+        if let Some(start) = start.filter(|s| *s < line) {
+            body["startLine"] = json!(start);
+        }
+        self.write("Couldn't ask Claude", "ask", body, cx, |this, asked: Asked1, cx| {
+            this.asks.push(asked.ask);
+            this.was_asking = true;
+            cx.emit(Changed::Comments);
+            cx.notify();
+        });
+    }
+
+    /// Asks more, under an answer.
+    pub fn follow_up(&mut self, ask: &str, question: String, cx: &mut Context<Self>) {
+        if question.trim().is_empty() {
+            return;
+        }
+        self.write("Couldn't ask Claude", "ask", json!({ "id": ask, "question": question }), cx, |this, asked: Asked1, cx| {
+            match this.asks.iter_mut().find(|a| a.id == asked.ask.id) {
+                Some(slot) => *slot = asked.ask,
+                None => this.asks.push(asked.ask),
+            }
+            this.was_asking = true;
+            cx.emit(Changed::Comments);
+            cx.notify();
+        });
+    }
+
+    pub fn stop_ask(&mut self, ask: &str, cx: &mut Context<Self>) {
+        self.post("ask/stop", json!({ "id": ask }), cx);
+    }
+
+    pub fn delete_ask(&mut self, ask: &str, cx: &mut Context<Self>) {
+        self.asks.retain(|a| a.id != ask);
+        cx.emit(Changed::Comments);
+        cx.notify();
+        let (client, id, route) = (self.client.clone(), self.id.clone(), format!("ask/{ask}"));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = cx.background_spawn(async move { client.remove(&id, &route) }).await {
+                this.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Not deleted: {error}")))).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Keeps a conversation with Claude as a private note on its lines.
+    pub fn ask_as_note(&mut self, ask: &str, cx: &mut Context<Self>) {
+        let Some(a) = self.asks.iter().find(|a| a.id == ask) else { return };
+        let body = a.turns.iter().filter_map(|t| t.a.as_ref().map(|answer| format!("**Q:** {}\n\n**Claude:** {answer}", t.q))).collect::<Vec<_>>().join("\n\n---\n\n");
+        let mut note = json!({ "body": body, "path": a.path, "line": a.line, "side": a.side });
+        if let Some(start) = a.start_line {
+            note["startLine"] = json!(start);
+            note["startSide"] = json!(a.side);
+        }
+        self.add_note(note, cx);
+        cx.emit(Changed::Toast("Kept as a private note on these lines.".into()));
+    }
 
     /// Whether Claude's tree is ready and not the one shown: what the top bar offers, and R switches to.
     pub fn tree_offered(&self) -> bool {
@@ -1047,14 +1154,37 @@ impl Review {
     fn poll(&mut self, cx: &mut Context<Self>) {
         let (client, id) = (self.client.clone(), self.id.clone());
         cx.spawn(async move |this, cx| loop {
-            // Sooner while something's under way: Claude organising, a language server installing or loading.
-            let busy = this.update(cx, |this, _| this.llm == "pending" || this.servers.iter().any(|s| matches!(s["state"].as_str(), Some("pending" | "installing")))).unwrap_or(false);
-            cx.background_executor().timer(Duration::from_secs(if busy { 3 } else { 10 })).await;
+            // Sooner while something's under way: an answer coming in, Claude organising, a language server
+            // installing or loading.
+            let wait = this
+                .update(cx, |this, _| {
+                    if this.was_asking {
+                        700
+                    } else if this.llm == "pending" || this.servers.iter().any(|s| matches!(s["state"].as_str(), Some("pending" | "installing"))) {
+                        3000
+                    } else {
+                        10_000
+                    }
+                })
+                .unwrap_or(10_000);
+            cx.background_executor().timer(Duration::from_millis(wait)).await;
             let status = {
                 let (client, id) = (client.clone(), id.clone());
                 cx.background_spawn(async move { client.review::<Status>(&id, "status") }).await
             };
             let Ok(status) = status else { continue };
+            // The questions: fetched once, then while one is being answered, and once more as it ends.
+            let fetch = this.update(cx, |this, _| !this.asks_loaded || status.asking > 0 || this.was_asking).unwrap_or(false);
+            if fetch {
+                let (client, id) = (client.clone(), id.clone());
+                if let Ok(asks) = cx.background_spawn(async move { client.review::<Asks>(&id, "asks") }).await {
+                    this.update(cx, |this, cx| {
+                        this.was_asking = status.asking > 0;
+                        this.set_asks(asks.asks, cx)
+                    })
+                    .ok();
+                }
+            }
             let Ok(reread) = this.update(cx, |this, cx| {
                 if this.update.as_ref().map(|u| &u.head_sha) != status.update.as_ref().map(|u| &u.head_sha) || this.update.is_some() != status.update.is_some() {
                     this.set_update(status.update.clone(), cx);

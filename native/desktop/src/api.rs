@@ -396,6 +396,44 @@ pub struct Graph {
     pub generator: Generator,
 }
 
+/// A question to Claude about some lines, with its answers: the last turn's is on its way while `running`, with what
+/// Claude is doing (`step`) and the answer so far (`partial`).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Ask {
+    pub id: String,
+    pub path: String,
+    #[serde(default)]
+    pub side: String,
+    pub line: u32,
+    pub start_line: Option<u32>,
+    #[serde(default)]
+    pub turns: Vec<AskTurn>,
+    #[serde(default)]
+    pub running: bool,
+    pub step: Option<String>,
+    pub partial: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct AskTurn {
+    #[serde(default)]
+    pub q: String,
+    pub a: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Asks {
+    #[serde(default)]
+    pub asks: Vec<Ask>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Asked1 {
+    pub ask: Ask,
+}
+
 /// What made the graph: `tree` is "claude" when Claude organised it, else "static".
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Generator {
@@ -508,6 +546,9 @@ pub struct Status {
     /// Claude's tree is built, whether or not it's the one shown.
     #[serde(default)]
     pub claude_ready: bool,
+    /// How many questions to Claude are being answered.
+    #[serde(default)]
+    pub asking: u64,
     pub release: Option<Release>,
     pub update: Option<Update>,
     /// The language servers behind inspection: each `{ id, title, state }`.
