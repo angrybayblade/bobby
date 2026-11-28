@@ -20,6 +20,10 @@ const STEPS: usize = 8;
 const PAD: f32 = 40.;
 const MIN: f32 = 0.2;
 const MAX: f32 = 2.;
+/// Room a label is measured short of its box by: text shaped at a zoomed size isn't exactly the width it was at 1.
+const SLACK: f32 = 4.;
+/// A box's border: a pixel whatever the zoom, so the padding gives up what the border takes beyond its share.
+const BORDER: f32 = 1.;
 
 #[derive(Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +108,16 @@ fn kind_name(kind: &str) -> &str {
 fn plain(kind: &str) -> bool {
     kind == "step" || kind == "outcome"
 }
+
+/// A box's padding at the sides, and above and below (as laid out, at a scale of 1).
+fn pad_x(kind: &str) -> f32 {
+    if kind == "actor" { 16. } else { 12. }
+}
+const PAD_TOP: f32 = 8.;
+const PAD_BOTTOM: f32 = 9.;
+/// The kind's line above a box's label, and the gap below it.
+const KIND_LINE: f32 = 15.;
+const KIND_GAP: f32 = 3.;
 
 /// One side's drawing of a layer, laid out: each node's place and size, each edge's path and label.
 struct Drawing {
@@ -284,16 +298,18 @@ impl MapView {
                 let n = &layer.nodes[*i];
                 let mono = n.kind == "function" || n.kind == "module";
                 let (size, line, family) = if mono { (12., 1.35, &l.mono) } else { (13.5, 1.3, &l.prose) };
+                let chrome = 2. * (pad_x(&n.kind) + BORDER);
+                let tall = PAD_TOP + PAD_BOTTOM + 2. * BORDER + if n.kind == "store" { BORDER } else { 0. };
                 if plain(&n.kind) {
                     let (w1, _) = measure(&n.label, size, family, FontWeight::SEMIBOLD, None, line);
-                    let w = (w1 + 26.).clamp(104., W);
-                    let (_, h) = measure(&n.label, size, family, FontWeight::SEMIBOLD, Some(w - 26.), line);
-                    return Node { id: n.id.clone(), w, h: h + 19. };
+                    let w = (w1 + chrome + SLACK).clamp(104., W);
+                    let (_, h) = measure(&n.label, size, family, FontWeight::SEMIBOLD, Some(w - chrome - SLACK), line);
+                    return Node { id: n.id.clone(), w, h: h + tall };
                 }
-                let inner = W - 26.;
+                let inner = W - chrome - SLACK;
                 let (_, label) = measure(&n.label, size, family, FontWeight::SEMIBOLD, Some(inner), line);
                 let points = list_height(n.points.as_deref().unwrap_or(&[]), inner).max(list_height(n.before.as_deref().unwrap_or(&[]), inner));
-                Node { id: n.id.clone(), w: W, h: 19. + 15. + 3. + label + points }
+                Node { id: n.id.clone(), w: W, h: tall + KIND_LINE + KIND_GAP + label + points }
             })
             .collect();
         let labels: Vec<Option<(f32, f32)>> = edges
@@ -468,6 +484,11 @@ impl MapView {
             let code = n.code.clone();
             let review = review.clone();
             let outcome = n.kind == "outcome";
+            let store = n.kind == "store";
+            // the border is a pixel at any zoom: the padding makes up the difference, so the words keep their room
+            let pad = |at_one: f32, borders: f32| (r(at_one + borders * BORDER) - px(borders * BORDER)).max(px(0.));
+            let line = if mono { 12. * 1.35 } else { 13.5 * 1.3 };
+            let one_line = plain(&n.kind) && *h - (PAD_TOP + PAD_BOTTOM + 2. * BORDER) < line * 1.5;
             div()
                 .id(SharedString::from(format!("mn:{}", n.id)))
                 .absolute()
@@ -476,25 +497,26 @@ impl MapView {
                 .w(r(*w))
                 .h(r(*h))
                 .opacity(o)
-                .px(r(if n.kind == "actor" { 16. } else { 12. }))
-                .pt(r(8.))
-                .pb(r(9.))
+                .px(pad(pad_x(&n.kind), 1.))
+                .pt(pad(PAD_TOP, 1.))
+                .pb(pad(PAD_BOTTOM, if store { 2. } else { 1. }))
                 .rounded(r(if n.kind == "actor" { 20. } else { 3. }))
                 .border_1()
                 .border_color(if outcome { gpui_kit::transparent_black() } else { l.line })
-                .when(n.kind == "store", |b| b.border_b_2())
+                .when(store, |b| b.border_b_2())
                 .when(matches!(n.kind.as_str(), "external" | "infra"), |b| b.border_dashed())
                 .bg(if outcome { l.bg } else { l.raised })
                 .overflow_hidden()
                 .when(plain(&n.kind), |b| b.flex().flex_col().items_center().text_center())
                 .when(!plain(&n.kind), |b| {
-                    b.child(h_flex().gap(r(6.)).text_size(r(11.)).text_color(l.faint).font_weight(FontWeight::MEDIUM).whitespace_nowrap().child(kind_name(&n.kind).to_string()).children(n.group.clone().map(|g| div().min_w_0().truncate().child(format!("· {g}")))))
+                    b.child(h_flex().h(r(KIND_LINE)).gap(r(6.)).text_size(r(11.)).line_height(r(KIND_LINE)).text_color(l.faint).font_weight(FontWeight::MEDIUM).whitespace_nowrap().child(kind_name(&n.kind).to_string()).children(n.group.clone().map(|g| div().min_w_0().truncate().child(format!("· {g}")))))
                 })
                 .child(
                     div()
-                        .mt(r(if plain(&n.kind) { 0. } else { 3. }))
+                        .mt(r(if plain(&n.kind) { 0. } else { KIND_GAP }))
                         .text_size(r(if mono { 12. } else { 13.5 }))
-                        .line_height(r(if mono { 12. * 1.35 } else { 13.5 * 1.3 }))
+                        .line_height(r(line))
+                        .when(one_line, |b| b.whitespace_nowrap())
                         .font_family(if mono { l.mono.clone() } else { l.prose.clone() })
                         .font_weight(if outcome { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
                         .text_color(if outcome { l.muted } else { l.text })
