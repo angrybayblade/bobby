@@ -30,6 +30,8 @@ pub enum Changed {
     OpenPr(String),
     /// A release of Bobby newer than this one came out.
     Release,
+    /// The PR moved on (new commits, another base) or stopped having moved on.
+    Update,
 }
 
 /// A placement and the core it's in.
@@ -452,6 +454,13 @@ impl Review {
     }
 
     // ── Focus, level, the walk ──────────────────────────────────────────────────────────────────────────────────────
+
+    /// The PR moved on, or the move was taken in.
+    pub fn set_update(&mut self, update: Option<Update>, cx: &mut Context<Self>) {
+        self.update = update;
+        cx.emit(Changed::Update);
+        cx.notify();
+    }
 
     /// A release came out, or the one there was went away.
     pub fn set_release(&mut self, release: Option<Release>, cx: &mut Context<Self>) {
@@ -989,8 +998,7 @@ impl Review {
             let Ok(status) = status else { continue };
             let Ok(reread) = this.update(cx, |this, cx| {
                 if this.update.as_ref().map(|u| &u.head_sha) != status.update.as_ref().map(|u| &u.head_sha) || this.update.is_some() != status.update.is_some() {
-                    this.update = status.update.clone();
-                    cx.notify();
+                    this.set_update(status.update.clone(), cx);
                 }
                 if this.release.as_ref().map(|r| &r.version) != status.release.as_ref().map(|r| &r.version) {
                     this.set_release(status.release.clone(), cx);

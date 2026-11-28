@@ -29,13 +29,15 @@ pub struct Bobby {
     screen: Screen,
     /// Counts the screens shown, so an answer that arrives after you've moved on is dropped.
     turn: usize,
+    /// What the next review to open should say first: what a refresh came to.
+    pub told: Option<String>,
 }
 
 impl Bobby {
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let client = Client::new(&launch.server);
         let home = Self::home_view(&client, window, cx);
-        let mut bobby = Self { client, launch, screen: Screen::Home(home), turn: 0 };
+        let mut bobby = Self { client, launch, screen: Screen::Home(home), turn: 0, told: None };
         if let Some(id) = bobby.launch.review.clone() {
             bobby.open_id(id.clone(), id, window, cx);
         }
@@ -132,7 +134,11 @@ impl Bobby {
                                     });
                                     let bobby = cx.weak_entity();
                                     let act = this.launch.act.clone();
-                                    this.screen = Screen::Review(cx.new(|cx| ReviewView::new(review, bobby, act, window, cx)));
+                                    let view = cx.new(|cx| ReviewView::new(review, bobby, act, window, cx));
+                                    if let Some(text) = this.told.take() {
+                                        view.update(cx, |view, cx| view.tell(text, 6, cx));
+                                    }
+                                    this.screen = Screen::Review(view);
                                     cx.notify();
                                 }
                                 Err(error) => this.fail(error, cx),

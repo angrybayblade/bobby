@@ -72,6 +72,9 @@ pub struct ReviewView {
     /// The note in the corner: a bold line, lines under it, and whether it offers to undo a delete.
     toast: Option<Toast>,
     toasts: usize,
+    /// The new head the toast last told of, so each is told once; and whether a refresh is under way.
+    announced: String,
+    refreshing: bool,
     /// The pages you were on before this one, and the ones you came back from: shift-← and shift-→.
     back: Vec<String>,
     forth: Vec<String>,
@@ -116,6 +119,7 @@ impl ReviewView {
                 match change {
                     Changed::Toast(text) => this.say(String::new(), text.clone(), 6, cx),
                     Changed::Release => this.tell_release(cx),
+                    Changed::Update => this.tell_update(cx),
                     Changed::Deleted(what) => {
                         this.say(String::new(), format!("{what}."), 8, cx);
                         if let Some(toast) = &mut this.toast {
@@ -175,6 +179,13 @@ impl ReviewView {
                 "stack" => dialogs::open_stack(review, bobby, window, cx),
                 "tour" => dialogs::Tour::open(window, cx),
                 "keys" => keys::KeysEditor::open(review, window, cx),
+                // As if the status poll had seen new commits on the PR.
+                "update" => cx
+                    .spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                        review.update(cx, |r, cx| r.set_update(Some(crate::api::Update { head_sha: "f00dfeed1234".into(), detail: "new commits".into(), refresh: true, ..Default::default() }), cx));
+                    })
+                    .detach(),
                 // As if the status poll had heard of a newer Bobby.
                 "release" => cx
                     .spawn(async move |cx| {
@@ -262,7 +273,7 @@ impl ReviewView {
         let tree = cx.new(|_| crate::ui::Island::new(owner, |this: &mut Self, cx| this.file_tree(cx).into_any_element()));
         let me = cx.entity();
         subscriptions.push(cx.observe(&me, |this: &mut Self, _, cx| this.tree.update(cx, |_, cx| cx.notify())));
-        Self { tree, review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, review, bobby, diff, outline, lens, conversation, flow, filter, focus_handle, toast: None, toasts: 0, announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -333,6 +344,59 @@ impl ReviewView {
         (format!("✓ Core {} of {n} done · {}", ci + 1, r.graph.cores[ci].title), lines)
     }
 
+    /// New work on the PR, once per new head: what came, and a button to move the review to it.
+    fn tell_update(&mut self, cx: &mut Context<Self>) {
+        let r = self.review.read(cx);
+        let Some(update) = r.update.clone().filter(|u| u.refresh && u.head_sha != self.announced) else { return };
+        let local = r.graph.pr.provider == "local";
+        self.announced = update.head_sha;
+        let what = if local { "Your branch has changed" } else { "This PR has new commits" };
+        self.say_lines(String::new(), vec![Line::plain(format!("{what}. Refresh to review them; what you've reviewed that they didn't change stays reviewed."))], 0, cx);
+        if let Some(toast) = &mut self.toast {
+            toast.act = Some(("Refresh".into(), ToastAct::Refresh));
+        }
+    }
+
+    /// Moves the review to the new work: the server rebuilds it, and it opens again, saying where it's up to.
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refreshing || !self.review.read(cx).update.as_ref().is_some_and(|u| u.refresh) {
+            return;
+        }
+        self.refreshing = true;
+        self.toast = None;
+        cx.notify();
+        let (client, id, bobby) = (self.review.read(cx).client.clone(), self.review.read(cx).id.clone(), self.bobby.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = id.clone();
+            let done = cx.background_spawn(async move { client.send::<serde_json::Value>(&asked, "refresh", json!({})) }).await;
+            match done {
+                // The graph is new: open the review afresh.
+                Ok(answer) => {
+                    let sha: String = answer["headSha"].as_str().unwrap_or("").chars().take(7).collect();
+                    bobby
+                        .update_in(cx, |bobby, window, cx| {
+                            bobby.told = Some(format!("Up to date at {sha}. What the new work changed is unreviewed; the rest keeps its marks."));
+                            bobby.open_id(id.clone(), id, window, cx)
+                        })
+                        .ok();
+                }
+                Err(error) => {
+                    this.update(cx, |this, cx| {
+                        this.refreshing = false;
+                        this.say(String::new(), format!("Couldn't refresh: {error}"), 8, cx)
+                    })
+                    .ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Says something for some seconds, from outside: what a refresh came to.
+    pub fn tell(&mut self, text: String, secs: u64, cx: &mut Context<Self>) {
+        self.say(String::new(), text, secs, cx)
+    }
+
     /// A new release, once per version: how to update, and what's new.
     fn tell_release(&mut self, cx: &mut Context<Self>) {
         let Some(release) = self.review.read(cx).release.clone() else { return };
@@ -348,7 +412,7 @@ impl ReviewView {
         let how = release.how.clone().unwrap_or_default();
         self.say_lines(format!("Bobby {} is out", release.version), vec![Line::muted(format!("Update with {how}, then start Bobby again."))], 15, cx);
         if let Some(toast) = self.toast.as_mut().filter(|_| !release.url.is_empty()) {
-            toast.link = Some(("What's new".into(), release.url.clone()));
+            toast.act = Some(("What's new".into(), ToastAct::Open(release.url.clone())));
         }
     }
 
@@ -361,8 +425,12 @@ impl ReviewView {
     fn say_lines(&mut self, title: String, lines: Vec<Line>, secs: u64, cx: &mut Context<Self>) {
         self.toasts += 1;
         let id = self.toasts;
-        self.toast = Some(Toast { id, title, lines, undo: false, link: None });
+        self.toast = Some(Toast { id, title, lines, undo: false, act: None });
         cx.notify();
+        // None stays till it's dismissed or replaced.
+        if secs == 0 {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(secs)).await;
             this.update(cx, |this, cx| {
@@ -635,25 +703,21 @@ impl ReviewView {
                     "stack changed" => "Stack changed",
                     _ => "Base changed",
                 };
-                let id = review_id.clone();
-                div().id("refresh").cursor_pointer().child(pill(if !update.refresh { "Branch switched".to_string() } else if update.same { "Restacked · same changes".to_string() } else { format!("{what} · Refresh") }, true, &l)).on_click(cx.listener(move |this, _, window, cx| {
-                    let (client, id, bobby) = (this.review.read(cx).client.clone(), id.clone(), this.bobby.clone());
-                    this.say(String::new(), "Refreshing…".into(), 6, cx);
-                    cx.spawn_in(window, async move |this, cx| {
-                        let asked = id.clone();
-                        let done = cx.background_spawn(async move { client.send::<serde_json::Value>(&asked, "refresh", json!({})) }).await;
-                        match done {
-                            // The graph is new: open the review afresh, at where the walk now starts.
-                            Ok(_) => {
-                                bobby.update_in(cx, |bobby, window, cx| bobby.open_id(id.clone(), id, window, cx)).ok();
-                            }
-                            Err(error) => {
-                                this.update(cx, |this, cx| this.say(String::new(), format!("Couldn't refresh: {error}"), 8, cx)).ok();
-                            }
-                        }
-                    })
-                    .detach();
-                }))
+                let (text, tip, signal) = if !update.refresh {
+                    ("Branch switched".to_string(), update.detail.clone(), false)
+                } else if self.refreshing {
+                    ("Refreshing…".to_string(), String::new(), !update.same)
+                } else if update.same {
+                    ("Restacked · same changes".to_string(), "The PR was rebased or restacked, but its own changes are the same: nothing new to review. Refresh to move to it; your marks all stay.".to_string(), false)
+                } else {
+                    (format!("{what} · Refresh"), format!("{}: refresh to review them", update.detail), true)
+                };
+                let live = update.refresh && !self.refreshing;
+                div()
+                    .id("refresh")
+                    .child(pill(text, signal, &l))
+                    .when(!tip.is_empty(), |pill| pill.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
+                    .when(live, |pill| pill.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))))
             }))
             .children(review.servers.iter().filter_map(|server| {
                 let (title, id) = (server["title"].as_str().unwrap_or("").to_string(), server["id"].as_str().unwrap_or("").to_string());
@@ -1172,7 +1236,7 @@ impl Render for ReviewView {
                     .when(tree && right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full()))),
             )
             .child(self.key_hints(cx))
-            .children(self.toast.clone().map(|Toast { title, lines, undo, link, .. }| {
+            .children(self.toast.clone().map(|Toast { title, lines, undo, act, .. }| {
                 v_flex()
                     .absolute()
                     .bottom(px(52.))
@@ -1189,8 +1253,9 @@ impl Render for ReviewView {
                     .text_size(px(14.))
                     .when(!title.is_empty(), |toast| toast.child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
                     .children(lines.into_iter().map(|line| div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone()).child(line.text)))
-                    .children(link.map(|(label, url)| {
-                        div().id("toast-link").text_color(l.signal).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(&url))
+                    .children(act.map(|(label, act)| match act {
+                        ToastAct::Open(url) => div().id("toast-link").text_color(l.signal).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(&url)).into_any_element(),
+                        ToastAct::Refresh => h_flex().child(Button::new("toast-refresh").small().outline().label(label).on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))).into_any_element(),
                     }))
                     .when(undo, |toast| {
                         toast.child(Button::new("undo").small().outline().label("Undo").on_click(cx.listener(|this, _, _, cx| {
@@ -1228,6 +1293,14 @@ struct Toast {
     lines: Vec<Line>,
     /// Whether it offers to undo a delete.
     undo: bool,
-    /// A link under it: what it says, and where it goes.
-    link: Option<(String, String)>,
+    /// What it offers under it: a label, and what that does.
+    act: Option<(String, ToastAct)>,
+}
+
+#[derive(Clone)]
+enum ToastAct {
+    /// Opens a page in the browser.
+    Open(String),
+    /// Moves the review to the PR's new work.
+    Refresh,
 }
