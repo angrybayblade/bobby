@@ -48,7 +48,7 @@ something this list missed; a line is never reworded to pass.
 - [x] File tree: filter, viewed box, side switch, click to focus
 - [x] File tree: folders fold; comment counts; double-click fits the file
 - [x] Toast: core intro on entering a core
-- [~] Toast: core done recap; new comments; release; undo
+- [x] Toast: core done recap; new comments; release; undo
 - [x] Attention aids: break reminder, rabbit hole, drift, welcome back
 - [x] Welcome-back dialog on load; start-here note
 - [x] Status poll keeps the review held and rereads the discussion
@@ -116,7 +116,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Outdated threads button → Conversation
 - [x] Pending-review comments tagged, no footer
 - [x] Undo after deleting a draft or note
-- [~] New-comment toast
+- [x] New-comment toast
 
 ## Diff (§4.1)
 - [x] A viewer per file placed as a graph (layered)
