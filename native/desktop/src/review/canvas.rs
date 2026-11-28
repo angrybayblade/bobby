@@ -119,6 +119,11 @@ pub struct DiffCanvas {
     built_for: Size<Pixels>,
     /// Whether the camera has been set for what's shown: false after a rebuild, a level change, a new stage.
     framed: bool,
+    /// The zoom last frame, when it last changed, and whether it's on the move: changing frame after frame, as in
+    /// a pinch or a glide. A moment after it stops, the canvas is drawn once more, exactly.
+    zoom_seen: (f32, Option<std::time::Instant>),
+    zooming: bool,
+    settle: Option<Task<()>>,
     /// You're in a file: clicking into one, or stepping, engages; the background disengages.
     engaged: bool,
     /// A drag of the background: where it started, and the camera then.
@@ -187,6 +192,9 @@ impl DiffCanvas {
             stage: None,
             built_for: size(px(1440.), px(900.)),
             framed: false,
+            zoom_seen: (0., None),
+            zooming: false,
+            settle: None,
             engaged: true,
             drag: None,
             before_fit: None,
@@ -710,7 +718,12 @@ impl DiffCanvas {
             }
         };
         // Past 1.1× the viewer grows and its text doesn't: more of the file, not bigger letters.
-        let rem = window_rem() * s.min(MAX_TEXT);
+        // While the zoom is on the move the text's size goes in steps, 16 to a doubling and never over the zoom's
+        // own, and the viewer's frame follows the zoom exactly: text at a size it wasn't at last frame is shaped
+        // again line by line, three times what a frame of the same code costs otherwise, so a moving zoom pays that
+        // once in four frames or so. When it stops, the text is the zoom's size exactly.
+        let text = s.min(MAX_TEXT);
+        let rem = window_rem() * if self.zooming { 2f32.powf(((text.log2() * 16.) + 0.001).floor() / 16.) } else { text };
         let content = Scaled { rem: px(rem), child: v_flex().size_full().child(header).child(body).into_any_element() };
         let mut frame = div()
             .id(("file", f))
@@ -752,6 +765,30 @@ impl DiffCanvas {
             );
         }
         frame.into_any_element()
+    }
+
+    /// Notes a zoom on the move (see `viewer`): two changes within 60 ms of each other start it, and 130 ms without
+    /// one ends it, with a frame drawn exactly. One change alone, a key's step, is drawn exactly at once.
+    fn watch_zoom(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let (seen, at) = self.zoom_seen;
+        if seen == self.camera.s {
+            return;
+        }
+        let moving = at.is_some_and(|at| now.duration_since(at) < std::time::Duration::from_millis(60));
+        self.zoom_seen = (self.camera.s, Some(now));
+        if !moving {
+            return;
+        }
+        self.zooming = true;
+        self.settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(130)).await;
+            this.update(cx, |this, cx| {
+                this.zooming = false;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Scrolling the file you're in moves the focus to the page you're reading, 90 ms after the scroll stops
@@ -991,6 +1028,7 @@ impl Render for DiffCanvas {
         if self.advance() {
             window.request_animation_frame();
         }
+        self.watch_zoom(cx);
         let active = self.active(cx);
         let (sw, sh) = self.stage_size();
         self.watch_scroll(active, cx);
