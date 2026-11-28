@@ -92,6 +92,9 @@ pub struct ReviewView {
     closed: std::collections::HashSet<String>,
     /// The file tree, kept between frames: it's drawn again when this view changes, not when the canvas moves.
     tree: Entity<crate::ui::Island<Self>>,
+    /// The bar on top and the keys along the bottom, kept the same way.
+    bar: Entity<crate::ui::Island<Self>>,
+    hints: Entity<crate::ui::Island<Self>>,
     /// The cores wholly reviewed when last looked: one more is news.
     done_cores: std::collections::HashSet<usize>,
     /// Minutes of this sitting, the minute a break was last suggested, and how long you've been on this page.
@@ -292,9 +295,16 @@ impl ReviewView {
         // Whatever changes this view may change the tree; the canvas's own frames don't.
         let owner = cx.weak_entity();
         let tree = cx.new(|_| crate::ui::Island::new(owner, |this: &mut Self, cx| this.file_tree(cx).into_any_element()));
+        let (owner_bar, owner_hints) = (cx.weak_entity(), cx.weak_entity());
+        let bar = cx.new(|_| crate::ui::Island::new(owner_bar, |this: &mut Self, cx| v_flex().size_full().child(this.top_bar(cx)).into_any_element()));
+        let hints = cx.new(|_| crate::ui::Island::new(owner_hints, |this: &mut Self, cx| v_flex().size_full().child(this.key_hints(cx)).into_any_element()));
         let me = cx.entity();
-        subscriptions.push(cx.observe(&me, |this: &mut Self, _, cx| this.tree.update(cx, |_, cx| cx.notify())));
-        Self { tree, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        subscriptions.push(cx.observe(&me, |this: &mut Self, _, cx| {
+            for island in [&this.tree, &this.bar, &this.hints] {
+                island.update(cx, |_, cx| cx.notify());
+            }
+        }));
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -1449,7 +1459,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
             }))
-            .child(self.top_bar(cx))
+            .child(AnyView::from(self.bar.clone()).cached(StyleRefinement::default().w_full().h(px(51.)).flex_none()))
             .child(self.crumb_bar(cx))
             .child(
                 h_flex()
@@ -1460,7 +1470,7 @@ impl Render for ReviewView {
                     .child(div().flex_1().min_w_0().h_full().child(view))
                     .when(tree && right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full()))),
             )
-            .child(self.key_hints(cx))
+            .child(AnyView::from(self.hints.clone()).cached(StyleRefinement::default().w_full().h(px(36.)).flex_none()))
             .child(v_flex().absolute().bottom(px(52.)).right(px(20.)).items_end().gap_2().children(self.render_notices(cx)).children(self.toast.clone().map(|Toast { title, lines, undo, act, .. }| {
                 v_flex()
                     .max_w(px(360.))
