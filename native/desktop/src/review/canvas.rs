@@ -124,6 +124,8 @@ pub struct DiffCanvas {
     zoom_seen: (f32, Option<std::time::Instant>),
     zooming: bool,
     settle: Option<Task<()>>,
+    /// The text size each file was last drawn at, for the frames log's count of the frames that changed it.
+    rems: HashMap<usize, f32>,
     /// You're in a file: clicking into one, or stepping, engages; the background disengages.
     engaged: bool,
     /// A drag of the background: where it started, and the camera then.
@@ -195,6 +197,7 @@ impl DiffCanvas {
             zoom_seen: (0., None),
             zooming: false,
             settle: None,
+            rems: HashMap::new(),
             engaged: true,
             drag: None,
             before_fit: None,
@@ -724,6 +727,9 @@ impl DiffCanvas {
         // once in four frames or so. When it stops, the text is the zoom's size exactly.
         let text = s.min(MAX_TEXT);
         let rem = window_rem() * if self.zooming { 2f32.powf(((text.log2() * 16.) + 0.001).floor() / 16.) } else { text };
+        if crate::frames::on() && self.rems.insert(f, rem) != Some(rem) && with_code {
+            crate::frames::tally(if self.zooming { "text resized (stepped)" } else { "text resized (exact)" });
+        }
         let content = Scaled { rem: px(rem), child: v_flex().size_full().child(header).child(body).into_any_element() };
         let mut frame = div()
             .id(("file", f))

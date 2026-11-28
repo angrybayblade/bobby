@@ -1299,6 +1299,7 @@ impl Render for ReviewView {
         }
         let l = look(cx);
         let review = self.review.read(cx);
+        crate::frames::scene(|| if review.view == "map" { "map".to_string() } else { format!("{} L{}", review.view, review.level) });
         // Conversation is a view apart: the PR's thread, not the walk, so no tree of the walk's files beside it.
         let tree = review.setting("fileTree", "show") != "hide" && review.view != "conversation";
         let right = review.setting("fileTreeSide", "right") == "right";
