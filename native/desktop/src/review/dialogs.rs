@@ -383,13 +383,7 @@ impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
         let muted = cx.theme().muted_foreground;
-        v_flex()
-            .id("settings")
-            .max_h(px(600.))
-            .overflow_y_scrollbar()
-            .gap_2()
-            .child(div().text_sm().text_color(muted).child("Changes apply immediately and are remembered."))
-            .children(SETTINGS.iter().map(|(key, label, values)| {
+        let rows = SETTINGS.iter().map(|(key, label, values)| {
                 let current = review.settings.get(*key).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| values[0].0.to_string());
                 h_flex().gap_3().child(div().flex_1().text_sm().child(*label)).child(ButtonGroup::new(*key).small().children(values.iter().map(|(value, name)| {
                     let model = self.review.clone();
@@ -402,8 +396,31 @@ impl Render for Settings {
                         }
                     })
                 })))
-            }))
-            .child(h_flex().justify_end().pt_2().child(Button::new("done").primary().label("Done").on_click(|_, window, cx| window.close_dialog(cx))))
+            });
+        v_flex()
+            .gap_2()
+            .child(v_flex().id("settings").max_h(px(540.)).overflow_y_scrollbar().gap_2().child(div().text_sm().text_color(muted).child("Changes apply immediately and are remembered.")).children(rows))
+            .child({
+                let (keys, gh, claude) = (self.review.clone(), self.review.read(cx).client.clone(), self.review.read(cx).client.clone());
+                h_flex()
+                    .gap_2()
+                    .pt_2()
+                    .child(Button::new("keys").label("Keyboard shortcuts…").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let review = keys.clone();
+                        window.defer(cx, move |window, cx| super::keys::KeysEditor::open(review, window, cx));
+                    }))
+                    .child(Button::new("gh").label("GitHub CLI…").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        crate::gh::offer(gh.clone(), true, window, cx);
+                    }))
+                    .child(Button::new("claude").label("Claude Code…").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        crate::claude::offer(claude.clone(), true, window, cx);
+                    }))
+                    .child(div().flex_1())
+                    .child(Button::new("done").primary().label("Done").on_click(|_, window, cx| window.close_dialog(cx)))
+            })
     }
 }
 
@@ -601,6 +618,8 @@ enum Run {
     Stack,
     Tour,
     Keys,
+    Gh,
+    Claude,
     /// Another review: its id if the server holds it, else what to ask the server to open.
     Other(Option<String>, Value, String),
 }
@@ -642,6 +661,8 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             ("Home".into(), "your PRs and recent reviews".into(), Run::Home),
             ("Customize keyboard shortcuts".into(), "bind any action to the keys you like".into(), Run::Keys),
             ("Take the tour".into(), "how the walk, the views and the keys fit together".into(), Run::Tour),
+            ("Set up GitHub CLI".into(), "install gh and sign in to GitHub, for PRs and posting reviews".into(), Run::Gh),
+            ("Set up Claude Code".into(), "install it and sign in, for Claude's tree of the change".into(), Run::Claude),
             ("Zoom: Overview".into(), "level".into(), Run::Level(0)),
             ("Zoom: Core".into(), "level".into(), Run::Level(1)),
             ("Zoom: Page".into(), "level details".into(), Run::Level(2)),
@@ -825,6 +846,8 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                         window.defer(cx, move |window, cx| super::keys::KeysEditor::open(review, window, cx));
                     }
                     Run::Tour => window.defer(cx, |window, cx| Tour::open(window, cx)),
+                    Run::Gh => crate::gh::offer(review.read(cx).client.clone(), true, window, cx),
+                    Run::Claude => crate::claude::offer(review.read(cx).client.clone(), true, window, cx),
                     Run::Stack => {
                         let (review, bobby) = (review.clone(), bobby.clone());
                         window.defer(cx, move |window, cx| open_stack(review, bobby, window, cx));
