@@ -776,7 +776,8 @@ impl ReviewView {
         let progress = review.progress();
         let core = review.get(&review.focus).map(|p| (p.ci, review.core_progress(p.ci)));
         let raised = l.raised;
-        let bar = move |w: f32, done: usize, total: usize, fill: Hsla| div().flex_none().w(px(w)).h(px(4.)).rounded(px(2.)).bg(raised).child(div().h_full().rounded(px(2.)).bg(fill).w(relative(if total == 0 { 1. } else { done as f32 / total as f32 })));
+        // The bars give way first when the bar is crowded: a narrow window, a PR with many pills.
+        let bar = move |w: f32, done: usize, total: usize, fill: Hsla| div().flex_shrink(1.).min_w(px(w / 4.)).w(px(w)).h(px(4.)).rounded(px(2.)).bg(raised).child(div().h_full().rounded(px(2.)).bg(fill).w(relative(if total == 0 { 1. } else { done as f32 / total as f32 })));
         let update = review.update.clone();
         let drafts = review.ready_drafts().len();
         let unresolved = review.unresolved();
@@ -798,7 +799,7 @@ impl ReviewView {
             .flex_none()
             .pl(px(84.)) // clear of the window's buttons
             .pr(px(20.))
-            .gap(px(16.))
+            .gap(px(12.))
             .border_b_1()
             .border_color(l.line_soft)
             .bg(l.bg)
