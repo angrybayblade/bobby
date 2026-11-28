@@ -36,7 +36,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Drafts pill opens submit; unresolved pill goes to the next thread
 - [x] Switches for tests, generated, unchanged, with tooltips
 - [x] Notes button (with count), file-tree button, settings button
-- [~] Refresh pill for new commits, branch switched, restacked
+- [x] Refresh pill for new commits, branch switched, restacked
 - [x] "Since your review" pill
 - [x] Language-server chips and their card
 - [x] Crumbs: PR, commit range, core, page; click sets the level
