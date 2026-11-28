@@ -474,6 +474,7 @@ pub const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("] [", "Select the next or previous line, to comment on"),
             ("} {", "Grow the selection down or up"),
             ("c", "Comment on a line (the selected ones, else the likeliest)"),
+            ("q", "Ask Claude about the selected lines (else the likeliest)"),
             ("m", "Private note on a line: only you see it"),
             ("M", "Your notes"),
             ("p", "Park a thought, shown when you return"),
@@ -1531,4 +1532,136 @@ pub fn open_news(review: Entity<Review>, news: (&'static str, &'static str, &'st
         r.save_settings(json!({ "news": seen }), cx);
     });
     window.open_dialog(cx, move |dialog, _, cx| dialog.title(news.1).w(px(480.)).child(div().text_sm().text_color(crate::ui::look(cx).muted).child(news.2)));
+}
+
+// ── Claude's references ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// A reference to code in what Claude writes (`ref://head/src/a.ts#L3-L9`): the side ("head" or "base"), the path,
+/// and the lines.
+pub fn parse_ref(url: &str) -> Option<(String, String, u32, u32)> {
+    let rest = url.strip_prefix("ref://")?;
+    let (side, rest) = rest.split_once('/')?;
+    let (path, lines) = rest.rsplit_once("#L")?;
+    let (from, to): (u32, u32) = match lines.split_once("-L") {
+        Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
+        None => (lines.parse().ok()?, lines.parse().ok()?),
+    };
+    let path = path.split('/').map(|part| urlencoding_decode(part)).collect::<Vec<_>>().join("/");
+    matches!(side, "head" | "base").then(|| (side.to_string(), path, from, to.max(from)))
+}
+
+fn urlencoding_decode(part: &str) -> String {
+    let bytes = part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&part[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| part.to_string())
+}
+
+/// Markdown from Claude: its references to code open here, other links in the browser.
+pub fn claude_md(id: impl Into<SharedString>, text: String, review: &Entity<Review>) -> gpui_kit::component::text::TextView {
+    let review = review.clone();
+    gpui_kit::component::text::TextView::markdown(id.into(), text).selectable(true).on_link_click(move |url, _, window, cx| match parse_ref(url) {
+        Some((side, path, from, to)) => open_ref(review.clone(), path, side == "base", from, to, window, cx),
+        None => crate::ui::open_url(url, cx),
+    })
+}
+
+/// A reference's code: its lines marked, eight around them, and what the PR changed in that file highlighted (added
+/// lines at the head, removed ones before the PR); a way to the page showing it, and to GitHub.
+pub fn open_ref(review: Entity<Review>, path: String, base: bool, from: u32, to: u32, window: &mut Window, cx: &mut App) {
+    let (client, id) = {
+        let r = review.read(cx);
+        (r.client.clone(), r.id.clone())
+    };
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let file = path.clone();
+        let lines = cx.background_spawn(async move { client.file(&id, &file, base) }).await.ok();
+        cx.update_window(handle, move |_, window, cx| {
+            let r = review.read(cx);
+            let (t, mark) = if base { ("-", "−") } else { ("+", "+") };
+            let changed: std::collections::HashSet<u32> = r.graph.hunks.iter().filter(|h| h.file == path).flat_map(|h| &h.lines).filter(|l| l.t == t).filter_map(|l| if base { l.o } else { l.n }).collect();
+            let in_pr = r.graph.files.iter().any(|f| f.path == path);
+            let pid = (!base).then(|| r.pid_at(&path, Some(from))).flatten();
+            let pr = &r.graph.pr;
+            let sha = if base { &pr.base_sha } else { &pr.head_sha };
+            let github = (!pr.local()).then(|| format!("https://github.com/{}/{}/blob/{sha}/{path}#L{from}{}", pr.owner, pr.repo, if to > from { format!("-L{to}") } else { String::new() }));
+            let name = format!("{}:{from}{}", path.rsplit('/').next().unwrap_or(&path), if to > from { format!("–{to}") } else { String::new() });
+            let span = if to > from { format!("lines {from}–{to}") } else { format!("line {from}") };
+            let when = if base { "before the PR" } else if in_pr { "after the PR" } else { "at the PR's head" };
+            let mut where_ = format!("{path} · {span} · {when}");
+            if !changed.is_empty() {
+                where_.push_str(if base { " · removed lines highlighted" } else { " · added lines highlighted" });
+            }
+            let (review, path) = (review.clone(), path.clone());
+            window.open_dialog(cx, move |dialog, _, cx| {
+                let l = crate::ui::look(cx);
+                let mut body = v_flex().gap_2().child(div().text_xs().text_color(l.muted).child(where_.clone()));
+                body = match &lines {
+                    None => body.child(div().text_sm().text_color(l.muted).child("This code can't be read here.")),
+                    Some(all) => {
+                        let first = from.saturating_sub(8).max(1);
+                        let last = (to + 8).min(all.len() as u32).min(from + 300);
+                        body.child(
+                            v_flex().id("ref-code").max_h(px(460.)).overflow_y_scrollbar().rounded_md().border_1().border_color(l.line).bg(l.raised).font_family(l.mono.clone()).text_xs().py_1().children((first..=last).filter_map(|k| {
+                                let text = all.get(k as usize - 1)?.clone();
+                                let (at, chg) = (k >= from && k <= to, changed.contains(&k));
+                                Some(
+                                    h_flex()
+                                        .px_2()
+                                        .gap_2()
+                                        .when(at, |row| row.bg(l.signal_soft))
+                                        .child(div().w(px(36.)).flex_none().text_color(l.faint).child(k.to_string()))
+                                        .child(div().w(px(10.)).flex_none().text_color(if base { l.risk } else { l.ok }).child(if chg { mark } else { "" }))
+                                        .child(div().flex_1().min_w_0().whitespace_nowrap().child(if text.is_empty() { " ".to_string() } else { text })),
+                                )
+                            })),
+                        )
+                    }
+                };
+                let actions = h_flex()
+                    .gap_2()
+                    .children(pid.clone().map(|pid| {
+                        let review = review.clone();
+                        Button::new("ref-diff").small().outline().label("Show in diff").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            review.update(cx, |r, cx| r.set_focus(&pid, Some(2), cx));
+                        })
+                    }))
+                    .children(github.clone().map(|url| Button::new("ref-github").small().ghost().label("GitHub ↗").on_click(move |_, _, cx| crate::ui::open_url(&url, cx))));
+                let _ = &path;
+                dialog.title(h_flex().gap_2().child(div().font_family(l.mono.clone()).child(name.clone())).child(div().px_1p5().rounded_full().border_1().border_color(l.line).text_xs().text_color(l.muted).child(if base { "before" } else { "code" }))).w(px(760.)).child(body.child(actions))
+            });
+        })
+        .ok();
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ref;
+
+    #[test]
+    fn a_reference_names_its_side_path_and_lines() {
+        assert_eq!(parse_ref("ref://head/src/math.ts#L1-L3"), Some(("head".into(), "src/math.ts".into(), 1, 3)));
+        assert_eq!(parse_ref("ref://base/src/a%20b.ts#L7"), Some(("base".into(), "src/a b.ts".into(), 7, 7)));
+    }
+
+    #[test]
+    fn other_links_are_not_references() {
+        assert_eq!(parse_ref("https://github.com"), None);
+        assert_eq!(parse_ref("ref://elsewhere/a.ts#L1"), None);
+    }
 }
