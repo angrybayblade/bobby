@@ -113,11 +113,12 @@ fn plain(kind: &str) -> bool {
 fn pad_x(kind: &str) -> f32 {
     if kind == "actor" { 16. } else { 12. }
 }
-/// A zoom on the steps the camera keeps to, 24 to a doubling: text is shaped and drawn afresh for every size it's
+/// A zoom on the steps the camera keeps to, 48 to a doubling: text is shaped and drawn afresh for every size it's
 /// shown at, so sizes that come round again cost nothing, where a size for every frame of a pinch costs them all.
+/// Fine enough that a pinch moves a step most frames: at 24 it moved every other, half the display's rate.
 fn snap(scale: f32, down: bool) -> f32 {
-    let steps = scale.max(0.01).log2() * 24.;
-    2f32.powf(if down { (steps + 0.001).floor() } else { steps.round() } / 24.).clamp(MIN, MAX)
+    let steps = scale.max(0.01).log2() * 48.;
+    2f32.powf(if down { (steps + 0.001).floor() } else { steps.round() } / 48.).clamp(MIN, MAX)
 }
 
 const PAD_TOP: f32 = 8.;
