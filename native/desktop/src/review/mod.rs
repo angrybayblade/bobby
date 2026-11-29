@@ -715,45 +715,28 @@ impl ReviewView {
                     self.review.update(cx, |r, cx| r.set_focus(&pid, None, cx));
                 }
             }
-            "outline" | "flow" => {
+            "flow" => self.flow.update(cx, |flow, cx| flow.move_by(dx, dy, cx)),
+            // Outline: rows of the open core's tree. ← its parent, → its first child, ↑ ↓ the rows around it.
+            "outline" => {
                 let target = {
                     let r = self.review.read(cx);
                     let Some(placed) = r.get(&r.focus) else { return };
-                    if level == 0 && view != "outline" {
-                        None
-                    } else if view == "outline" {
-                        // Rows of the open core's tree: ← its parent, → its first child, ↑ ↓ the rows around it.
-                        let tree = outline::tree_of(r, placed.ci);
-                        let at = tree.iter().position(|row| r.canonical(&row.0) == r.focus);
-                        at.and_then(|at| match (dx, dy) {
-                            (-1, _) => tree[..at].iter().rev().find(|row| row.1 + 1 == tree[at].1),
-                            (1, _) => tree.get(at + 1).filter(|row| row.1 == tree[at].1 + 1),
-                            (_, -1) => at.checked_sub(1).and_then(|i| tree.get(i)),
-                            _ => tree.get(at + 1),
-                        })
-                        .map(|row| r.canonical(&row.0))
-                    } else {
-                        // ← what it relies on, → what it affects, ↑ ↓ its neighbours in the same band.
-                        let (up, down) = r.neighbours(&r.focus);
-                        let core = &r.graph.cores[placed.ci];
-                        if dx < 0 {
-                            up.first().map(|e| r.canonical(&e.from))
-                        } else if dx > 0 {
-                            down.first().map(|e| r.canonical(&e.to))
-                        } else {
-                            let band: Vec<String> = r.band(core, placed.pl.band).map(|pl| r.canonical(&pl.id)).collect();
-                            band.iter().position(|pid| *pid == r.focus).and_then(|at| band.get((at as i32 + dy).max(0) as usize)).filter(|pid| **pid != r.focus).cloned()
-                        }
-                    }
+                    let tree = outline::tree_of(r, placed.ci);
+                    let at = tree.iter().position(|row| r.canonical(&row.0) == r.focus);
+                    at.and_then(|at| match (dx, dy) {
+                        (-1, _) => tree[..at].iter().rev().find(|row| row.1 + 1 == tree[at].1),
+                        (1, _) => tree.get(at + 1).filter(|row| row.1 == tree[at].1 + 1),
+                        (_, -1) => at.checked_sub(1).and_then(|i| tree.get(i)),
+                        _ => tree.get(at + 1),
+                    })
+                    .map(|row| r.canonical(&row.0))
                 };
-                match target {
-                    Some(pid) => self.review.update(cx, |r, cx| {
+                // With nowhere to go that way, an arrow does nothing.
+                if let Some(pid) = target {
+                    self.review.update(cx, |r, cx| {
                         let level = r.level.max(1);
                         r.set_focus(&pid, Some(level), cx)
-                    }),
-                    None if level == 0 && view == "flow" => self.review.update(cx, |r, cx| r.step_core(by, cx)),
-                    // With nowhere to go that way, an arrow does nothing.
-                    None => {}
+                    });
                 }
             }
             _ => self.review.update(cx, |r, cx| r.step(by, cx)),

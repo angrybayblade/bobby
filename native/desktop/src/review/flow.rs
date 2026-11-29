@@ -97,6 +97,94 @@ impl FlowView {
         Self { review, page, expanded: Default::default(), camera: (0., 0., 1.), mine: false, stage: None, drag: None, filled: false, _subscription: subscription }
     }
 
+    /// The arrows: along the tree first (→ ← on its edges, ↑ ↓ down a column); ← with nothing back goes out a level;
+    /// else to the nearest card that way, a core's included. At the overview ↑ ↓ go between cores and → opens one.
+    pub fn move_by(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
+        let (cells, edges) = self.layout(cx);
+        let review = self.review.read(cx);
+        let (level, here) = (review.level, review.get(&review.focus).map(|p| p.ci));
+        let page = |c: &Cell| matches!(&c.kind, CellKind::Page(pid) if review.canonical(pid) == review.focus);
+        let mine = |c: &Cell| match &c.kind {
+            CellKind::Core(ci) => Some(*ci) == here,
+            CellKind::Concern(_, members) => here.is_some_and(|ci| members.contains(&ci)),
+            _ => false,
+        };
+        let Some(at) = cells.iter().position(page).or_else(|| cells.iter().position(mine)) else { return };
+        // A core's card, as a click opens it: its first unreviewed page.
+        let first_of = |c: &Cell| -> Option<String> {
+            let members: Vec<usize> = match &c.kind {
+                CellKind::Core(ci) => vec![*ci],
+                CellKind::Concern(_, members) => members.clone(),
+                _ => return None,
+            };
+            let pages: Vec<&String> = review.ix.walk.iter().filter(|p| review.get(p).is_some_and(|x| members.contains(&x.ci))).collect();
+            pages.iter().find(|p| !review.is_reviewed(p)).or(pages.first()).map(|p| (*p).clone())
+        };
+        let is_page = |i: usize| matches!(cells[i].kind, CellKind::Page(_));
+        let pid_of = |i: usize| match &cells[i].kind {
+            CellKind::Page(pid) => Some(review.canonical(pid)),
+            _ => None,
+        };
+        enum Go {
+            Focus(String, Option<u8>),
+            Level(u8),
+            Nowhere,
+        }
+        let go = if !is_page(at) {
+            // On a core's card, at the overview.
+            if dx > 0 {
+                first_of(&cells[at]).map_or(Go::Nowhere, |pid| Go::Focus(pid, Some(1)))
+            } else if dx < 0 {
+                Go::Nowhere
+            } else {
+                let mut cards: Vec<usize> = (0..cells.len()).filter(|i| matches!(cells[*i].kind, CellKind::Core(_) | CellKind::Concern(..))).collect();
+                cards.sort_by(|a, b| cells[*a].y.partial_cmp(&cells[*b].y).unwrap_or(std::cmp::Ordering::Equal));
+                let next = cards.iter().position(|i| *i == at).map(|i| i as i32 + dy).filter(|i| *i >= 0).and_then(|i| cards.get(i as usize));
+                next.and_then(|i| first_of(&cells[*i])).map_or(Go::Nowhere, |pid| Go::Focus(pid, None))
+            }
+        } else {
+            let along = if dy != 0 {
+                let mut column: Vec<usize> = (0..cells.len()).filter(|i| is_page(*i) && (cells[*i].x - cells[at].x).abs() < 1.).collect();
+                column.sort_by(|a, b| cells[*a].y.partial_cmp(&cells[*b].y).unwrap_or(std::cmp::Ordering::Equal));
+                column.iter().position(|i| *i == at).map(|i| i as i32 + dy).filter(|i| *i >= 0).and_then(|i| column.get(i as usize).copied())
+            } else if dx > 0 {
+                edges.iter().find(|e| e.0 == at && is_page(e.1)).map(|e| e.1)
+            } else {
+                edges.iter().find(|e| e.1 == at && is_page(e.0)).map(|e| e.0)
+            };
+            match along.and_then(pid_of) {
+                Some(pid) => Go::Focus(pid, None),
+                // Nothing back: out a level, never sideways.
+                None if dx < 0 => Go::Level(level.saturating_sub(1)),
+                None => {
+                    let centre = |c: &Cell| (c.x + c.w / 2., c.y + c.h / 2.);
+                    let (x0, y0) = centre(&cells[at]);
+                    let mut best: Option<(f32, usize)> = None;
+                    for (i, c) in cells.iter().enumerate() {
+                        if i == at || mine(c) || !matches!(c.kind, CellKind::Page(_) | CellKind::Core(_) | CellKind::Concern(..)) {
+                            continue;
+                        }
+                        let (x, y) = centre(c);
+                        let (far, across) = if dx != 0 { ((x - x0) * dx as f32, (y - y0).abs()) } else { ((y - y0) * dy as f32, (x - x0).abs()) };
+                        if far > 1. && best.is_none_or(|b| far + across * 3. < b.0) {
+                            best = Some((far + across * 3., i));
+                        }
+                    }
+                    match best.map(|b| b.1) {
+                        Some(i) if is_page(i) => pid_of(i).map_or(Go::Nowhere, |pid| Go::Focus(pid, None)),
+                        Some(i) => first_of(&cells[i]).map_or(Go::Nowhere, |pid| Go::Focus(pid, Some(level.max(1)))),
+                        None => Go::Nowhere,
+                    }
+                }
+            }
+        };
+        match go {
+            Go::Focus(pid, level) => self.review.update(cx, |r, cx| r.set_focus(&pid, level, cx)),
+            Go::Level(level) => self.review.update(cx, |r, cx| r.set_level(level, cx)),
+            Go::Nowhere => {}
+        }
+    }
+
     /// The cards, and the edges between them as pairs of cells (from the left one to the right one).
     fn layout(&self, cx: &App) -> (Vec<Cell>, Vec<(usize, usize, bool)>) {
         let review = self.review.read(cx);
