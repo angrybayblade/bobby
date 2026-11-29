@@ -59,17 +59,26 @@ impl Element for Scaled {
     }
 }
 
-/// The size code is drawn at for a zoom: one of 16 to a doubling, at or under the zoom's own, and no larger than
-/// `MAX_TEXT` allows. Text at a size it wasn't at last frame is shaped again line by line, and at a size it has
-/// never been at its letters are drawn from nothing: with a few sizes, each is paid for once.
+/// The steps the zoom moves in under `MAX_TEXT`, to a doubling: about 2% each.
+const STEPS: f32 = 32.;
+
+/// The size code is drawn at for a zoom: a step at or under the zoom's own, and no larger than `MAX_TEXT` allows.
+/// Text at a size it wasn't at last frame is shaped again line by line, and at a size it has never been at its
+/// letters are drawn from nothing: with a few sizes, each is paid for once.
 fn text_step(zoom: f32) -> f32 {
-    2f32.powf(((zoom.min(MAX_TEXT).max(0.01).log2() * 16.) + 0.001).floor() / 16.)
+    2f32.powf(((zoom.min(MAX_TEXT).max(0.01).log2() * STEPS) + 0.001).floor() / STEPS)
 }
 
-/// The zoom the camera rests at for one it was left at: the step its text is drawn at, so text and frame agree.
-/// Past `MAX_TEXT` the text doesn't grow, and any zoom will do.
+/// The zoom the camera is sent to for one asked for: the step under it, so text and frame are the same size and
+/// what was to fit still fits. Past `MAX_TEXT` the text doesn't grow, and any zoom will do.
 fn rest(zoom: f32) -> f32 {
     if zoom >= MAX_TEXT { zoom } else { text_step(zoom) }
+}
+
+/// The step nearest a zoom a pinch has reached: the frame and its text move together, a step at a time, where
+/// text in steps under a frame moving freely jumped about inside it.
+fn nearest_step(zoom: f32) -> f32 {
+    if zoom >= MAX_TEXT { zoom } else { 2f32.powf((zoom.max(0.01).log2() * STEPS).round() / STEPS).min(MAX_TEXT) }
 }
 
 /// A length the zoom scales: `x` pixels at a zoom of one.
@@ -132,11 +141,9 @@ pub struct DiffCanvas {
     built_for: Size<Pixels>,
     /// Whether the camera has been set for what's shown: false after a rebuild, a level change, a new stage.
     framed: bool,
-    /// The zoom last frame, and the point of the stage it was last zoomed about. A moment after the zoom stops,
-    /// the camera comes to rest on a step about that point (`settle`).
-    zoom_seen: f32,
-    zoom_about: Option<(f32, f32)>,
-    settle: Option<Task<()>>,
+    /// The zoom a pinch has asked for, which the camera's is the nearest step to; and the camera's zoom when it
+    /// was last asked, to tell when something else has moved the camera since.
+    zoom_want: (f32, f32),
     /// The text size each file was last drawn at, for the frames log's count of the frames that changed it.
     rems: HashMap<usize, f32>,
     /// You're in a file: clicking into one, or stepping, engages; the background disengages.
@@ -207,9 +214,7 @@ impl DiffCanvas {
             stage: None,
             built_for: size(px(1440.), px(900.)),
             framed: false,
-            zoom_seen: 0.,
-            zoom_about: None,
-            settle: None,
+            zoom_want: (1., 0.),
             rems: HashMap::new(),
             engaged: true,
             drag: None,
@@ -534,11 +539,17 @@ impl DiffCanvas {
         let Some(stage) = self.stage else { return };
         let (px_, py) = (f32::from(at.x - stage.origin.x), f32::from(at.y - stage.origin.y));
         let max = self.files.first().map_or(1., |f| self.fit_scale(f.w)).max(self.camera.s);
-        let s = (self.camera.s * k).clamp(0.15, max);
+        // What's asked for adds up between steps: a slow pinch still gets there.
+        let (want, was) = self.zoom_want;
+        let want = (if was == self.camera.s { want } else { self.camera.s } * k).clamp(0.15, max);
+        let s = nearest_step(want).clamp(0.15, max);
+        self.zoom_want = (want, s);
+        if s == self.camera.s {
+            return;
+        }
         let k = s / self.camera.s;
         self.glide = None;
         self.camera = Camera { s, tx: px_ - (px_ - self.camera.tx) * k, ty: py - (py - self.camera.ty) * k };
-        self.zoom_about = Some((px_, py));
         self.before_fit = None;
         cx.notify();
     }
@@ -747,8 +758,8 @@ impl DiffCanvas {
                 .into_any_element()
             }
         };
-        // Past 1.1× the viewer grows and its text doesn't: more of the file, not bigger letters. Under it the text
-        // goes in steps as the viewer's frame follows the zoom exactly; the camera rests on a step, where they agree.
+        // Past 1.1× the viewer grows and its text doesn't: more of the file, not bigger letters. Under it the zoom
+        // is on a step and the text is its size; in a glide between two zooms, the step under where it has got to.
         let rem = window_rem() * text_step(s);
         if crate::frames::on() && self.rems.insert(f, rem) != Some(rem) && with_code {
             crate::frames::tally("text resized");
@@ -794,28 +805,6 @@ impl DiffCanvas {
             );
         }
         frame.into_any_element()
-    }
-
-    /// When the zoom has stopped changing for 130 ms, off a step: the camera glides the little way to the step its
-    /// text is already drawn at, about the point last zoomed about.
-    fn watch_zoom(&mut self, cx: &mut Context<Self>) {
-        if self.zoom_seen == self.camera.s {
-            return;
-        }
-        self.zoom_seen = self.camera.s;
-        if self.glide.is_some() || rest(self.camera.s) == self.camera.s {
-            return;
-        }
-        self.settle = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(130)).await;
-            this.update(cx, |this, cx| {
-                if this.glide.is_none() {
-                    let to = this.rested(this.camera, this.zoom_about);
-                    this.go(to, true, cx);
-                }
-            })
-            .ok();
-        }));
     }
 
     /// Scrolling the file you're in moves the focus to the page you're reading, 90 ms after the scroll stops
@@ -1055,7 +1044,6 @@ impl Render for DiffCanvas {
         if self.advance() {
             window.request_animation_frame();
         }
-        self.watch_zoom(cx);
         let active = self.active(cx);
         let (sw, sh) = self.stage_size();
         self.watch_scroll(active, cx);
