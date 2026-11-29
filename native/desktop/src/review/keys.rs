@@ -29,6 +29,8 @@ pub const ACTIONS: &[Bound] = &[
     bound!("right", "On along an edge: in Diff, a file this one leads into (Outline: first nested page)", "Moving", ["ArrowRight"], Right),
     bound!("up", "Previous page at the same level (Outline: row; Diff: the file above)", "Moving", ["ArrowUp"], Up),
     bound!("down", "Next page at the same level (Outline: row; Diff: the file below)", "Moving", ["ArrowDown"], Down),
+    bound!("treeUp", "As ↑", "Moving", ["Shift+ArrowUp"], TreeUp),
+    bound!("treeDown", "As ↓", "Moving", ["Shift+ArrowDown"], TreeDown),
     bound!("back", "Back to where you were before", "Moving", ["Shift+ArrowLeft"], Back),
     bound!("forth", "Forth to where you came back from", "Moving", ["Shift+ArrowRight"], Forth),
     bound!("nextCore", "Next core", "Moving", ["J"], NextCore),

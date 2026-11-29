@@ -374,6 +374,56 @@ impl Review {
         BANDS.into_iter().flat_map(move |band| self.band(core, band))
     }
 
+    /// How far each of a core's pages is from its core change, along the core's edges: 0 the core change, 1, 2…
+    /// what it affects, −1, −2… what it relies on. A page no edge reaches takes its band's level.
+    pub fn core_levels(&self, ci: usize) -> HashMap<String, i32> {
+        let core = &self.graph.cores[ci];
+        let pls: Vec<&GPlacement> = self.core_placements(core).collect();
+        let band: HashMap<&str, Band> = pls.iter().map(|pl| (pl.id.as_str(), pl.band)).collect();
+        let up = |b: Band| matches!(b, Band::UpChanged | Band::UpUnchanged);
+        let mut levels: HashMap<String, i32> = pls.iter().filter(|pl| pl.band == Band::Core).map(|pl| (pl.id.clone(), 0)).collect();
+        let edges: Vec<&GEdge> = self.edges_of(&core.id).collect();
+        for _ in 0..pls.len() {
+            let mut changed = false;
+            for e in &edges {
+                let (Some(a), Some(b)) = (band.get(e.from.as_str()), band.get(e.to.as_str())) else { continue };
+                match (levels.get(&e.from).copied(), levels.get(&e.to).copied()) {
+                    (Some(from), None) if !up(*b) => {
+                        levels.insert(e.to.clone(), from + 1);
+                        changed = true;
+                    }
+                    (None, Some(to)) if up(*a) => {
+                        levels.insert(e.from.clone(), to - 1);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for pl in pls {
+            levels.entry(pl.id.clone()).or_insert(pl.band.index() as i32 - 2);
+        }
+        levels
+    }
+
+    /// The core change of the previous or next core that has something to show; none past either end.
+    pub fn core_over(&self, by: i32) -> Option<String> {
+        let cores = self.graph.cores.len() as i32;
+        let mut ci = self.get(&self.focus).map_or(if by > 0 { -1 } else { cores }, |p| p.ci as i32) + by;
+        while ci >= 0 && ci < cores {
+            let core = &self.graph.cores[ci as usize];
+            let root = self.band(core, Band::Core).next().map(|pl| pl.id.clone()).filter(|id| self.ix.walk_pos.contains_key(id)).or_else(|| self.core_placements(core).map(|pl| pl.id.clone()).find(|id| self.ix.walk_pos.contains_key(id)));
+            if root.is_some() {
+                return root;
+            }
+            ci += by;
+        }
+        None
+    }
+
     /// The walk's pages in a file.
     pub fn file_pages(&self, path: &str) -> Vec<String> {
         self.ix.walk.iter().filter(|pid| self.node_of(pid).is_some_and(|n| n.path() == path)).cloned().collect()

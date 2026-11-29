@@ -105,9 +105,9 @@ something this list missed; a line is never reworded to pass.
 - [x] N next unresolved; s M p , ?
 - [x] ⌘K palette
 - [x] Esc unwinding (closes what's open first; keeps a composer's text as an unfinished draft)
-- [ ] Shift-← → outside Diff are the view's own ← →
+- [~] Shift-← → outside Diff are the view's own ← →
 - [ ] A view's fill, opened folds and camera start afresh each time you come back to it
-- [ ] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
+- [~] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
 - [ ] A custom key you remove or reset stops working at once
 - [ ] Keys editor: an unbindable key keeps recording; Reset all only when something is changed; ⌫ del tab names; the web's action titles
 - [ ] Keys in the uses list (↑ ↓ j k enter o), the reference window (o) and the commits dialog (↑ ↓, opening on the selected commit)
@@ -139,7 +139,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] The end-of-walk page: all reviewed, what is left, what you flagged
 - [ ] ⌘-click on a removed line says why it can't be inspected; a failed lookup falls back to the graph's definitions
 - [ ] Reference window: more lines above and below, coloured, ⌘-click inside, o; Show in diff switches view and selects the line
-- [ ] Esc clears a line selection before zooming out
+- [~] Esc clears a line selection before zooming out
 
 ## Comments (§6)
 - [x] GitHub threads under their lines, Markdown, avatars, time
@@ -244,7 +244,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Overview, core story with the focused step's code, page
 - [x] Arrow keys; f hides the rail
 - [x] Folding of long child lists; rail scrolls to the current row
-- [ ] Arrows with nowhere to go do nothing
+- [~] Arrows with nowhere to go do nothing
 - [ ] The story scrolls to the step you are on, and to the top for another core
 - [ ] Relies-on and affects fold separately, each with its own "+N more"
 - [ ] High-risk dot and band · why on a row; the End page in the reading pane; your own key in the hint
@@ -253,8 +253,8 @@ something this list missed; a line is never reworded to pass.
 - [x] Overview cards; ring with neighbours, focus card, orbit
 - [~] Connectors and edge labels; slide on focus change (the slide is not built)
 - [x] Click neighbour, orbit dot, focus card
-- [ ] Arrows: with no edge that way, the first page a dependency level over; ↑ ↓ among pages at the same level; a dead end does nothing
-- [ ] At the overview the arrows move between cores' core changes and stop at the ends
+- [x] Arrows: with no edge that way, the first page a dependency level over; ↑ ↓ among pages at the same level; a dead end does nothing
+- [x] At the overview the arrows move between cores' core changes and stop at the ends
 - [ ] High-risk dot on neighbour cards; titles on the orbit's dots and the planets
 
 ## Other (§8)

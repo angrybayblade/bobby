@@ -36,7 +36,7 @@ actions!(
         Next, Prev, Left, Right, Up, Down, Back, Forth, NextCore, PrevCore, Entry, NextUnreviewed, NextFlagged, NextUnresolved, ZoomIn, ZoomOut,
         Fill, Fit, FullScreen, Expand, NextView, PrevView, ViewConversation, ViewMap, ViewLens, ViewOutline, ViewFlow, ViewDiff, Layout, Files, Tests,
         Generated, Untouched, Comments, Reviewed, Unmark, Flag, LineDown, LineUp, LineDownMore, LineUpMore, Comment, Note, NotesDialog, ParkThought,
-        Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome, SwitchTree, AskClaude, ClaudeReview
+        Submit, OpenSettings, Help, Palette, CanvasIn, CanvasOut, CanvasFrame, GoHome, SwitchTree, AskClaude, ClaudeReview, TreeUp, TreeDown
     ]
 );
 
@@ -683,14 +683,40 @@ impl ReviewView {
         let by = if dx != 0 { dx } else { dy };
         match view.as_str() {
             "diff" if level < 2 => {
-                if !self.diff.update(cx, |diff, cx| diff.move_file(dx, dy, cx)) {
-                    self.review.update(cx, |r, cx| r.step(by, cx));
-                }
+                // With no file that way, an arrow does nothing.
+                self.diff.update(cx, |diff, cx| diff.move_file(dx, dy, cx));
             }
-            "outline" | "lens" | "flow" => {
+            // Lens: ← → a dependency level over (along an edge, else the first page there); ↑ ↓ among the pages at
+            // the same level; past the core change's own level, the next core. At the overview, core to core.
+            "lens" => {
                 let target = {
                     let r = self.review.read(cx);
-                    let Some(placed) = r.get(&r.focus) else { return self.review.update(cx, |r, cx| r.step(by, cx)) };
+                    match r.get(&r.focus) {
+                        None => r.core_over(by),
+                        Some(_) if level == 0 => r.core_over(by),
+                        Some(placed) => {
+                            let (levels, order) = (r.core_levels(placed.ci), r.core_placements(&r.graph.cores[placed.ci]).map(|pl| pl.id.clone()).filter(|id| r.walk_pos(id).is_some()).collect::<Vec<_>>());
+                            let here = levels.get(&r.focus).copied().unwrap_or(0);
+                            if dx != 0 {
+                                let (up, down) = r.neighbours(&r.focus);
+                                let along = if dx > 0 { down.first().map(|e| r.canonical(&e.to)) } else { up.first().map(|e| r.canonical(&e.from)) };
+                                along.or_else(|| order.iter().find(|id| levels.get(*id) == Some(&(here + dx))).cloned())
+                            } else {
+                                let same: Vec<&String> = order.iter().filter(|id| levels.get(*id) == Some(&here)).collect();
+                                let at = same.iter().position(|id| **id == r.focus).map(|at| at as i32 + dy);
+                                at.filter(|at| *at >= 0).and_then(|at| same.get(at as usize)).map(|id| (*id).clone()).or_else(|| (here == 0).then(|| r.core_over(dy)).flatten())
+                            }
+                        }
+                    }
+                };
+                if let Some(pid) = target {
+                    self.review.update(cx, |r, cx| r.set_focus(&pid, None, cx));
+                }
+            }
+            "outline" | "flow" => {
+                let target = {
+                    let r = self.review.read(cx);
+                    let Some(placed) = r.get(&r.focus) else { return };
                     if level == 0 && view != "outline" {
                         None
                     } else if view == "outline" {
@@ -723,13 +749,19 @@ impl ReviewView {
                         let level = r.level.max(1);
                         r.set_focus(&pid, Some(level), cx)
                     }),
-                    // The overview's arrows go from core to core; anywhere else with nowhere to go, along the walk.
-                    None if level == 0 => self.review.update(cx, |r, cx| r.step_core(by, cx)),
-                    None => self.review.update(cx, |r, cx| r.step(by, cx)),
+                    None if level == 0 && view == "flow" => self.review.update(cx, |r, cx| r.step_core(by, cx)),
+                    // With nowhere to go that way, an arrow does nothing.
+                    None => {}
                 }
             }
             _ => self.review.update(cx, |r, cx| r.step(by, cx)),
         }
+    }
+
+    /// Whether shift-← → go through where you've been: on Diff's canvas.
+    fn trailed(&self, cx: &App) -> bool {
+        let review = self.review.read(cx);
+        review.view == "diff" && review.level < 2
     }
 
     /// Shift-← and shift-→: back to where you were, and forth again.
@@ -750,7 +782,8 @@ impl ReviewView {
                 self.tracing = true;
                 self.review.update(cx, |r, cx| r.set_focus(&pid, None, cx));
             }
-            None => self.arrow(if back { -1 } else { 1 }, 0, cx),
+            // Nowhere you've been that way: nothing.
+            None => {}
         }
     }
 
@@ -1382,8 +1415,11 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &Right, window, cx| if this.review.read(cx).view == "map" { this.map.update(cx, |m, cx| m.slide(1., window, cx)) } else { this.arrow(1, 0, cx) }))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.arrow(0, -1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.arrow(0, 1, cx)))
-            .on_action(cx.listener(|this, _: &Back, _, cx| this.trace(true, cx)))
-            .on_action(cx.listener(|this, _: &Forth, _, cx| this.trace(false, cx)))
+            // Back and forth through where you've been is Diff's own; elsewhere they're the plain arrows.
+            .on_action(cx.listener(|this, _: &Back, window, cx| if this.trailed(cx) { this.trace(true, cx) } else { window.dispatch_action(Box::new(Left), cx) }))
+            .on_action(cx.listener(|this, _: &Forth, window, cx| if this.trailed(cx) { this.trace(false, cx) } else { window.dispatch_action(Box::new(Right), cx) }))
+            .on_action(cx.listener(|this, _: &TreeUp, _, cx| this.arrow(0, -1, cx)))
+            .on_action(cx.listener(|this, _: &TreeDown, _, cx| this.arrow(0, 1, cx)))
             .on_action(cx.listener(|this, _: &NextCore, _, cx| this.review.update(cx, |r, cx| r.step_core(1, cx))))
             .on_action(cx.listener(|this, _: &PrevCore, _, cx| this.review.update(cx, |r, cx| r.step_core(-1, cx))))
             .on_action(cx.listener(|this, _: &Entry, _, cx| {
@@ -1429,6 +1465,12 @@ impl Render for ReviewView {
                 }
                 if this.review.read(cx).view == "map" {
                     return this.map.update(cx, |m, cx| m.to_layer(m.layer.saturating_sub(1), cx));
+                }
+                // Then it lets go of the lines you'd selected.
+                if let Some(pane) = this.pane(cx) {
+                    if pane.read(cx).diff.read(cx).selected_lines().is_some() {
+                        return pane.update(cx, |pane, cx| pane.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx)));
+                    }
                 }
                 // Esc leaves a fill first: back to what you had before it.
                 let left = match this.review.read(cx).view.as_str() {
