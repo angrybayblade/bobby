@@ -782,15 +782,20 @@ impl CodePane {
             if !seen_files.insert(section.path.as_str()) {
                 continue;
             }
-            let outdated: Vec<_> = review.graph.outdated.iter().filter(|o| o.path == section.path).collect();
+            let outdated: Vec<_> = review.graph.outdated.iter().filter(|o| o.path == section.path && !(o.resolved && review.setting("resolved", "collapsed") == "hidden")).collect();
             if !outdated.is_empty() {
                 add(format!("outdated:{}", file.path()), None, Some(file.path().clone()), Card::Outdated(outdated.len(), outdated.iter().filter(|o| o.resolved).count()));
             }
         }
         // What's on a whole file sits under the file's first section here, not whichever the map gives first.
         let first_of = |path: &str| self.diff.read(cx).files().iter().map(|f| f.path().clone()).find(|key| self.sections.get(key).is_some_and(|s| s.path == path));
+        let hide_resolved = review.setting("resolved", "collapsed") == "hidden";
         for thread in review.threads() {
             let root = thread[0];
+            // Only what's still open, when resolved threads are set to hidden.
+            if hide_resolved && thread.iter().any(|c| c.resolved) {
+                continue;
+            }
             let open = self.folds.get(&root.id).copied().unwrap_or(!self.quiet && !thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
             let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
             let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), confirm: self.confirm.clone(), full: self.full.clone() };

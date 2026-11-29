@@ -263,7 +263,7 @@ impl DiffCanvas {
             framed: false,
             zoom_want: (1., 0.),
             rems: HashMap::new(),
-            engaged: true,
+            engaged: false,
             drag: None,
             before_fit: None,
             before_page: None,
@@ -576,14 +576,12 @@ impl DiffCanvas {
         let (sw, sh) = self.stage_size();
         let (file, c) = (&self.files[f], self.aim());
         let (x, y, w, h) = (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, file.h * c.s);
-        let mut to = c;
-        if x < 0. || x + w > sw {
-            to.tx = (sw - w) / 2. - file.x * c.s;
+        // At the overview a file wholly in sight stays where it is; at a core the camera centres the one you're on.
+        if self.review.read(cx).level == 0 && x >= 0. && y >= 0. && x + w <= sw && y + h <= sh {
+            return;
         }
-        if y < 0. || y + h > sh {
-            to.ty = if h <= sh - 2. * FRAME_PAD { (sh - h) / 2. - file.y * c.s } else { FRAME_PAD - file.y * c.s };
-        }
-        self.go(to, true, cx);
+        let ty = if h <= sh - 2. * FRAME_PAD { (sh - h) / 2. - file.y * c.s } else { FRAME_PAD - file.y * c.s };
+        self.go(Camera { s: c.s, tx: (sw - w) / 2. - file.x * c.s, ty }, true, cx);
     }
 
     /// Scrolls the focus's viewer to it, and every viewer an edge reaches to the section it reaches.
@@ -666,10 +664,8 @@ impl DiffCanvas {
         let review = self.review.read(cx);
         let pid = self.files[f].sections.iter().find(|pid| !review.is_reviewed(pid)).or(self.files[f].sections.first()).cloned();
         if let Some(pid) = pid {
-            self.review.update(cx, |r, cx| {
-                let level = r.level.max(1);
-                r.set_focus(&pid, Some(level), cx)
-            });
+            // At the level you're at: the overview stays the overview.
+            self.review.update(cx, |r, cx| r.set_focus(&pid, None, cx));
         }
         true
     }
@@ -682,6 +678,11 @@ impl DiffCanvas {
     /// Fit: the file you're on as wide as it goes, its top at the top. Again, back to where the camera was.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.frame_as(Framing::Fit, cx)
+    }
+
+    /// Fits the file you're on, whatever came before: a double click on it in the file tree.
+    pub fn fit_now(&mut self, cx: &mut Context<Self>) {
+        self.reframe(Framing::Fit, true, cx)
     }
 
     /// Leaves a fill, if the file you're on fills the stage; answers whether it did.
@@ -917,9 +918,10 @@ impl DiffCanvas {
             .overflow_hidden()
             .child(content);
         if !active {
-            // A viewer you're not in is one thing to click: the click takes you into it. The wheel over it moves
-            // the canvas, as over the background.
+            // A viewer you're not in is one thing to click: the click takes you into it, at the level you're at;
+            // a double click opens its details. The wheel over it moves the canvas, as over the background.
             let model = self.review.clone();
+            let here = Some(f) == self.active(cx);
             frame = frame.child(
                 div()
                     .id(("enter", f))
@@ -927,14 +929,18 @@ impl DiffCanvas {
                     .inset_0()
                     .occlude()
                     .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        if let Some(pid) = &first {
-                            model.update(cx, |r, cx| {
-                                let level = r.level.max(1);
-                                r.set_focus(pid, Some(level), cx)
-                            });
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.engaged = true;
+                        cx.notify();
+                        let details = event.click_count() >= 2;
+                        // The file the focus is already in: you're back in it, where you were.
+                        if here && !details {
+                            return;
                         }
-                    })
+                        if let Some(pid) = &first {
+                            model.update(cx, |r, cx| if here { r.set_level(2, cx) } else { r.set_focus(pid, details.then_some(2), cx) });
+                        }
+                    }))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| this.wheel(event, window, cx)))
                     .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| this.zoom_at(1. + event.delta, event.position, cx))),
             );
@@ -1214,7 +1220,7 @@ impl Render for DiffCanvas {
                 })
                 .collect(),
         );
-        let edges = Edges { places, pairs: self.pairs.clone(), at: self.at.clone(), active: active.filter(|_| level < 2), background: level != 2 && !self.engaged };
+        let edges = Edges { places, pairs: self.pairs.clone(), at: self.at.clone(), active: active.filter(|_| level < 2), background: level != 2 && !self.engaged && self.review.read(cx).setting("edges", "all") != "focus" };
         let labels: Rc<RefCell<Vec<(Point<Pixels>, String)>>> = Default::default();
         let this = cx.entity();
         let (stroke, painted) = (cx.theme().muted_foreground, labels.clone());

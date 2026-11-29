@@ -161,7 +161,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Undo after deleting a draft or note
 - [x] New-comment toast
 - [ ] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
-- [ ] The Resolved threads setting (hidden)
+- [~] The Resolved threads setting (hidden)
 - [ ] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
 - [ ] Drafts and private notes collapse: one, a file's, the PR's
 - [ ] Private notes float beside the line, with their range; an unfinished one says so
@@ -191,19 +191,19 @@ something this list missed; a line is never reworded to pass.
 - [x] History trail persisted per PR
 - [x] Camera glides
 - [ ] Every viewer's header works: Mark viewed, layout, comments, note, details, and dragging it
-- [ ] A click on a viewer or an arrow at the overview keeps the level, and only pans if the file is off stage
-- [ ] A click into a viewer engages it whatever the focus was, on the section showing there, without scrolling it
-- [ ] Double-click a viewer's header for details
+- [x] A click on a viewer or an arrow at the overview keeps the level, and only pans if the file is off stage
+- [~] A click into a viewer engages it whatever the focus was, on the section showing there, without scrolling it
+- [~] Double-click a viewer's header for details
 - [ ] Details has the file's header: path, band, +/−, Mark viewed, layout, comments, note, back to all files
 - [ ] Details' rails list what every section in view relies on and affects, across cores, and follow your reading
-- [ ] At the core level the camera centres the file on each move
+- [~] At the core level the camera centres the file on each move
 - [ ] While you are in a file, unrelated viewers show only their title bar; related means reached from the sections in view
-- [ ] The Diff edges setting (focused only)
+- [~] The Diff edges setting (focused only)
 - [ ] Shift-← → step back a file, to the section you were reading; nothing when the trail is empty
-- [ ] The canvas opens with no file engaged
+- [x] The canvas opens with no file engaged
 - [ ] A section already in view is not scrolled again; a revisited one opens where you left it
 - [ ] Hover text on faint edges; a renamed file's old path
-- [ ] A double-click in the file tree always fits the file
+- [~] A double-click in the file tree always fits the file
 - [ ] A viewer grows for a composer and the camera keeps it on stage; viewers re-measure for code size, font and spacing
 - [ ] Arrows pick the nearest linked file by distance both ways; ↑ ↓ keep the layout's column after a drag
 

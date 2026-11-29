@@ -1271,7 +1271,7 @@ impl ReviewView {
                         // A double click fits the file to the stage, in Diff; elsewhere it opens its page.
                         if event.click_count() >= 2 {
                             let diff = this.review.read(cx).view == "diff" && this.review.read(cx).level < 2;
-                            return if diff { this.diff.update(cx, |diff, cx| diff.fit(cx)) } else { this.review.update(cx, |r, cx| r.set_level(2, cx)) };
+                            return if diff { this.diff.update(cx, |diff, cx| diff.fit_now(cx)) } else { this.review.update(cx, |r, cx| r.set_level(2, cx)) };
                         }
                         this.review.update(cx, |r, cx| {
                             let pages = r.file_pages(&open_path);

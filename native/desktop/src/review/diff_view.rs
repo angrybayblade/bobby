@@ -52,6 +52,11 @@ impl DiffView {
         self.canvas.update(cx, |canvas, cx| canvas.leave_fill(cx))
     }
 
+    /// Fits the file you're on, whatever came before.
+    pub fn fit_now(&mut self, cx: &mut Context<Self>) {
+        self.canvas.update(cx, |canvas, cx| canvas.fit_now(cx));
+    }
+
     pub fn fill(&mut self, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, cx| canvas.fill(cx));
     }
