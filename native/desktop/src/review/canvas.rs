@@ -735,11 +735,11 @@ impl DiffCanvas {
         let rem = if !self.zooming {
             exact
         } else {
-            // And of the files on stage, the one you're in takes its new size at once and one other a frame, each
-            // in its turn: a step that resized them all at once was a frame three or four times too long.
+            // And of the files on stage, one a frame takes its new size: the one you're in every other frame, the
+            // rest in turn between. A step that resized them all at once was a frame three or four times too long.
             let stepped = window_rem() * 2f32.powf(((text.log2() * 16.) + 0.001).floor() / 16.);
             match self.rems.get(&f).copied().filter(|was| with_code && *was != stepped) {
-                Some(was) if !active && self.resized >= 1 => {
+                Some(was) if self.resized >= 1 => {
                     self.waiting = true;
                     was
                 }
@@ -747,7 +747,7 @@ impl DiffCanvas {
             }
         };
         if with_code && self.rems.insert(f, rem) != Some(rem) {
-            self.resized += usize::from(!active);
+            self.resized += 1;
             crate::frames::tally(if self.zooming { "text resized (stepped)" } else { "text resized (exact)" });
         }
         let content = Scaled { rem: px(rem), child: v_flex().size_full().child(header).child(body).into_any_element() };
@@ -1071,7 +1071,10 @@ impl Render for DiffCanvas {
         // What a frame gives only some of the files, it gives in turn: a different one first each frame.
         self.turn = self.turn.wrapping_add(1);
         let n = visible.len().max(1);
-        let order: Vec<usize> = (0..visible.len()).map(|i| (i + self.turn) % n).collect();
+        let mut order: Vec<usize> = (0..visible.len()).map(|i| (i + self.turn / 2) % n).collect();
+        if self.turn % 2 == 0 {
+            order.sort_by_key(|&i| Some(visible[i]) != active);
+        }
         let mut drawn: Vec<Option<AnyElement>> = visible.iter().map(|_| None).collect();
         for i in order {
             let f = visible[i];
