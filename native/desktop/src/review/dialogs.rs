@@ -585,7 +585,6 @@ enum Run {
     View(&'static str),
     Level(u8),
     Setting(&'static str, &'static str),
-    Dialog(&'static str),
     /// One of the actions keys are bound to, by its id.
     Action(&'static str),
     Home,
@@ -842,16 +841,6 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                     }
                     Run::Home => {
                         bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
-                    }
-                    Run::Dialog(which) => {
-                        let review = review.clone();
-                        window.defer(cx, move |window, cx| match which {
-                            "submit" => Submit::open(review, window, cx),
-                            "notes" => Notes::open(review, window, cx),
-                            "park" => Park::open(review, window, cx),
-                            "settings" => Settings::open(review, window, cx),
-                            _ => open_help(review, window, cx),
-                        });
                     }
                 }
             }))

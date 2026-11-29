@@ -429,6 +429,11 @@ impl Review {
         self.ix.walk.iter().filter(|pid| self.node_of(pid).is_some_and(|n| n.path() == path)).cloned().collect()
     }
 
+    /// The walk's pages, without the one after the last.
+    pub fn walk_pages(&self) -> impl Iterator<Item = &String> {
+        self.ix.walk.iter().filter(|p| p.as_str() != DONE)
+    }
+
     /// The walk's files, in the walk's order.
     pub fn walk_files(&self) -> Vec<String> {
         let mut seen = HashSet::new();

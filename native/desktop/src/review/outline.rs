@@ -1,7 +1,7 @@
 //! Outline: the change tree on the left, a reading pane on the right (native/WEBAPP.md §4.4).
 use super::code::{glyph, CodePane};
 use crate::api::{Band, GNode, BANDS};
-use crate::model::{Changed, Review, DONE, LOW};
+use crate::model::{Changed, Review, LOW};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -371,7 +371,7 @@ impl Render for OutlineView {
         let theme = cx.theme();
         let core = review.get(&review.focus).map(|p| p.ci);
         let pane = match (review.level, core) {
-            (2, _) if review.focus != DONE => div().size_full().child(super::code::kept(&self.page)).into_any_element(),
+            (2, _) => div().size_full().child(super::code::kept(&self.page)).into_any_element(),
             (1, Some(ci)) => div().id("story").size_full().overflow_y_scrollbar().child(self.story(ci, cx)).into_any_element(),
             _ => div().id("overview").size_full().overflow_y_scrollbar().child(self.overview(cx)).into_any_element(),
         };

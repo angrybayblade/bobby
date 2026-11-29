@@ -724,6 +724,38 @@ impl CodePane {
         cx.notify();
     }
 
+    /// The page after the last: how the walk stands, and what you flagged to come back to.
+    fn done_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (l, review) = (crate::ui::look(cx), self.review.read(cx));
+        let progress = review.progress();
+        let (done, total) = (progress.done, progress.total);
+        let key = |id: &str| super::keys::cap(&review.settings, id);
+        let (title, said) = if total == 0 {
+            ("Nothing to walk", "No pages to review here: the PR has no changes Bobby can show, or the Tests and Unchanged switches in the top bar hide them all.".to_string())
+        } else if done == total {
+            let drafts = review.state.comments.len();
+            ("All reviewed ✓", format!("{drafts} draft comment{}. Press {} to submit your review.", if drafts == 1 { "" } else { "s" }, key("submit")))
+        } else {
+            ("End of the walk", format!("{} page{} still unreviewed. Press {} to jump to the next one.", total - done, if total - done == 1 { "" } else { "s" }, key("nextUnreviewed")))
+        };
+        let flagged: Vec<(String, String)> = review.walk_pages().filter(|p| review.is_flagged(p)).map(|p| (p.clone(), review.get(p).map_or_else(|| "Low-signal changes".to_string(), |x| x.pl.title.clone()))).collect();
+        let model = self.review.clone();
+        v_flex()
+            .size_full()
+            .items_center()
+            .pt(relative(0.12))
+            .gap_3()
+            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().max_w(px(520.)).text_center().text_color(l.muted).font_family(l.prose.clone()).child(said))
+            .when(!flagged.is_empty(), |page| {
+                page.child(div().pt_6().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(l.muted).child("FLAGGED FOR A SECOND LOOK")).children(flagged.into_iter().map(|(pid, title)| {
+                    let model = model.clone();
+                    div().id(SharedString::from(format!("flagged:{pid}"))).cursor_pointer().child(crate::ui::pill(title, false, &l)).on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_focus(&pid, None, cx)))
+                }))
+            })
+            .into_any_element()
+    }
+
     /// A click on a line's code: selects it; with shift, from the line selected to it; on the one line already
     /// selected, opens the composer for what it last wrote.
     fn click_line(&mut self, at: &DiffLinePosition, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1584,6 +1616,9 @@ pub fn kept(pane: &Entity<CodePane>) -> impl IntoElement {
 
 impl Render for CodePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pids.len() == 1 && self.pids[0] == crate::model::DONE {
+            return self.done_page(cx);
+        }
         self.keep_follows(window, cx);
         // Where the body is this frame: laid out before the headings in it, which then say where they are.
         let (drawn, me) = (self.drawn.clone(), cx.entity_id());
@@ -1810,6 +1845,7 @@ impl CodePane {
                     .border_color(if current { l.signal } else { l.bg.opacity(0.) })
                     .on_click(move |_, _, cx| focus_review.update(cx, |r, cx| r.set_focus(&focus_pid, None, cx)))
                     .child(crate::ui::glyph(band.unwrap_or(Band::Core), change, &l))
+                    .when(placed.is_some_and(|p| p.pl.risk.as_deref() == Some("high")), |head| head.child(div().id(SharedString::from(format!("risk:{}", section.key))).flex_none().size(rems(0.45)).rounded_full().bg(l.risk).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("High risk").build(window, cx))))
                     .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else if reviewed { l.faint } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))
                     .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().overflow_hidden().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).into_any_element() })
                     .children(band.filter(|_| !in_file).map(|b| div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.line).text_size(rems(0.62)).text_color(l.muted).child(b.label().to_uppercase())))
