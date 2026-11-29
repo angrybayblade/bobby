@@ -87,7 +87,9 @@ impl ConversationView {
             let answer = cx.background_spawn(async move { client.review::<Conversation>(&id, if fresh { "conversation?fresh" } else { "conversation" }) }).await;
             this.update(cx, |this, cx| {
                 match answer {
-                    Ok(data) => {
+                    Ok(mut data) => {
+                        // In the order things happened, whatever order GitHub lists them in.
+                        data.timeline.sort_by(|a, b| a.created_at.cmp(&b.created_at));
                         this.data = Some(data);
                         this.error = None;
                     }
