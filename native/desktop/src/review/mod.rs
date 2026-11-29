@@ -89,6 +89,8 @@ pub struct ReviewView {
     tracing: bool,
     /// Folders of the file tree you've closed.
     closed: std::collections::HashSet<String>,
+    /// The piece of news offered this launch: one a launch, however many are unseen.
+    news: Option<(&'static str, &'static str, &'static str)>,
     /// The unresolved thread `N` last went to: the next press goes on from it.
     last_thread: Option<String>,
     /// The file tree's scroll, and the file it was last brought to.
@@ -289,7 +291,9 @@ impl ReviewView {
             if fresh {
                 window.defer(cx, |window, cx| dialogs::Tour::open(window, cx));
                 let review = review.clone();
-                cx.defer(move |cx| review.update(cx, |r, cx| r.save_settings(json!({ "tour": "seen" }), cx)));
+                // New here: the tour covers what's new, so none of it is news.
+                let news: Vec<&str> = dialogs::NEWS.iter().map(|n| n.0).collect();
+                cx.defer(move |cx| review.update(cx, |r, cx| r.save_settings(json!({ "tour": "seen", "news": news }), cx)));
             } else if returning && act.is_none() && std::env::args().all(|a| a != "--focus") {
                 let review = review.clone();
                 window.defer(cx, move |window, cx| dialogs::open_welcome_back(review, window, cx));
@@ -312,7 +316,8 @@ impl ReviewView {
                 island.update(cx, |_, cx| cx.notify());
             }
         }));
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        let news = dialogs::unseen_news(review.read(cx));
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -1386,7 +1391,7 @@ impl ReviewView {
         h_flex().min_h(px(36.)).flex_none().px(px(20.)).gap(px(18.)).border_t_1().border_color(l.line_soft).text_size(px(12.)).text_color(l.faint).overflow_hidden().children(hints.into_iter().map(|(keys, what)| {
             h_flex().flex_none().gap(px(4.)).children(keys.into_iter().map(|key| kbd(key, &l))).child(div().pl(px(2.)).child(what))
         }))
-        .children(dialogs::unseen_news(review).map(|news| {
+        .children(self.news.filter(|news| dialogs::unseen_news(review).is_some_and(|unseen| unseen.0 == news.0)).map(|news| {
             div().id("news").flex_none().cursor_pointer().child(pill(format!("New · {}", news.1), true, &l)).on_click(cx.listener(move |this, _, window, cx| dialogs::open_news(this.review.clone(), news, window, cx)))
         }))
     }

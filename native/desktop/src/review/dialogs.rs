@@ -110,7 +110,10 @@ impl Render for Submit {
         let (muted, border, danger) = (theme.muted_foreground, theme.border, theme.red);
         let close = || Button::new("close").label("Close").on_click(|_, window, cx| window.close_dialog(cx));
         if let Some(url) = &self.posted {
-            return v_flex().gap_3().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Review posted ✓")).child(div().text_sm().text_color(muted).child(url.clone())).child(h_flex().justify_end().child(close())).into_any_element();
+            return v_flex().gap_3().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Review posted ✓")).child({
+                let link = url.clone();
+                div().id("posted").text_sm().text_color(theme.blue).cursor_pointer().child(url.clone()).on_click(move |_, _, cx| crate::ui::open_url(&link, cx))
+            }).child(h_flex().justify_end().child(close())).into_any_element();
         }
         let drafts: Vec<Comment> = review.ready_drafts().into_iter().cloned().collect();
         let unfinished = review.state.comments.len() - drafts.len();
@@ -228,7 +231,7 @@ impl Render for Notes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.list_hover);
+        let (muted, border, hover, danger) = (theme.muted_foreground, theme.border, theme.list_hover, theme.red);
         let heading = |text: &'static str| div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(text.to_uppercase());
         let mut on_code: Vec<_> = review.state.notes.iter().filter(|n| n.path.is_some()).cloned().collect();
         on_code.sort_by(|a, b| (a.path.clone(), a.line).cmp(&(b.path.clone(), b.line)));
@@ -270,6 +273,13 @@ impl Render for Notes {
                         None => format!("{name} · whole file"),
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(n.body.clone()))
+                    .child({
+                        let (model, id) = (self.review.clone(), n.id.clone());
+                        div().id(SharedString::from(format!("drop:{}", n.id))).flex_none().text_xs().text_color(muted).cursor_pointer().hover(|x| x.text_color(danger)).child("✕").on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            model.update(cx, |r, cx| r.delete_note(&id, cx))
+                        })
+                    })
             })))
             .child(
                 h_flex()
