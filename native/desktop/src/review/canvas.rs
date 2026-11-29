@@ -106,6 +106,8 @@ struct FileBox {
     y: f32,
     w: f32,
     h: f32,
+    /// How tall all its code is, by the same estimate: `h` is no more than a stage shows.
+    full: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -261,7 +263,7 @@ impl DiffCanvas {
             first.insert(&placed.pl.node, pid);
             let path = node.path().to_string();
             let f = *at.entry(path.clone()).or_insert_with(|| {
-                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), mini: Default::default(), x: 0., y: 0., w, h: 0. });
+                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), mini: Default::default(), x: 0., y: 0., w, h: 0., full: 0. });
                 files.len() - 1
             });
             let file = &mut files[f];
@@ -293,6 +295,7 @@ impl DiffCanvas {
         }
         // How tall each wants to be: its lines, and a header and a reason per section. And its code in miniature: a
         // bar per line, for when the letters would be too small to read.
+        let split = review.setting("diffLayout", "split") == "split";
         for file in &mut files {
             let mut rows = 0.;
             let mut mini: Vec<(f32, f32, f32, u8)> = Vec::new();
@@ -308,6 +311,13 @@ impl DiffCanvas {
             for pid in &file.sections {
                 file.tops.push(rows);
                 bar(rows + 30., &"x".repeat(30), 3);
+                // A section that starts folded (untouched code, or a change that only adds or only removes: the
+                // pane's `fold_label`) is its heading alone.
+                let lines = |t: &str| review.hunks_of(pid).iter().flat_map(|h| &h.lines).filter(|l| l.t == t).count();
+                if matches!(review.node_of(pid), Some(GNode::Context { .. })) || (lines("+") > 0) != (lines("-") > 0) {
+                    rows += 34.;
+                    continue;
+                }
                 rows += 84.;
                 match review.node_of(pid) {
                     Some(GNode::Context { snippet, .. }) => {
@@ -319,12 +329,26 @@ impl DiffCanvas {
                     _ => {
                         for hunk in review.hunks_of(pid) {
                             rows += 24.;
+                            // Side by side, lines taken out and the lines put in for them share rows: a run of
+                            // each is as tall as the longer, where inline it's as tall as both.
+                            let (mut out, mut put) = (0u32, 0u32);
                             for line in &hunk.lines {
-                                bar(rows, &line.s, match line.t.as_str() {
+                                let kind = match line.t.as_str() {
                                     "+" => 1,
                                     "-" => 2,
                                     _ => 0,
-                                });
+                                };
+                                let shares = split && kind == 1 && put < out;
+                                match kind {
+                                    1 => put += 1,
+                                    2 if put > 0 => (out, put) = (1, 0),
+                                    2 => out += 1,
+                                    _ => (out, put) = (0, 0),
+                                }
+                                if shares {
+                                    continue;
+                                }
+                                bar(rows, &line.s, kind);
                                 rows += 19.2;
                             }
                         }
@@ -333,6 +357,7 @@ impl DiffCanvas {
             }
             file.mini = std::rc::Rc::new(mini);
             file.h = HEAD + rows.min(cap);
+            file.full = HEAD + rows;
         }
         // Ties between files: every edge whose ends are sections of two different files.
         let section = |pid: &str| review.get(pid).and_then(|p| first.get(p.pl.node.as_str())).map(|c| c.to_string());
@@ -637,7 +662,10 @@ impl DiffCanvas {
     /// Where a file's viewer is on the stage: left, top, width, height.
     fn on_stage(&self, f: usize) -> (f32, f32, f32, f32) {
         let (file, c) = (&self.files[f], self.camera);
-        (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, file.h * c.s)
+        // Past the zoom its text stops growing at, a viewer grows to show more of its file, and no further than
+        // all of it: a short file isn't left with blank space under its code.
+        let h = if c.s > MAX_TEXT { (file.h * c.s).min((file.full * text_step(c.s)).max(file.h * MAX_TEXT)) } else { file.h * c.s };
+        (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, h)
     }
 
     fn viewer(&mut self, f: usize, active: bool, related: bool, cx: &mut Context<Self>) -> AnyElement {
