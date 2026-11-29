@@ -109,6 +109,17 @@ impl Bobby {
                         this.screen = Screen::Ssh { error, body: body_again, title };
                         cx.notify();
                     }
+                    // GitHub isn't set up: back home, with its setup open and why.
+                    Err(OpenError { setup, .. }) if setup.as_deref() == Some("gh") => {
+                        this.go_home(window, cx);
+                        let client = this.client.clone();
+                        cx.spawn_in(window, async move |_, cx| {
+                            let asked = client.clone();
+                            let Ok(status) = cx.background_spawn(async move { asked.global("gh", None) }).await else { return };
+                            cx.update(|window, cx| crate::gh::GhSetup::open(client, status, window, cx)).ok();
+                        })
+                        .detach();
+                    }
                     Err(OpenError { error, .. }) => this.fail(error, cx),
                 }
             })

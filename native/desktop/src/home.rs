@@ -596,7 +596,17 @@ impl Render for HomeView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let rows = this.rows(cx).len();
+                let typing = this.search.read(cx).focus_handle(cx).is_focused(window);
                 match event.keystroke.key.as_str() {
+                    // Out of the search box, back to the lists.
+                    "escape" if typing => this.focus_handle.focus(window, cx),
+                    "j" if !typing && rows > 0 => this.selected = (this.selected + 1).min(rows - 1),
+                    "k" if !typing => this.selected = this.selected.saturating_sub(1),
+                    "enter" if !typing => {
+                        if let Some(at) = this.rows(cx).get(this.selected).copied() {
+                            this.open_row(at, window, cx);
+                        }
+                    }
                     "/" if !this.search.read(cx).focus_handle(cx).is_focused(window) => {
                         this.search.update(cx, |state, cx| state.focus(window, cx));
                         cx.stop_propagation();
@@ -634,7 +644,21 @@ impl Render for HomeView {
                             .children(self.claude.clone().filter(|status| !crate::claude::ready(status) || std::env::var_os("BOBBY_SHOT_GH").is_some()).map(|status| {
                                 Button::new("claude").small().outline().label(crate::claude::offer_label(&status)).on_click(cx.listener(|this, _, window, cx| crate::claude::offer(this.client.clone(), true, window, cx)))
                             }))
-                            .children(release.map(|r| div().px_2().py_0p5().rounded_full().border_1().border_color(border).text_xs().child(format!("Update · {}", r.version)))),
+                            .children(release.map(|r| {
+                                let (tip, url) = (format!("Bobby {} is out. Update with: {}", r.version, r.how.clone().unwrap_or_default()), r.url.clone());
+                                div()
+                                    .id("release")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(border)
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .child(format!("Update · {}", r.version))
+                                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                                    .on_click(move |_, _, cx| crate::ui::open_url(&url, cx))
+                            })),
                     )
                     .child(
                         h_flex()
@@ -649,7 +673,7 @@ impl Render for HomeView {
             )
             .child(div().id("lists").flex_1().min_h_0().w_full().overflow_y_scrollbar().child(list))
             .child(
-                div().w_full().px_6().py_2().border_t_1().border_color(border).text_xs().text_color(muted).child("/ search or paste a link · ↑ ↓ move · enter open · o on GitHub"),
+                div().w_full().px_6().py_2().border_t_1().border_color(border).text_xs().text_color(muted).child("/ search or paste a link · ↑ ↓ or j k move · enter open · o on GitHub · right-click: more"),
             )
             .into_any_element()
     }

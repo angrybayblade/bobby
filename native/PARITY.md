@@ -27,11 +27,11 @@ something this list missed; a line is never reworded to pass.
 - [x] "Open this review?" card for a review never opened
 - [x] Update pill when a release is out
 - [x] Brand logo
-- [ ] Keys: j / k, enter on the selected row, esc leaves the search box, ⇧F10 for the row menu
+- [~] Keys: j / k, enter on the selected row, esc leaves the search box, ⇧F10 for the row menu
 - [ ] No row selected at first; the selection stays while filtering and scrolls into view
 - [ ] A failed open stays on the home page, with the error under the tools
-- [ ] GitHub's setup opens when opening a PR needs it, then the PR opens; the header's button goes once it's set up
-- [ ] The Update pill links to the release, with how to update
+- [~] GitHub's setup opens when opening a PR needs it, then the PR opens; the header's button goes once it's set up
+- [~] The Update pill links to the release, with how to update
 
 ## Shell (§3.2–3.9)
 - [x] Top bar: brand, PR title by kind (PR, commit, range, local)
