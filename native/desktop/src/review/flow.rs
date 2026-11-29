@@ -27,6 +27,8 @@ pub struct FlowView {
     stage: Option<Bounds<Pixels>>,
     /// A drag of the stage: where it started, and the offset then.
     drag: Option<(Point<Pixels>, (f32, f32))>,
+    /// Fill: the page you're on, with its code, takes the whole view, at the core level.
+    filled: bool,
 }
 
 /// A card's place on the canvas, and what it stands for.
@@ -55,6 +57,26 @@ impl FlowView {
         self.page.clone()
     }
 
+    /// Fill, and again to go back. From another level it goes to the core level first.
+    pub fn fill(&mut self, cx: &mut Context<Self>) {
+        if self.review.read(cx).level != 1 {
+            self.filled = true;
+            return self.review.update(cx, |r, cx| r.set_level(1, cx));
+        }
+        self.filled = !self.filled;
+        cx.notify();
+    }
+
+    /// Leaves a fill, if there is one; answers whether there was.
+    pub fn leave_fill(&mut self, cx: &mut Context<Self>) -> bool {
+        let filled = self.filled && self.review.read(cx).level == 1;
+        if filled {
+            self.filled = false;
+            cx.notify();
+        }
+        filled
+    }
+
     pub fn new(review: Entity<Review>, cx: &mut Context<Self>) -> Self {
         let focus = review.read(cx).focus.clone();
         let page = cx.new(|cx| CodePane::new(review.clone(), vec![focus], cx));
@@ -67,9 +89,12 @@ impl FlowView {
             if matches!(change, Changed::Focus | Changed::Graph | Changed::Level) {
                 this.mine = false;
             }
+            if matches!(change, Changed::Level) && review.read(cx).level != 1 {
+                this.filled = false;
+            }
             cx.notify();
         });
-        Self { review, page, expanded: Default::default(), camera: (0., 0., 1.), mine: false, stage: None, drag: None, _subscription: subscription }
+        Self { review, page, expanded: Default::default(), camera: (0., 0., 1.), mine: false, stage: None, drag: None, filled: false, _subscription: subscription }
     }
 
     /// The cards, and the edges between them as pairs of cells (from the left one to the right one).
@@ -388,10 +413,11 @@ impl Render for FlowView {
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
             });
+        let filled = self.filled && paged && level == 1;
         v_flex()
             .size_full()
-            .child(div().w_full().when(!paged, |s| s.flex_1().min_h_0()).when(paged && level == 1, |s| s.h(relative(0.42)).flex_none()).when(paged && level == 2, |s| s.h(px(200.)).flex_none()).child(stage))
-            .when(paged, |view| view.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(super::code::kept(&self.page))))
+            .when(!filled, |view| view.child(div().w_full().when(!paged, |s| s.flex_1().min_h_0()).when(paged && level == 1, |s| s.h(relative(0.42)).flex_none()).when(paged && level == 2, |s| s.h(px(200.)).flex_none()).child(stage)))
+            .when(paged, |view| view.child(div().flex_1().min_h_0().when(!filled, |code| code.border_t_1()).border_color(border).child(super::code::kept(&self.page))))
     }
 }
 

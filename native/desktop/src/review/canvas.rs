@@ -117,6 +117,14 @@ enum Framing {
     Fit,
 }
 
+/// A fill or fit in place: which, the camera before it and the file that was on, and the file it frames now.
+struct Kept {
+    how: Framing,
+    before: Camera,
+    from: String,
+    on: String,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Camera {
     tx: f32,
@@ -159,8 +167,13 @@ pub struct DiffCanvas {
     engaged: bool,
     /// A drag of the background: where it started, and the camera then.
     drag: Option<(Point<Pixels>, Camera)>,
-    /// The camera before `fit`, to go back to.
-    before_fit: Option<(Framing, Camera)>,
+    /// A fill or fit still in place, and what to go back to.
+    before_fit: Option<Kept>,
+    /// The camera when you left the canvas for a page's details, to come back to; and the level last seen.
+    before_page: Option<Camera>,
+    last_level: u8,
+    /// A fill or fit asked for from the details: done once the canvas is back.
+    then: Option<Framing>,
     /// Counts the camera's moves: none yet means the first frame of a stage, which doesn't glide.
     moves: usize,
     /// How many viewers' code was first drawn this frame, and whether more are waiting their turn: a file's first
@@ -199,15 +212,40 @@ impl DiffCanvas {
                     this.follow(cx);
                 }
                 Changed::Level => {
-                    if review.read(cx).level == 0 {
+                    let level = review.read(cx).level;
+                    if level == 0 {
                         this.engaged = false;
                     }
-                    this.framed = false;
+                    let was = std::mem::replace(&mut this.last_level, level);
+                    match (was, level, this.before_page) {
+                        // Into a page's details: the canvas is kept as you left it.
+                        (0 | 1, 2, _) => this.before_page = Some(this.aim()),
+                        // Back from them: as you left it, unless the file you're on now isn't in sight.
+                        (2, 1, Some(camera)) if this.framed => {
+                            this.before_page = None;
+                            this.glide = None;
+                            this.camera = camera;
+                            if !this.in_sight(cx) {
+                                this.framed = false;
+                            }
+                        }
+                        _ => {
+                            this.before_page = None;
+                            this.framed = false;
+                        }
+                    }
+                    if level < 2 {
+                        if let Some(how) = this.then.take() {
+                            this.framed = true;
+                            this.reframe(how, true, cx);
+                        }
+                    }
                 }
                 _ => {}
             }
             cx.notify();
         });
+        let last_level = review.read(cx).level;
         let mut canvas = Self {
             review,
             files: Vec::new(),
@@ -228,6 +266,9 @@ impl DiffCanvas {
             engaged: true,
             drag: None,
             before_fit: None,
+            before_page: None,
+            last_level,
+            then: None,
             moves: 0,
             glide: None,
             fresh: 0,
@@ -524,8 +565,16 @@ impl DiffCanvas {
     /// After the focus moves: keeps the zoom, and brings the file it moved to on stage if it isn't wholly there.
     fn track(&mut self, cx: &mut Context<Self>) {
         let Some(f) = self.active(cx) else { return };
+        // Still filled: the file you moved to fills the stage the same way.
+        if self.before_fit.as_ref().is_some_and(|k| k.how == Framing::Fill) {
+            let (to, path) = (self.framed_as(Framing::Fill, f), self.files[f].path.clone());
+            if let Some(kept) = &mut self.before_fit {
+                kept.on = path;
+            }
+            return self.go(to, true, cx);
+        }
         let (sw, sh) = self.stage_size();
-        let (file, c) = (&self.files[f], self.camera);
+        let (file, c) = (&self.files[f], self.aim());
         let (x, y, w, h) = (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, file.h * c.s);
         let mut to = c;
         if x < 0. || x + w > sw {
@@ -627,22 +676,81 @@ impl DiffCanvas {
 
     /// Fill: the file you're on across the whole stage, flush with its top-left. Again, back to where you were.
     pub fn fill(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.active(cx) else { return };
-        let (sw, _) = self.stage_size();
-        let file = &self.files[f];
-        let s = sw / file.w;
-        self.reframe(Framing::Fill, Camera { s, tx: -file.x * s, ty: -file.y * s }, cx);
+        self.frame_as(Framing::Fill, cx)
     }
 
-    /// Frames the file one way, or, asked the same way again, goes back to where the camera was before either:
-    /// each key undoes itself, and one pressed after the other frames its own way, not back.
-    fn reframe(&mut self, how: Framing, to: Camera, cx: &mut Context<Self>) {
+    /// Fit: the file you're on as wide as it goes, its top at the top. Again, back to where the camera was.
+    pub fn fit(&mut self, cx: &mut Context<Self>) {
+        self.frame_as(Framing::Fit, cx)
+    }
+
+    /// Leaves a fill, if the file you're on fills the stage; answers whether it did.
+    pub fn leave_fill(&mut self, cx: &mut Context<Self>) -> bool {
+        let filled = self.review.read(cx).level < 2 && self.before_fit.as_ref().is_some_and(|k| k.how == Framing::Fill);
+        if filled {
+            self.reframe(Framing::Fill, false, cx);
+        }
+        filled
+    }
+
+    /// A fill or fit, by its key. From a page's details it goes back to the canvas first, and frames it there.
+    fn frame_as(&mut self, how: Framing, cx: &mut Context<Self>) {
+        if self.review.read(cx).level == 2 {
+            self.then = Some(how);
+            return self.review.update(cx, |r, cx| r.set_level(1, cx));
+        }
+        self.reframe(how, false, cx)
+    }
+
+    /// Where the camera is, or is gliding to.
+    fn aim(&self) -> Camera {
+        self.glide.map_or(self.camera, |(_, to, _)| to)
+    }
+
+    /// Whether the middle of the file you're on is on the stage.
+    fn in_sight(&self, cx: &App) -> bool {
+        let Some(f) = self.active(cx) else { return false };
+        let ((sw, sh), file, c) = (self.stage_size(), &self.files[f], self.camera);
+        let (x, y) = ((file.x + file.w / 2.) * c.s + c.tx, (file.y + file.h.min(400.) / 2.) * c.s + c.ty);
+        x > 0. && x < sw && y > 0. && y < sh
+    }
+
+    /// The camera that frames a file one way.
+    fn framed_as(&self, how: Framing, f: usize) -> Camera {
+        let ((sw, _), file) = (self.stage_size(), &self.files[f]);
+        match how {
+            Framing::Fill => {
+                let s = sw / file.w;
+                Camera { s, tx: -file.x * s, ty: -file.y * s }
+            }
+            Framing::Fit => {
+                let s = self.fit_scale(file.w);
+                Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty: FRAME_PAD - file.y * s }
+            }
+        }
+    }
+
+    /// Frames the file you're on one way, or, asked the same way while that still holds, goes back to where the
+    /// camera was before either: each key undoes itself, and one pressed after the other frames its own way.
+    /// Having moved to another file since, back is the zoom you had, on the file you're on now. `force` only frames.
+    fn reframe(&mut self, how: Framing, force: bool, cx: &mut Context<Self>) {
+        let Some(f) = self.active(cx) else { return };
+        let (path, now) = (self.files[f].path.clone(), self.aim());
         match self.before_fit.take() {
-            Some((was, before)) if was == how => self.go(before, true, cx),
-            other => {
-                self.before_fit = Some((how, other.map_or(self.camera, |(_, before)| before)));
+            Some(kept) if kept.how == how && kept.on == path && !force => {
+                if kept.from == path {
+                    return self.go(kept.before, true, cx);
+                }
+                let ((sw, sh), file, s) = (self.stage_size(), &self.files[f], rest(kept.before.s));
+                let ty = if file.h * s <= sh - 2. * FRAME_PAD { (sh - file.h * s) / 2. - file.y * s } else { FRAME_PAD - file.y * s };
+                self.go(Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty }, true, cx);
+            }
+            kept => {
+                // A fit left behind on another file is over: this one starts from where the camera is.
+                let (before, from) = kept.filter(|k| k.on == path || k.how == Framing::Fill).map_or((now, path.clone()), |k| (k.before, k.from));
+                self.before_fit = Some(Kept { how, before, from, on: path });
                 self.engaged = true;
-                self.go(to, true, cx);
+                self.go(self.framed_as(how, f), true, cx);
             }
         }
     }
@@ -656,15 +764,6 @@ impl DiffCanvas {
                 cx.notify();
             }
         }
-    }
-
-    /// Fit: the file you're on as wide as it goes, its top at the top. Again, back to where the camera was.
-    pub fn fit(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.active(cx) else { return };
-        let (sw, _) = self.stage_size();
-        let file = &self.files[f];
-        let s = self.fit_scale(file.w);
-        self.reframe(Framing::Fit, Camera { s, tx: (sw - file.w * s) / 2. - file.x * s, ty: FRAME_PAD - file.y * s }, cx);
     }
 
     /// Where a file's viewer is on the stage: left, top, width, height.

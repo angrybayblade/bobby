@@ -15,6 +15,8 @@ const CARD_PAGED: f32 = 38.;
 pub struct LensView {
     review: Entity<Review>,
     page: Entity<CodePane>,
+    /// Fill: the page you're on takes the whole view, at the core level, where it shows its code.
+    filled: bool,
     _subscription: Subscription,
 }
 
@@ -22,6 +24,26 @@ impl LensView {
     /// The focused page's code.
     pub fn pane(&self) -> Entity<CodePane> {
         self.page.clone()
+    }
+
+    /// Fill, and again to go back. From another level it goes to the core level first.
+    pub fn fill(&mut self, cx: &mut Context<Self>) {
+        if self.review.read(cx).level != 1 {
+            self.filled = true;
+            return self.review.update(cx, |r, cx| r.set_level(1, cx));
+        }
+        self.filled = !self.filled;
+        cx.notify();
+    }
+
+    /// Leaves a fill, if there is one; answers whether there was.
+    pub fn leave_fill(&mut self, cx: &mut Context<Self>) -> bool {
+        let filled = self.filled && self.review.read(cx).level == 1;
+        if filled {
+            self.filled = false;
+            cx.notify();
+        }
+        filled
     }
 
     pub fn new(review: Entity<Review>, cx: &mut Context<Self>) -> Self {
@@ -32,9 +54,12 @@ impl LensView {
                 let focus = review.read(cx).focus.clone();
                 this.page.update(cx, |page, cx| page.set_pages(vec![focus], cx));
             }
+            if matches!(change, Changed::Level) && review.read(cx).level != 1 {
+                this.filled = false;
+            }
             cx.notify();
         });
-        Self { review, page, _subscription: subscription }
+        Self { review, page, filled: false, _subscription: subscription }
     }
 
     /// The overview: what the PR does, and a card per core.
@@ -214,6 +239,9 @@ impl Render for LensView {
                     )
                     .when(!paged, |card| card.child(div().flex_1().min_h_0().border_t_1().border_color(border).child(super::code::kept(&self.page)))),
             );
+        if self.filled && !paged {
+            return h_flex().size_full().p_3().child(centre).into_any_element();
+        }
         // Connectors: from each card on the left into the focus card, and out of it to each on the right.
         let valid = |edges: &[&GEdge], upstream: bool| edges.iter().filter(|e| review.get(if upstream { &e.from } else { &e.to }).is_some()).count();
         let (ups, downs) = (valid(&up, true), valid(&down, false));

@@ -47,6 +47,11 @@ impl DiffView {
         self.canvas.update(cx, |canvas, cx| canvas.move_file(dx, dy, cx))
     }
 
+    /// Leaves a fill, if there is one; answers whether there was.
+    pub fn leave_fill(&mut self, cx: &mut Context<Self>) -> bool {
+        self.canvas.update(cx, |canvas, cx| canvas.leave_fill(cx))
+    }
+
     pub fn fill(&mut self, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, cx| canvas.fill(cx));
     }

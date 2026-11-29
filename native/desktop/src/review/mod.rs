@@ -1370,33 +1370,34 @@ impl Render for ReviewView {
                 if this.review.read(cx).view == "map" {
                     return this.map.update(cx, |m, cx| m.to_layer(m.layer.saturating_sub(1), cx));
                 }
-                // Esc leaves a filled reading pane first.
-                if this.outline.read(cx).filled && this.review.read(cx).view == "outline" {
-                    return this.outline.update(cx, |outline, cx| {
-                        outline.filled = false;
+                // Esc leaves a fill first: back to what you had before it.
+                let left = match this.review.read(cx).view.as_str() {
+                    "diff" => this.diff.update(cx, |diff, cx| diff.leave_fill(cx)),
+                    "lens" => this.lens.update(cx, |lens, cx| lens.leave_fill(cx)),
+                    "flow" => this.flow.update(cx, |flow, cx| flow.leave_fill(cx)),
+                    "outline" => this.outline.update(cx, |outline, cx| {
                         cx.notify();
-                    });
+                        std::mem::take(&mut outline.filled)
+                    }),
+                    _ => false,
+                };
+                if left {
+                    return;
                 }
                 this.review.update(cx, |r, cx| r.set_level(r.level.saturating_sub(1), cx))
             }))
             .on_action(cx.listener(|this, _: &Fill, _, cx| match this.review.read(cx).view.as_str() {
-                "diff" => {
-                    if this.review.read(cx).level == 2 {
-                        this.review.update(cx, |r, cx| r.set_level(1, cx));
-                    }
-                    this.diff.update(cx, |diff, cx| diff.fill(cx))
-                }
+                "diff" => this.diff.update(cx, |diff, cx| diff.fill(cx)),
                 "outline" => this.outline.update(cx, |outline, cx| {
                     outline.filled = !outline.filled;
                     cx.notify();
                 }),
-                _ => this.review.update(cx, |r, cx| r.set_level(if r.level == 2 { 1 } else { 2 }, cx)),
+                "lens" => this.lens.update(cx, |lens, cx| lens.fill(cx)),
+                "flow" => this.flow.update(cx, |flow, cx| flow.fill(cx)),
+                _ => {}
             }))
             .on_action(cx.listener(|this, _: &Fit, _, cx| {
                 if this.review.read(cx).view == "diff" {
-                    if this.review.read(cx).level == 2 {
-                        this.review.update(cx, |r, cx| r.set_level(1, cx));
-                    }
                     this.diff.update(cx, |diff, cx| diff.fit(cx))
                 }
             }))
