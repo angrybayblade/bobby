@@ -151,7 +151,9 @@ pub struct MapView {
     framed: String,
     stage: Option<Bounds<Pixels>>,
     drag: Option<(Point<Pixels>, (f32, f32))>,
-    dragged: bool,
+    dragged: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The view the review was last seen in: coming to the map reads it again.
+    seen_view: String,
     /// Drawings by map, layer and side, laid out once.
     drawings: HashMap<String, Rc<Drawing>>,
     /// Bumped by each load, so only the latest goes on polling.
@@ -170,9 +172,23 @@ impl MapView {
                 this.t = value.clamp(0., 1.);
                 cx.notify();
             }),
-            cx.observe(&review, |_, _, cx| cx.notify()),
+            // Coming to the map from another view reads it again (it may have been drawn, or gone stale, since)
+            // and starts at its first layer, fitted.
+            cx.observe(&review, |this: &mut Self, review, cx| {
+                let view = review.read(cx).view.clone();
+                if view != this.seen_view {
+                    this.seen_view = view.clone();
+                    if view == "map" && this.data.is_some() {
+                        this.layer = 0;
+                        this.mine = false;
+                        this.framed.clear();
+                        this.load(cx);
+                    }
+                }
+                cx.notify()
+            }),
         ];
-        let mut view = Self { review, data: None, layer: 0, t: 1., slider, camera: (0., 0., 1.), want: 1., mine: false, framed: String::new(), stage: None, drag: None, dragged: false, drawings: HashMap::new(), loads: 0, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, layer: 0, t: 1., slider, camera: (0., 0., 1.), want: 1., mine: false, framed: String::new(), stage: None, drag: None, dragged: Default::default(), seen_view: String::new(), drawings: HashMap::new(), loads: 0, _subscriptions: subscriptions };
         view.load(cx);
         view
     }
@@ -504,7 +520,7 @@ impl MapView {
                 _ => None,
             };
             let tip = [n.note.clone().unwrap_or_default(), if n.code.is_some() { "Click to open its code".into() } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-            let code = n.code.clone();
+            let (code, dragged) = (n.code.clone(), self.dragged.clone());
             let review = review.clone();
             let outcome = n.kind == "outcome";
             let store = n.kind == "store";
@@ -549,6 +565,10 @@ impl MapView {
                 .when(o > 0.5 && code.is_some(), |b| b.cursor_pointer().hover(|b| b.border_color(l.muted)))
                 .when(!tip.is_empty(), |b| b.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
                 .on_click(move |_, window, cx| {
+                    // Not the end of a pan, nor a part the slider has faded out.
+                    if dragged.get() || o <= 0.5 {
+                        return;
+                    }
                     if let Some((side, path, from, to)) = code.as_deref().and_then(super::dialogs::parse_ref) {
                         super::dialogs::open_ref(review.clone(), path, side == "base", from, to, window, cx);
                     }
@@ -678,7 +698,7 @@ impl Render for MapView {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| {
                 this.drag = Some((event.position, (this.camera.0, this.camera.1)));
-                this.dragged = false;
+                this.dragged.set(false);
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let Some((start, (x, y))) = this.drag else { return };
@@ -687,8 +707,8 @@ impl Render for MapView {
                     return;
                 }
                 let (dx, dy) = (f32::from(event.position.x - start.x), f32::from(event.position.y - start.y));
-                if this.dragged || dx.abs() > 4. || dy.abs() > 4. {
-                    this.dragged = true;
+                if this.dragged.get() || dx.abs() > 4. || dy.abs() > 4. {
+                    this.dragged.set(true);
                     this.camera = (x + dx, y + dy, this.camera.2);
                     this.mine = true;
                     cx.notify();

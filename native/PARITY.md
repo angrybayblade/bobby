@@ -297,8 +297,8 @@ something this list missed; a line is never reworded to pass.
 - [x] Map zooms (native: in steps of about 1.5%); a part opens its code; crumbs, layer meter, slider; ← → enter esc
 - [~] Map's banners (redrawing, failed, stale) and Redraw
 - [x] Map in the view switcher, Ctrl+2, the tour and the help sheet
-- [ ] Map: opening the view reads the map again and starts at layer 1, after, fitted
-- [ ] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
+- [~] Map: opening the view reads the map again and starts at layer 1, after, fitted
+- [~] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
 - [ ] Map: the drawing card's clock ticks each second
 - [ ] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
 - [ ] The answered notice holds off only when the thread is open and in sight, and counts its time while the app is in front
