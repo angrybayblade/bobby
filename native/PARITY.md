@@ -66,7 +66,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Comments pill in the top bar: the count, and a click opens or collapses them all
 - [~] The PR title links to GitHub; a range reads `#N · title`
 - [~] The file tree opens the folder you are in and scrolls to the current file; folders close by their whole path
-- [ ] File rows: the level by distance within the core, faint from another core; files by name; the total count
+- [~] File rows: the level by distance within the core, faint from another core; files by name; the total count
 - [~] Rabbit-hole and drift prompts with their buttons (flag and move on, keep going, park it)
 - [ ] Welcome back after 8 minutes away by any input, with what came before; the break reminder counts active minutes and stays
 - [~] A lost server is said once; a review closed on the server reopens

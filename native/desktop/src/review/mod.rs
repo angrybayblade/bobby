@@ -100,6 +100,9 @@ pub struct ReviewView {
     tree_at: std::cell::RefCell<String>,
     /// The tree's rows as last drawn, by id, to find one's place.
     tree_rows: std::cell::RefCell<Vec<SharedString>>,
+    /// How far each page of the core you're in is from its core change, for the tree's level tags: worked out
+    /// once each time the tree is drawn.
+    tree_levels: std::cell::RefCell<std::collections::HashMap<String, i32>>,
     /// The file tree, kept between frames: it's drawn again when this view changes, not when the canvas moves.
     tree: Entity<crate::ui::Island<Self>>,
     /// The bar on top and the keys along the bottom, kept the same way.
@@ -332,7 +335,7 @@ impl ReviewView {
         }));
         let news = dialogs::unseen_news(review.read(cx));
         let seen_view = review.read(cx).view.clone();
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -1178,6 +1181,10 @@ impl ReviewView {
         }
         let mut rows: Vec<AnyElement> = Vec::new();
         self.tree_rows.borrow_mut().clear();
+        *self.tree_levels.borrow_mut() = {
+            let review = self.review.read(cx);
+            review.get(&review.focus).map(|p| review.core_levels(p.ci)).unwrap_or_default()
+        };
         self.folder_rows(&root, 0, "", &mut rows, &l, cx);
         // The file you're on, in sight: when you move to another.
         let current = {
@@ -1271,7 +1278,12 @@ impl ReviewView {
             let core = pages.iter().any(|p| review.get(p).is_some_and(|x| x.pl.band == Band::Core));
             let change = pages.iter().any(|p| review.node_of(p).is_some_and(GNode::is_change));
             // How far the file is from the core changes: the band of its most central page, as a level.
-            let level = pages.iter().filter_map(|p| review.get(p)).filter(|p| here_core.is_none_or(|ci| p.ci == ci) || true).map(|p| p.pl.band.index() as i32 - 2).min_by_key(|l| l.abs()).unwrap_or(0);
+            // Within the core you're in when the file is in it (its repeats there count); else by its own core, faint.
+            let levels = self.tree_levels.borrow();
+            let path_of = |pid: &str| review.node_of(pid).map(|n| n.path().to_string());
+            let in_core = here_core.map(|ci| review.core_placements(&review.graph.cores[ci]).filter(|pl| path_of(&pl.id).as_deref() == Some(path.as_str())).filter_map(|pl| levels.get(&pl.id).copied()).min_by_key(|l| (l.abs(), -*l))).unwrap_or(None);
+            let other = in_core.is_none();
+            let level = in_core.unwrap_or_else(|| pages.iter().filter_map(|p| review.get(p)).map(|p| p.pl.band.index() as i32 - 2).min_by_key(|l| l.abs()).unwrap_or(0));
             let (mut added, mut removed) = (0, 0);
             for pid in &pages {
                 let (a, d) = review.stat(pid);
@@ -1313,7 +1325,7 @@ impl ReviewView {
                     }))
                     .child(glyph(if core { Band::Core } else { Band::UpChanged }, change, l))
                     .child(div().flex_1().min_w_0().truncate().when(read, |n| n.text_color(l.faint)).child(name.clone()))
-                    .child(div().flex_none().px(px(3.)).rounded(px(2.)).border_1().border_color(l.line).text_size(px(10.)).text_color(l.muted).child(format!("L{level}")))
+                    .child(div().id(SharedString::from(format!("level:{path}"))).flex_none().px(px(3.)).rounded(px(2.)).border_1().border_color(l.line).text_size(px(10.)).text_color(if other { l.faint } else { l.muted }).when(other, |tag| tag.opacity(0.6)).child(format!("L{level}")).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if other { "Its level in another core: it isn't part of the one you're in" } else { "How far it is from this core's change: 0 the change, + what it affects, − what it relies on" }).build(window, cx)))
                     .when(talk > 0, |row| row.child(div().flex_none().text_size(px(11.)).text_color(l.muted).child(format!("◂ {talk}"))))
                     .when(change, |row| row.child(h_flex().flex_none().gap(px(5.)).child(div().text_color(l.ok).child(format!("+{added}"))).child(div().text_color(l.risk).child(format!("−{removed}")))))
                     .child(
