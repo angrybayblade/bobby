@@ -119,6 +119,8 @@ enum Step {
     Bench(&'static str),
     /// Nothing, for a while: for what's saved a moment after the last thing done.
     Wait,
+    /// Nothing at all for two seconds, not even a frame.
+    Idle,
     /// A click with the right button, and a double click.
     RightClick(Point<Pixels>),
     DoubleClick(Point<Pixels>),
@@ -146,6 +148,8 @@ fn steps(script: &'static str) -> Vec<Step> {
                 Some(Step::Bench(what))
             } else if word == "wait" {
                 Some(Step::Wait)
+            } else if word == "idle" {
+                Some(Step::Idle)
             } else if let Some(xy) = word.strip_prefix("rclick:") {
                 Some(Step::RightClick(at(xy).0))
             } else if let Some(xy) = word.strip_prefix("dblclick:") {
@@ -191,6 +195,11 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                 bench(window, what, cx).await;
                 continue;
             }
+            if let Step::Idle = step {
+                // Two seconds with nothing drawn, as a window left alone: what the next frame costs after it.
+                cx.background_executor().timer(std::time::Duration::from_millis(2000)).await;
+                continue;
+            }
             cx.update_window(window, move |_, window, cx| match step {
                 Step::Bench(_) => {}
                 Step::Key(keystroke) => {
@@ -213,7 +222,7 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                         window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }), cx);
                     }
                 }
-                Step::Wait => {}
+                Step::Wait | Step::Idle => {}
                 Step::Drag(from, to) => {
                     let modifiers = Modifiers::default();
                     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: from, pressed_button: None, modifiers }), cx);
