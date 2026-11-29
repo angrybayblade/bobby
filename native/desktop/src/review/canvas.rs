@@ -731,20 +731,16 @@ impl DiffCanvas {
         // again line by line, three times what a frame of the same code costs otherwise, so a moving zoom pays that
         // once in four frames or so. When it stops, the text is the zoom's size exactly.
         let text = s.min(MAX_TEXT);
-        let exact = window_rem() * text;
-        let rem = if !self.zooming {
-            exact
-        } else {
-            // And of the files on stage, one a frame takes its new size: the one you're in every other frame, the
-            // rest in turn between. A step that resized them all at once was a frame three or four times too long.
-            let stepped = window_rem() * 2f32.powf(((text.log2() * 16.) + 0.001).floor() / 16.);
-            match self.rems.get(&f).copied().filter(|was| with_code && *was != stepped) {
-                Some(was) if self.resized >= 1 => {
-                    self.waiting = true;
-                    was
-                }
-                _ => stepped,
+        // While it moves, the size wanted is a step's; when it has stopped, the zoom's own. Either way, of the files
+        // on stage one a frame takes a new size: the one you're in every other frame, the rest in turn between.
+        // A frame that resized them all at once, as the first after a pinch did, was three or four times too long.
+        let wanted = window_rem() * if self.zooming { 2f32.powf(((text.log2() * 16.) + 0.001).floor() / 16.) } else { text };
+        let rem = match self.rems.get(&f).copied().filter(|was| with_code && *was != wanted) {
+            Some(was) if self.resized >= 1 => {
+                self.waiting = true;
+                was
             }
+            _ => wanted,
         };
         if with_code && self.rems.insert(f, rem) != Some(rem) {
             self.resized += 1;
