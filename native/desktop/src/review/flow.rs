@@ -103,28 +103,33 @@ impl FlowView {
         let (mut cells, mut edges) = (Vec::new(), Vec::new());
         let here = review.get(&review.focus).map(|p| p.ci);
         let cores: Vec<usize> = (0..review.graph.cores.len()).filter(|ci| review.core_progress(*ci).1 > 0).collect();
-        match here.filter(|_| review.level > 0) {
-            // Overview: the PR, and a card per core.
-            None => {
-                cells.push(Cell { x: PAD, y: PAD, w: 300., h: 96., kind: CellKind::Pr });
-                let x = PAD + 300. + GUTTER;
-                // Many cores read better by where they are: a card per module, of the cores whose changes are in it.
-                let concerns = concerns(review, &cores);
-                if concerns.len() < cores.len() && cores.len() > 6 {
-                    for (row, (name, members)) in concerns.into_iter().enumerate() {
-                        edges.push((0, cells.len(), false));
-                        cells.push(Cell { x, y: PAD + row as f32 * (64. + GAP), w: 320., h: 64., kind: CellKind::Concern(name, members) });
-                    }
-                } else {
-                    for (row, ci) in cores.iter().enumerate() {
-                        edges.push((0, cells.len(), false));
-                        cells.push(Cell { x, y: PAD + row as f32 * (58. + GAP), w: 300., h: 58., kind: CellKind::Core(*ci) });
-                    }
-                }
-                if !review.graph.low_signal.is_empty() {
-                    cells.push(Cell { x: PAD, y: PAD + 96. + 80., w: 260., h: 38., kind: CellKind::Low });
-                }
+        // The map: the PR, and a card per core. It stays on the canvas at every level, to step across from.
+        cells.push(Cell { x: PAD, y: PAD, w: 300., h: 96., kind: CellKind::Pr });
+        let x = PAD + 300. + GUTTER;
+        // Many cores read better by where they are: a card per module, of the cores whose changes are in it.
+        let concerns = concerns(review, &cores);
+        if concerns.len() < cores.len() && cores.len() > 6 {
+            for (row, (name, members)) in concerns.into_iter().enumerate() {
+                edges.push((0, cells.len(), false));
+                cells.push(Cell { x, y: PAD + row as f32 * (64. + GAP), w: 320., h: 64., kind: CellKind::Concern(name, members) });
             }
+        } else {
+            for (row, ci) in cores.iter().enumerate() {
+                edges.push((0, cells.len(), false));
+                cells.push(Cell { x, y: PAD + row as f32 * (58. + GAP), w: 300., h: 58., kind: CellKind::Core(*ci) });
+            }
+        }
+        if !review.graph.low_signal.is_empty() {
+            cells.push(Cell { x: PAD, y: PAD + 96. + 80., w: 260., h: 38., kind: CellKind::Low });
+        }
+        // The open core's tree goes to the right of the map, tied to its card there.
+        let (over, from) = (x + 320. + GUTTER, cells.iter().position(|c| match &c.kind {
+            CellKind::Core(ci) => Some(*ci) == here,
+            CellKind::Concern(_, members) => here.is_some_and(|ci| members.contains(&ci)),
+            _ => false,
+        }));
+        match here.filter(|_| review.level > 0) {
+            None => {}
             // A core: its tree, what it relies on to the left of its core changes, what it affects to the right.
             Some(ci) => {
                 let tree = tree_of(review, ci);
@@ -160,7 +165,7 @@ impl FlowView {
                             if let Some(from) = cell_of.get(&parent) {
                                 edges.push((*from, cells.len(), false));
                             }
-                            cells.push(Cell { x: PAD + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: 230., h: 34., kind: CellKind::More(n, tree[parent].0.clone()) });
+                            cells.push(Cell { x: over + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: 230., h: 34., kind: CellKind::More(n, tree[parent].0.clone()) });
                         }
                         continue;
                     }
@@ -173,7 +178,11 @@ impl FlowView {
                     // The card you're on and the ones an edge away say more; the rest are a title.
                     let canon = review.canonical(pid);
                     let h = if canon == review.focus || near.contains(&canon) { CARD.1 } else { 38. };
-                    cells.push(Cell { x: PAD + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: CARD.0, h, kind: CellKind::Page(pid.clone()) });
+                    cells.push(Cell { x: over + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: CARD.0, h, kind: CellKind::Page(pid.clone()) });
+                    // The tree's first card is where the map's card for this core leads.
+                    if let (None, Some(from), true) = (parent, from, cell_of.is_empty()) {
+                        edges.push((from, cell, false));
+                    }
                     if let Some(parent) = parent {
                         let hot = review.focus == review.canonical(pid) || matches!(&cells[parent].kind, CellKind::Page(p) if review.canonical(p) == review.focus);
                         edges.push(if cells[parent].x < cells[cell].x { (parent, cell, hot) } else { (cell, parent, hot) });
@@ -276,7 +285,8 @@ impl FlowView {
                 base.when(current, |card| card.border_2().border_color(accent).shadow_md())
                     .when(placed.pl.band == Band::Core && !current, |card| card.border_color(accent.opacity(0.45)))
                     .when(reviewed && !current, |card| card.opacity(0.5))
-                    .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_focus(&target, None, cx)))
+                    // The card you're on opens a level further; another becomes the one you're on.
+                    .on_click(move |_, _, cx| model.update(cx, |r, cx| if current { r.set_level((r.level + 1).min(2), cx) } else { r.set_focus(&target, None, cx) }))
                     .child(
                         h_flex()
                             .gap_1p5()
@@ -341,7 +351,15 @@ impl Render for FlowView {
                     (PAD - x0 * s, (sh - (y1 - y0) * s) / 2. - y0 * s, s)
                 }
                 (1, focus) => {
-                    let s = ((sw - 40.) / width).min((sh - 40.) / height).clamp(0.45, 1.);
+                    // The open core's tree, with the map to its left as far as it fits.
+                    let left = cells.iter().filter(|c| matches!(c.kind, CellKind::Page(_) | CellKind::More(..))).map(|c| c.x).fold(f32::MAX, f32::min);
+                    let whole = ((sw - 40.) / width).min((sh - 40.) / height).clamp(0.45, 1.);
+                    let (s, tx) = if left < f32::MAX && width * whole > sw {
+                        let s = ((sw - 40.) / (width - left + PAD)).min((sh - 40.) / height).clamp(0.45, 1.);
+                        (s, (PAD - left) * s)
+                    } else {
+                        (whole, 0.)
+                    };
                     let mut ty = 0.;
                     // The card you're on, in sight.
                     if let Some(f) = focus {
@@ -350,7 +368,7 @@ impl Render for FlowView {
                             ty = sh / 2. - (cells[f].y + cells[f].h / 2.) * s;
                         }
                     }
-                    (0., ty, s)
+                    (tx, ty, s)
                 }
                 _ => (0., 0., ((sw - 80.) / width).clamp(0.4, 1.5)),
             };
