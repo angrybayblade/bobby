@@ -102,6 +102,8 @@ pub struct Review {
     pub since: Option<Since>,
     /// The other reviews you've opened, for the palette.
     pub recents: Vec<Recent>,
+    /// The status poll last went unanswered: said once.
+    lost: bool,
     /// The language servers, as the server last said they stand.
     pub servers: Vec<Value>,
     /// The language servers' definitions, read once a server finishes after the graph was: they stand in for the
@@ -205,6 +207,7 @@ impl Review {
             commits: Vec::new(),
             since: None,
             recents: Vec::new(),
+            lost: false,
             servers: session.servers,
             definitions: None,
             pointed: cx.new(|_| Pointed::default()),
@@ -504,7 +507,23 @@ impl Review {
     /// Marks a page reviewed or flagged, or (`None`) unmarks it.
     pub fn mark(&mut self, pid: &str, mark: Option<&str>, cx: &mut Context<Self>) {
         let keys = self.mark_keys(pid);
+        // GitHub's Viewed box follows the file: ticked when its last page is read, cleared when one no longer is.
+        let path = self.node_of(pid).map(|n| n.path().to_string());
+        let was = path.as_ref().map(|path| self.is_file_read(path));
         self.mark_all(keys, mark, cx);
+        if let (Some(path), Some(was)) = (path, was) {
+            let now = self.is_file_read(&path);
+            if now != was {
+                self.tell_viewed(&path, now, cx);
+            }
+        }
+    }
+
+    /// Ticks or clears GitHub's Viewed box for a file: on a PR as a whole, and never from a screenshot run.
+    fn tell_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
+        if !self.graph.pr.local() && self.graph.pr.commit.is_none() && !crate::ui::shot() {
+            self.post("viewed", json!({ "path": path, "viewed": viewed }), cx);
+        }
     }
 
     /// Marks every page of a file viewed, or none of them.
@@ -514,9 +533,7 @@ impl Review {
         keys.sort();
         keys.dedup();
         self.mark_all(keys, on.then_some("reviewed"), cx);
-        if !self.graph.pr.local() && self.graph.pr.commit.is_none() {
-            self.post("viewed", json!({ "path": path, "viewed": on }), cx);
-        }
+        self.tell_viewed(path, on, cx);
     }
 
     fn mark_all(&mut self, keys: Vec<String>, mark: Option<&str>, cx: &mut Context<Self>) {
@@ -1359,7 +1376,22 @@ impl Review {
                 let (client, id) = (client.clone(), id.clone());
                 cx.background_spawn(async move { client.review::<Status>(&id, "status") }).await
             };
-            let Ok(status) = status else { continue };
+            // The server didn't answer: said once, until it does again.
+            let status = match status {
+                Ok(status) => {
+                    this.update(cx, |this, _| this.lost = false).ok();
+                    status
+                }
+                Err(error) => {
+                    this.update(cx, |this, cx| {
+                        if !std::mem::replace(&mut this.lost, true) {
+                            cx.emit(Changed::Toast(format!("Bobby's server isn't answering: {error}")));
+                        }
+                    })
+                    .ok();
+                    continue;
+                }
+            };
             // Claude's review: its findings fetched again when a review lands.
             let reload = this
                 .update(cx, |this, cx| {

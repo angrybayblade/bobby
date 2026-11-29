@@ -69,7 +69,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] File rows: the level by distance within the core, faint from another core; files by name; the total count
 - [ ] Rabbit-hole and drift prompts with their buttons (flag and move on, keep going, park it)
 - [ ] Welcome back after 8 minutes away by any input, with what came before; the break reminder counts active minutes and stays
-- [ ] A lost server is said once; a review closed on the server reopens
+- [~] A lost server is said once; a review closed on the server reopens
 - [ ] Refresh keeps your place: the graph swaps under you
 - [ ] Opening another review from a review stays put until it is ready, and says so if it fails
 - [ ] The tour as callouts on the page, with your keys; what's new one chip a launch, with its actions
@@ -162,7 +162,7 @@ something this list missed; a line is never reworded to pass.
 - [x] New-comment toast
 - [~] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
 - [~] The Resolved threads setting (hidden)
-- [ ] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
+- [~] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
 - [ ] Drafts and private notes collapse: one, a file's, the PR's
 - [ ] Private notes float beside the line, with their range; an unfinished one says so
 - [~] A save that fails keeps what you typed, and says posting or saving meanwhile
