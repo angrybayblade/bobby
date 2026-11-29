@@ -59,6 +59,19 @@ impl Element for Scaled {
     }
 }
 
+/// The size code is drawn at for a zoom: one of 16 to a doubling, at or under the zoom's own, and no larger than
+/// `MAX_TEXT` allows. Text at a size it wasn't at last frame is shaped again line by line, and at a size it has
+/// never been at its letters are drawn from nothing: with a few sizes, each is paid for once.
+fn text_step(zoom: f32) -> f32 {
+    2f32.powf(((zoom.min(MAX_TEXT).max(0.01).log2() * 16.) + 0.001).floor() / 16.)
+}
+
+/// The zoom the camera rests at for one it was left at: the step its text is drawn at, so text and frame agree.
+/// Past `MAX_TEXT` the text doesn't grow, and any zoom will do.
+fn rest(zoom: f32) -> f32 {
+    if zoom >= MAX_TEXT { zoom } else { text_step(zoom) }
+}
+
 /// A length the zoom scales: `x` pixels at a zoom of one.
 fn r(x: f32) -> Rems {
     rems(x / 16.)
@@ -119,10 +132,10 @@ pub struct DiffCanvas {
     built_for: Size<Pixels>,
     /// Whether the camera has been set for what's shown: false after a rebuild, a level change, a new stage.
     framed: bool,
-    /// The zoom last frame, when it last changed, and whether it's on the move: changing frame after frame, as in
-    /// a pinch or a glide. A moment after it stops, the canvas is drawn once more, exactly.
-    zoom_seen: (f32, Option<std::time::Instant>),
-    zooming: bool,
+    /// The zoom last frame, and the point of the stage it was last zoomed about. A moment after the zoom stops,
+    /// the camera comes to rest on a step about that point (`settle`).
+    zoom_seen: f32,
+    zoom_about: Option<(f32, f32)>,
     settle: Option<Task<()>>,
     /// The text size each file was last drawn at, for the frames log's count of the frames that changed it.
     rems: HashMap<usize, f32>,
@@ -194,8 +207,8 @@ impl DiffCanvas {
             stage: None,
             built_for: size(px(1440.), px(900.)),
             framed: false,
-            zoom_seen: (0., None),
-            zooming: false,
+            zoom_seen: 0.,
+            zoom_about: None,
             settle: None,
             rems: HashMap::new(),
             engaged: true,
@@ -399,6 +412,8 @@ impl DiffCanvas {
     fn go(&mut self, to: Camera, glide: bool, cx: &mut Context<Self>) {
         self.moves += 1;
         let from = self.camera;
+        // Wherever it's sent, it rests on a step, about the middle of the stage.
+        let to = self.rested(to, None);
         if !glide || self.review.read(cx).setting("motion", "system") == "off" || from == to {
             self.camera = to;
             self.glide = None;
@@ -406,6 +421,17 @@ impl DiffCanvas {
             self.glide = Some((from, to, std::time::Instant::now()));
         }
         cx.notify();
+    }
+
+    /// A camera at the zoom it would rest at, the point `about` (or the middle of the stage) kept where it is.
+    fn rested(&self, camera: Camera, about: Option<(f32, f32)>) -> Camera {
+        let s = rest(camera.s);
+        if s == camera.s {
+            return camera;
+        }
+        let (sw, sh) = self.stage_size();
+        let ((x, y), k) = (about.unwrap_or((sw / 2., sh / 2.)), s / camera.s);
+        Camera { s, tx: x - (x - camera.tx) * k, ty: y - (y - camera.ty) * k }
     }
 
     /// Where a glide has got to, if one is under way; and whether it has further to go.
@@ -512,6 +538,7 @@ impl DiffCanvas {
         let k = s / self.camera.s;
         self.glide = None;
         self.camera = Camera { s, tx: px_ - (px_ - self.camera.tx) * k, ty: py - (py - self.camera.ty) * k };
+        self.zoom_about = Some((px_, py));
         self.before_fit = None;
         cx.notify();
     }
@@ -720,15 +747,11 @@ impl DiffCanvas {
                 .into_any_element()
             }
         };
-        // Past 1.1× the viewer grows and its text doesn't: more of the file, not bigger letters.
-        // While the zoom is on the move the text's size goes in steps, 16 to a doubling and never over the zoom's
-        // own, and the viewer's frame follows the zoom exactly: text at a size it wasn't at last frame is shaped
-        // again line by line, three times what a frame of the same code costs otherwise, so a moving zoom pays that
-        // once in four frames or so. When it stops, the text is the zoom's size exactly.
-        let text = s.min(MAX_TEXT);
-        let rem = window_rem() * if self.zooming { 2f32.powf(((text.log2() * 16.) + 0.001).floor() / 16.) } else { text };
+        // Past 1.1× the viewer grows and its text doesn't: more of the file, not bigger letters. Under it the text
+        // goes in steps as the viewer's frame follows the zoom exactly; the camera rests on a step, where they agree.
+        let rem = window_rem() * text_step(s);
         if crate::frames::on() && self.rems.insert(f, rem) != Some(rem) && with_code {
-            crate::frames::tally(if self.zooming { "text resized (stepped)" } else { "text resized (exact)" });
+            crate::frames::tally("text resized");
         }
         let content = Scaled { rem: px(rem), child: v_flex().size_full().child(header).child(body).into_any_element() };
         let mut frame = div()
@@ -773,25 +796,23 @@ impl DiffCanvas {
         frame.into_any_element()
     }
 
-    /// Notes a zoom on the move (see `viewer`): two changes within 60 ms of each other start it, and 130 ms without
-    /// one ends it, with a frame drawn exactly. One change alone, a key's step, is drawn exactly at once.
+    /// When the zoom has stopped changing for 130 ms, off a step: the camera glides the little way to the step its
+    /// text is already drawn at, about the point last zoomed about.
     fn watch_zoom(&mut self, cx: &mut Context<Self>) {
-        let now = std::time::Instant::now();
-        let (seen, at) = self.zoom_seen;
-        if seen == self.camera.s {
+        if self.zoom_seen == self.camera.s {
             return;
         }
-        let moving = at.is_some_and(|at| now.duration_since(at) < std::time::Duration::from_millis(60));
-        self.zoom_seen = (self.camera.s, Some(now));
-        if !moving {
+        self.zoom_seen = self.camera.s;
+        if self.glide.is_some() || rest(self.camera.s) == self.camera.s {
             return;
         }
-        self.zooming = true;
         self.settle = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(130)).await;
             this.update(cx, |this, cx| {
-                this.zooming = false;
-                cx.notify();
+                if this.glide.is_none() {
+                    let to = this.rested(this.camera, this.zoom_about);
+                    this.go(to, true, cx);
+                }
             })
             .ok();
         }));
