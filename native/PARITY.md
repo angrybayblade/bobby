@@ -132,8 +132,8 @@ something this list missed; a line is never reworded to pass.
 - [ ] Inspector is a window with a trail: opens at once, ⌘-click inside goes deeper, esc steps back
 - [ ] Inspector shows the types / imports badge, GitHub ↗, line numbers, coloured code up to 300 lines, and why a name was not found
 - [ ] Uses grouped in the diff / in the PR / elsewhere, with filters, call and import, the code in place, and keys
-- [ ] A click on a line's code selects it; a second opens the composer with the kind last used; shift-click extends
-- [ ] [ ] { } step through every row on screen, across hunks and sides, from the first in view
+- [~] A click on a line's code selects it; a second opens the composer with the kind last used; shift-click extends
+- [~] [ ] { } step through every row on screen, across hunks and sides, from the first in view
 - [ ] More above / below on each hunk, 12 lines a click; e adds 10 around every hunk; an untouched page shows its line ± 6
 - [ ] High-risk badge on a page and dot on a section
 - [ ] The end-of-walk page: all reviewed, what is left, what you flagged
@@ -160,7 +160,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Pending-review comments tagged, no footer
 - [x] Undo after deleting a draft or note
 - [x] New-comment toast
-- [ ] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
+- [~] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
 - [~] The Resolved threads setting (hidden)
 - [ ] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
 - [ ] Drafts and private notes collapse: one, a file's, the PR's

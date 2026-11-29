@@ -89,6 +89,8 @@ pub struct ReviewView {
     tracing: bool,
     /// Folders of the file tree you've closed.
     closed: std::collections::HashSet<String>,
+    /// The unresolved thread `N` last went to: the next press goes on from it.
+    last_thread: Option<String>,
     /// The file tree's scroll, and the file it was last brought to.
     tree_scroll: ScrollHandle,
     tree_at: std::cell::RefCell<String>,
@@ -308,7 +310,7 @@ impl ReviewView {
                 island.update(cx, |_, cx| cx.notify());
             }
         }));
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -790,19 +792,26 @@ impl ReviewView {
     fn next_unresolved(&mut self, cx: &mut Context<Self>) {
         let target = {
             let r = self.review.read(cx);
-            let mut open: Vec<(usize, u32, String)> = r
+            let mut open: Vec<(usize, u32, String, String)> = r
                 .threads()
                 .iter()
                 .map(|t| t[0])
                 .filter(|c| !c.resolved && !c.pending && !c.file)
-                .filter_map(|c| r.pid_at(&c.path, Some(c.line)).and_then(|pid| r.walk_pos(&pid).map(|at| (at, c.line, c.path.clone()))))
+                .filter_map(|c| r.pid_at(&c.path, Some(c.line)).and_then(|pid| r.walk_pos(&pid).map(|at| (at, c.line, c.path.clone(), c.id.clone()))))
                 .collect();
             open.sort();
+            // Each in turn: the one after the last this went to; else the first from where you are.
+            let last = self.last_thread.as_ref().and_then(|id| open.iter().position(|t| t.3 == *id));
             let here = r.walk_pos(&r.focus).unwrap_or(0);
-            open.iter().find(|t| t.0 > here).or(open.first()).map(|t| (t.2.clone(), t.1))
+            let next = match last {
+                Some(at) => open.get((at + 1) % open.len()),
+                None => open.iter().find(|t| t.0 >= here).or(open.first()),
+            };
+            next.map(|t| (t.2.clone(), t.1, t.3.clone()))
         };
         match target {
-            Some((path, line)) => self.review.update(cx, |r, cx| {
+            Some((path, line, id)) => self.review.update(cx, |r, cx| {
+                self.last_thread = Some(id);
                 if r.view == "conversation" {
                     r.set_view("diff", cx);
                 }

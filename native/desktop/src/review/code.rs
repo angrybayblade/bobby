@@ -113,6 +113,8 @@ pub struct CodePane {
     confirm: Option<String>,
     /// Every thread here folded, whatever the setting says.
     quiet: bool,
+    /// What the composer last wrote here: a second click on a selected line opens it for the same.
+    last_kind: Kind,
     /// Sections you've unfolded yourself: they stay open when the pages are laid out again.
     opened: std::collections::HashSet<SharedString>,
     /// Long comments you've opened in full.
@@ -340,7 +342,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -496,6 +498,7 @@ impl CodePane {
 
     fn compose_with(&mut self, range: &DiffLineRange, kind: Kind, text: String, editing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_draft(cx);
+        self.last_kind = kind;
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder(placeholder(kind)).default_value(text));
         input.update(cx, |state, cx| {
             state.focus(window, cx);
@@ -667,22 +670,78 @@ impl CodePane {
         }
     }
 
-    /// `]` `[` and, growing the selection, `}` `{`: selects the next or previous line of the page.
+    /// `]` `[` and, growing the selection, `}` `{`: selects the next or previous line of the page, through every
+    /// row it shows: across its hunks, and from removed lines to added ones.
     pub fn move_line(&mut self, pid: &str, by: i32, extend: bool, cx: &mut Context<Self>) {
         self.unfold(pid, cx);
         let Some(current) = self.diff.read(cx).selected_lines().or_else(|| self.target(pid, cx)) else { return };
         let fresh = self.diff.read(cx).selected_lines().is_none();
-        let end = if fresh { current.end() as i32 } else { current.end() as i32 + by };
-        let at = DiffLinePosition::new(current.path().clone(), current.end_side(), end.max(1) as usize);
+        // The page's rows in the order they're read: each hunk's lines, a removed one on the old side.
+        let rows: Vec<(DiffSide, usize)> = {
+            let (review, diff) = (self.review.read(cx), self.diff.read(cx));
+            let whole = self.sections.get(current.path()).and_then(|s| self.whole.get(&s.path)).map(|lines| lines.len());
+            let from_hunks = review.hunks_of(pid).into_iter().flat_map(|h| h.lines.iter()).filter_map(|l| if l.t == "-" { l.o.map(|o| (DiffSide::Original, o as usize)) } else { l.n.map(|n| (DiffSide::Modified, n as usize)) });
+            let mut rows: Vec<(DiffSide, usize)> = match whole {
+                // Shown whole, the new file's lines are the rows, with each removed line where its hunk has it.
+                Some(n) => {
+                    let mut all: Vec<(DiffSide, usize)> = (1..=n).map(|line| (DiffSide::Modified, line)).collect();
+                    let mut after = 0;
+                    for (side, line) in from_hunks {
+                        if side == DiffSide::Modified {
+                            after = all.iter().position(|row| *row == (side, line)).map_or(after, |at| at + 1);
+                        } else {
+                            all.insert(after.min(all.len()), (side, line));
+                            after += 1;
+                        }
+                    }
+                    all
+                }
+                None => from_hunks.collect(),
+            };
+            rows.retain(|(side, line)| diff.has_line(&DiffLinePosition::new(current.path().clone(), *side, *line)));
+            rows
+        };
+        let here = rows.iter().position(|row| *row == (current.end_side(), current.end()));
+        let (side, line) = match here {
+            Some(at) if !fresh => match rows.get((at as i32 + by).max(0) as usize) {
+                Some(row) => *row,
+                None => return,
+            },
+            Some(at) => rows[at],
+            // Not one of the page's rows (context opened by hand): the line next to it, on its side.
+            None => (current.end_side(), (current.end() as i32 + if fresh { 0 } else { by }).max(1) as usize),
+        };
+        let at = DiffLinePosition::new(current.path().clone(), side, line);
         if !self.diff.read(cx).has_line(&at) {
             return;
         }
-        let range = if extend && !fresh { DiffLineRange::new(current.path().clone(), current.side(), current.start().min(at.line()), current.start().max(at.line())) } else { DiffLineRange::new(current.path().clone(), current.end_side(), at.line(), at.line()) };
+        // A selection grows along one side: the viewer can't hold lines of both.
+        let range = if extend && !fresh && side == current.side() { DiffLineRange::new(current.path().clone(), side, current.start().min(line), current.start().max(line)) } else { DiffLineRange::new(current.path().clone(), side, line, line) };
         self.diff.update(cx, |diff, cx| {
             diff.set_selected_lines(Some(range), cx);
             diff.scroll_to_line(at, cx);
         });
         cx.notify();
+    }
+
+    /// A click on a line's code: selects it; with shift, from the line selected to it; on the one line already
+    /// selected, opens the composer for what it last wrote.
+    fn click_line(&mut self, at: &DiffLinePosition, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.diff.read(cx).selected_lines();
+        let line = at.line();
+        if let Some(range) = &selected {
+            let same = range.path() == at.path() && range.side() == at.side() && range.end_side() == at.side();
+            if same && !shift && range.start() == line && range.end() == line && self.composer.is_none() {
+                let (range, kind) = (range.clone(), self.last_kind);
+                return self.compose(&range, kind, window, cx);
+            }
+            if same && shift {
+                let grown = DiffLineRange::new(at.path().clone(), at.side(), range.start().min(line), range.end().max(line));
+                return self.diff.update(cx, |diff, cx| diff.set_selected_lines(Some(grown), cx));
+            }
+        }
+        let one = DiffLineRange::new(at.path().clone(), at.side(), line, line);
+        self.diff.update(cx, |diff, cx| diff.set_selected_lines(Some(one), cx));
     }
 
     /// How much has been said in what this shows: GitHub's comments, your drafts, your notes.
@@ -1699,8 +1758,10 @@ impl CodePane {
             })
             // Reading a section makes it the one you're on.
             .on_line_click({
-                let (sections, review) = (self.sections.clone(), self.review.clone());
-                move |position, _, _, cx| {
+                let (sections, review, pane) = (self.sections.clone(), self.review.clone(), cx.weak_entity());
+                move |position, event, window, cx| {
+                    let shift = event.modifiers().shift;
+                    pane.update(cx, |pane, cx| pane.click_line(position, shift, window, cx)).ok();
                     if let Some(pid) = sections.get(position.path()).map(|s| s.pid.clone()) {
                         review.update(cx, |r, cx| {
                             if r.focus != pid {
