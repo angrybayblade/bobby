@@ -128,6 +128,8 @@ pub struct Review {
     pub from_code: bool,
     /// The line a jump landed on (a note, a thread, a use of a name): marked until the focus next moves.
     pub target: Option<(String, u32)>,
+    /// A file whose outdated threads Conversation is to open on: its first unresolved one, brought into view.
+    pub conv_target: Option<String>,
 }
 
 impl EventEmitter<Changed> for Review {}
@@ -220,6 +222,7 @@ impl Review {
             at_entry: false,
             from_code: false,
             target: None,
+            conv_target: None,
         };
         review.claude_ready = review.graph.generator.tree == "claude";
         review.ix = review.index();

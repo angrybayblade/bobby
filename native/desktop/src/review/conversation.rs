@@ -624,6 +624,17 @@ impl Render for ConversationView {
             self.list.splice(0..self.list.item_count(), rows.len());
         }
         self.rows = rows;
+        // Sent here for a file's outdated threads: its first unresolved one, opened and brought into view.
+        if let (Some(path), Some(data)) = (self.review.read(cx).conv_target.clone(), self.data.as_ref()) {
+            let pick = |want_open: bool| self.rows.iter().position(|row| matches!(row, Row::Thread(t) if data.threads[*t].path == path && data.threads[*t].outdated && (!want_open || !data.threads[*t].resolved)));
+            if let Some(at) = pick(true).or_else(|| pick(false)) {
+                if let Row::Thread(t) = &self.rows[at] {
+                    self.folds.insert(data.threads[*t].id.clone(), true);
+                }
+                self.list.scroll_to_reveal_item(at);
+            }
+            self.review.update(cx, |r, _| r.conv_target = None);
+        }
         list(self.list.clone(), cx.processor(|this: &mut Self, ix: usize, _, cx| this.row(ix, cx))).size_full().into_any_element()
     }
 }

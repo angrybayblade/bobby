@@ -1564,7 +1564,16 @@ impl CodePane {
                     .text_sm()
                     .text_color(muted)
                     .cursor_pointer()
-                    .on_click(move |_, _, cx| review.update(cx, |r, cx| r.set_view("conversation", cx)))
+                    .on_click({
+                        // The card is named for its section, `<page>/<path>`: Conversation opens on that file's threads.
+                        let path = id.strip_prefix("outdated:").and_then(|key| key.split_once('/')).map(|(_, path)| path.to_string());
+                        move |_, _, cx| {
+                            review.update(cx, |r, cx| {
+                                r.conv_target = path.clone();
+                                r.set_view("conversation", cx)
+                            })
+                        }
+                    })
                     .child(format!("◌ {n} outdated thread{}{detail} on this file  ·  Open in Conversation →", if *n == 1 { "" } else { "s" }))
                     .into_any_element()
             }
