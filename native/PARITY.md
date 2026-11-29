@@ -108,7 +108,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Shift-← → outside Diff are the view's own ← →
 - [ ] A view's fill, opened folds and camera start afresh each time you come back to it
 - [~] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
-- [ ] A custom key you remove or reset stops working at once
+- [~] A custom key you remove or reset stops working at once
 - [ ] Keys editor: an unbindable key keeps recording; Reset all only when something is changed; ⌫ del tab names; the web's action titles
 - [ ] Keys in the uses list (↑ ↓ j k enter o), the reference window (o) and the commits dialog (↑ ↓, opening on the selected commit)
 
@@ -165,7 +165,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
 - [ ] Drafts and private notes collapse: one, a file's, the PR's
 - [ ] Private notes float beside the line, with their range; an unfinished one says so
-- [ ] A save that fails keeps what you typed, and says posting or saving meanwhile
+- [~] A save that fails keeps what you typed, and says posting or saving meanwhile
 - [ ] Editing a posted comment: ⌘↵ saves, esc cancels; a reply box per thread, and esc in it; the file note's ⌘↵ and esc
 - [ ] A comment's link out to GitHub
 - [ ] GitHub's own rendering of a comment (images, mentions, task lists); Claude's reference links in drafts and notes

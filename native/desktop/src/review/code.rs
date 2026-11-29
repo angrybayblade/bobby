@@ -66,6 +66,8 @@ struct Composer {
 struct Reply {
     root: String,
     input: Entity<TextareaState>,
+    /// Sent, and not yet heard back: it closes when the thread comes back with it, and stays if posting failed.
+    sending: bool,
     _subscription: Subscription,
 }
 
@@ -315,7 +317,17 @@ impl CodePane {
             }
             Changed::Focus | Changed::Level => this.keep_draft(cx),
             Changed::Marks => cx.notify(),
+            // A save that failed: the reply you sent is still yours to send again.
+            Changed::Toast(_) => {
+                if let Some(reply) = this.reply.as_mut() {
+                    reply.sending = false;
+                }
+            }
             Changed::Comments => {
+                // The thread came back with your reply on it.
+                if this.reply.as_ref().is_some_and(|reply| reply.sending) {
+                    this.reply = None;
+                }
                 // A jump to a line (a thread, a finding, an answer) brings it into view here, once.
                 let target = review.read(cx).target.clone();
                 if target != this.scrolled_to {
@@ -635,17 +647,21 @@ impl CodePane {
                 this.send_reply(cx);
             }
         });
-        self.reply = Some(Reply { root, input, _subscription: subscription });
+        self.reply = Some(Reply { root, input, sending: false, _subscription: subscription });
         cx.notify();
     }
 
     fn send_reply(&mut self, cx: &mut Context<Self>) {
-        let Some(reply) = self.reply.take() else { return };
-        cx.notify();
-        let text = reply.input.read(cx).value().trim().to_string();
-        if !text.is_empty() {
-            self.review.update(cx, |review, cx| review.reply(&reply.root, text, cx));
+        let Some(reply) = self.reply.as_mut().filter(|reply| !reply.sending) else { return };
+        let (root, text) = (reply.root.clone(), reply.input.read(cx).value().trim().to_string());
+        // Nothing written: the box closes. Else it stays, with what you wrote, until GitHub has it.
+        if text.is_empty() {
+            self.reply = None;
+        } else {
+            reply.sending = true;
+            self.review.update(cx, |review, cx| review.reply(&root, text, cx));
         }
+        cx.notify();
     }
 
     /// The line a key acts on when none is selected: the page's first changed line, else its own line.

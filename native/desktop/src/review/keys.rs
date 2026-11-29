@@ -182,6 +182,20 @@ pub fn bind(settings: &Value, cx: &mut App) {
     let on = Some("Review && !Input");
     let mut keys: Vec<KeyBinding> = Vec::new();
     let taken: std::collections::HashSet<String> = ACTIONS.iter().flat_map(|a| keys_of(settings, a)).collect();
+    // Every key bound since the app started, yours included: one that no action has any more is bound to nothing.
+    thread_local! {
+        static EVER: std::cell::RefCell<std::collections::BTreeSet<String>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+    }
+    let ever: Vec<String> = EVER.with(|ever| {
+        let mut ever = ever.borrow_mut();
+        ever.extend(taken.iter().cloned());
+        ever.iter().cloned().collect()
+    });
+    for key in ever.iter().filter(|k| !taken.contains(*k) && !ACTIONS.iter().any(|a| a.keys.contains(&k.as_str()))) {
+        if let Ok(binding) = KeyBinding::load(&keystroke_of(key), Box::new(NoAction), on.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into()), false, None, &*cx) {
+            keys.push(binding);
+        }
+    }
     for action in ACTIONS {
         for key in action.keys.iter().filter(|k| !taken.contains(**k)) {
             if let Ok(binding) = KeyBinding::load(&keystroke_of(key), Box::new(NoAction), on.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into()), false, None, &*cx) {
