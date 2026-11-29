@@ -219,7 +219,7 @@ impl ReviewView {
                         review.update(cx, |r, cx| r.set_release(Some(crate::api::Release { version: "9.9.9".into(), url: "https://usebobby.app".into(), how: Some("bobby update".into()) }), cx));
                     })
                     .detach(),
-                _ => dialogs::open_help(window, cx),
+                _ => dialogs::open_help(review.clone(), window, cx),
             });
         }
         // GitHub's CLI, then Claude Code, offered a moment in if either isn't set up.
@@ -279,7 +279,7 @@ impl ReviewView {
             let entry = r.get(&r.focus).filter(|_| r.at_entry).map(|placed| {
                 let core = &r.graph.cores[placed.ci];
                 let deps: usize = crate::api::BANDS.iter().filter(|b| **b != Band::Core).map(|b| core.bands.get(b).map_or(0, Vec::len)).sum();
-                (format!("Core {} of {} · {}", placed.ci + 1, r.graph.cores.len(), core.title), format!("Start here: the core with the least around it ({deps} thing{} it relies on or affects). esc for the overview. {}", if deps == 1 { "" } else { "s" }, core.hook.clone().unwrap_or_default()))
+                (format!("Core {} of {} · {}", placed.ci + 1, r.graph.cores.len(), core.title), format!("Start here: the core with the least around it ({deps} thing{} it relies on or affects). {} for the overview. {}", if deps == 1 { "" } else { "s" }, keys::cap(&r.settings, "zoomOut"), core.hook.clone().unwrap_or_default()))
             });
             let fresh = r.setting("tour", "unseen") != "seen" && std::env::args().all(|a| a != "--shot");
             if fresh {
@@ -334,10 +334,10 @@ impl ReviewView {
         // Gone quiet on a page: a thought worth keeping before it goes?
         if drift {
             self.drifted = focus;
-            return self.say("Spotted a ball?".into(), "Jot where your head is; it'll be waiting when you're back. p parks a thought.".into(), 15, cx);
+            return self.say("Spotted a ball?".into(), format!("Jot where your head is; it'll be waiting when you're back. {} parks a thought.", keys::cap(&self.review.read(cx).settings, "park")), 15, cx);
         }
         if let (true, true, Some(title)) = (rabbit > 0 && self.on_page.1 == rabbit, level >= 1, title) {
-            self.say(format!("{rabbit} minutes on {title}"), "Still the right place to be? You can flag it (x) and come back.".into(), 15, cx);
+            self.say(format!("{rabbit} minutes on {title}"), format!("Still the right place to be? You can flag it ({}) and come back.", keys::cap(&self.review.read(cx).settings, "flag")), 15, cx);
         }
     }
 
@@ -907,7 +907,7 @@ impl ReviewView {
             .child(bar(140., progress.done, progress.total, l.signal))
             .child(div().flex_none().text_size(px(13.)).text_color(l.muted).child(if progress.mins > 0 && progress.done < progress.total { format!("{}/{} · ~{}m", progress.done, progress.total, progress.mins) } else { format!("{}/{}", progress.done, progress.total) }))
             .child(seg("views", views, &l, move |id, _, cx| model.update(cx, |r, cx| r.set_view(id, cx))))
-            .when(drafts > 0, |bar| bar.child(div().id("drafts").cursor_pointer().child(pill(format!("{drafts} draft{} · s", if drafts == 1 { "" } else { "s" }), true, &l)).on_click(cx.listener(|this, _, window, cx| dialogs::Submit::open(this.review.clone(), window, cx)))))
+            .when(drafts > 0, |bar| bar.child(div().id("drafts").cursor_pointer().child(pill(format!("{drafts} draft{} · {}", if drafts == 1 { "" } else { "s" }, keys::cap(&review.settings, "submit")), true, &l)).on_click(cx.listener(|this, _, window, cx| dialogs::Submit::open(this.review.clone(), window, cx)))))
             .when(said > 0, |bar| {
                 let tip = format!("{said} comment{}. {} every comment in the PR", if said == 1 { "" } else { "s" }, if comments_open { "Collapse" } else { "Show" });
                 bar.child(div().id("comments").cursor_pointer().child(pill(format!("◂ {said}"), comments_open, &l)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).on_click(cx.listener(|this, _, _, cx| this.flip("comments", "collapsed", "open", "open", cx))))
@@ -1285,48 +1285,64 @@ impl ReviewView {
         let l = look(cx);
         let review = self.review.read(cx);
         let diff = review.view == "diff";
-        // Each hint: its keys, what they do, and the actions whose use teaches it.
-        let mut hints: Vec<(&[&str], &str, &[&str])> = match review.level {
-            0 => vec![(&["j", "k"], "step", &["next", "prev"]), (&["enter"], "open core", &["zoomIn"]), (&["v"], "switch view", &["nextView"])],
+        // Each hint: the actions it's for, and what they do. Shown in your keys; gone when one of them has none.
+        let mut hints: Vec<(&[&str], &str)> = match review.level {
+            0 => vec![(&["next", "prev"], "step"), (&["zoomIn"], "open core"), (&["nextView"], "switch view")],
             1 => vec![
-                (&["j", "k"], "step", &["next", "prev"]),
-                (&["f"], "focus", &["focus"]),
-                (&["d"], "fit", &["fit"]),
-                (&["g"], "details", &["fullScreen"]),
-                (&["x"], "flag for later", &["flag"]),
-                (&["a"], "looks good →", &["reviewed"]),
-                (&["c"], "comment", &["comment"]),
-                (&["e"], "open / more", &["expand"]),
-                (&["esc"], "overview", &["zoomOut"]),
+                (&["next", "prev"], "step"),
+                (&["focus"], "focus"),
+                (&["fit"], "fit"),
+                (&["fullScreen"], "details"),
+                (&["flag"], "flag for later"),
+                (&["reviewed"], "looks good →"),
+                (&["comment"], "comment"),
+                (&["expand"], "open / more"),
+                (&["zoomOut"], "overview"),
             ],
             _ => vec![
-                (&["j", "k"], "next / back", &["next", "prev"]),
-                (&["g"], "back", &["fullScreen"]),
-                (&["a"], "looks good →", &["reviewed"]),
-                (&["x"], "flag", &["flag"]),
-                (&["c"], "comment", &["comment"]),
-                (&["e"], "open / more", &["expand"]),
-                (&["p"], "park a thought", &["park"]),
-                (&["esc"], "zoom out", &["zoomOut"]),
+                (&["next", "prev"], "next / back"),
+                (&["fullScreen"], "back"),
+                (&["reviewed"], "looks good →"),
+                (&["flag"], "flag"),
+                (&["comment"], "comment"),
+                (&["expand"], "open / more"),
+                (&["park"], "park a thought"),
+                (&["zoomOut"], "zoom out"),
             ],
         };
         if diff && review.level < 2 {
-            hints.insert(1, (&["shift", "←", "shift", "→"], "back / forth", &["back", "forth"]));
+            hints.insert(1, (&["back", "forth"], "back / forth"));
         }
-        if !diff {
-            hints.retain(|h| h.1 != "fit");
+        let cap = |id: &str| keys::cap(&review.settings, id);
+        // Fading: a hint goes once each of its keys has been used five times. Counts from before keys could be
+        // changed were kept by the key's name.
+        let legacy = |id: &str| match id {
+            "next" => "j",
+            "prev" => "k",
+            "zoomIn" => "enter",
+            "zoomOut" => "esc",
+            "nextView" => "v",
+            "focus" => "f",
+            "fullScreen" => "g",
+            "flag" => "x",
+            "reviewed" => "a",
+            "comment" => "c",
+            "expand" => "e",
+            "park" => "p",
+            _ => "",
+        };
+        let uses = |id: &str| review.settings.get("hintUses").and_then(|u| u.get(id)).and_then(|n| n.as_u64()).unwrap_or(0);
+        let used = |id: &str| uses(id).max(uses(legacy(id)));
+        let mode = review.setting("hints", "fade");
+        hints.retain(|h| h.0.iter().all(|id| !cap(id).is_empty()) && (mode == "always" || (mode == "fade" && h.0.iter().any(|id| used(id) < 5))));
+        let mut shown: Vec<(Vec<String>, &str)> = if mode == "never" { Vec::new() } else { hints.into_iter().map(|h| (h.0.iter().map(|id| cap(id)).collect(), h.1)).collect() };
+        shown.push((vec![cap("help")], if mode == "never" { "keys" } else { "all keys" }));
+        if mode != "never" {
+            shown.push((vec!["⌘K".into()], "commands"));
         }
-        // Hidden: only how to find them. Fading: a hint goes once each of its keys has been used five times.
-        let used = |id: &str| review.settings.get("hintUses").and_then(|u| u.get(id)).and_then(|n| n.as_u64()).unwrap_or(0);
-        match review.setting("hints", "fade") {
-            "never" => hints.clear(),
-            "always" => {}
-            _ => hints.retain(|h| h.2.iter().any(|id| used(id) < 5)),
-        }
-        let mut hints: Vec<(&[&str], &str)> = hints.into_iter().map(|h| (h.0, h.1)).collect();
-        hints.extend([(&["?"][..], "all keys"), (&["⌘K"][..], "commands")]);
+        let hints = shown;
         h_flex().min_h(px(36.)).flex_none().px(px(20.)).gap(px(18.)).border_t_1().border_color(l.line_soft).text_size(px(12.)).text_color(l.faint).overflow_hidden().children(hints.into_iter().map(|(keys, what)| {
-            h_flex().flex_none().gap(px(4.)).children(keys.iter().map(|key| kbd(*key, &l))).child(div().pl(px(2.)).child(what))
+            h_flex().flex_none().gap(px(4.)).children(keys.into_iter().map(|key| kbd(key, &l))).child(div().pl(px(2.)).child(what))
         }))
         .children(dialogs::unseen_news(review).map(|news| {
             div().id("news").flex_none().cursor_pointer().child(pill(format!("New · {}", news.1), true, &l)).on_click(cx.listener(move |this, _, window, cx| dialogs::open_news(this.review.clone(), news, window, cx)))
@@ -1394,7 +1410,7 @@ impl Render for ReviewView {
                     next.is_some()
                 });
                 if !found {
-                    this.say(String::new(), "Nothing flagged yet. Skim at the core level and press x on anything worth a closer look.".into(), 5, cx);
+                    this.say(String::new(), format!("Nothing flagged yet. Skim at the core level and press {} on anything worth a closer look.", keys::cap(&this.review.read(cx).settings, "flag")), 5, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &NextUnresolved, _, cx| this.next_unresolved(cx)))
@@ -1497,7 +1513,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &NotesDialog, window, cx| dialogs::Notes::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &ParkThought, window, cx| dialogs::Park::open(this.review.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| dialogs::Settings::open(this.review.clone(), window, cx)))
-            .on_action(cx.listener(|_, _: &Help, window, cx| dialogs::open_help(window, cx)))
+            .on_action(cx.listener(|this, _: &Help, window, cx| dialogs::open_help(this.review.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &Palette, window, cx| dialogs::open_palette(this.review.clone(), this.bobby.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &CanvasIn, _, cx| this.diff.update(cx, |diff, cx| diff.zoom(Some(1.25), cx))))
             .on_action(cx.listener(|this, _: &CanvasOut, _, cx| this.diff.update(cx, |diff, cx| diff.zoom(Some(0.8), cx))))

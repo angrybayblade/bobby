@@ -61,7 +61,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Position saved to the server
 - [x] Tour and what's new
 - [x] Toasts have a ✕, and the ones without a timeout stay until dismissed
-- [ ] Key hints, pills, tooltips and toasts name your own keys, and drop what you have unbound
+- [~] Key hints, pills, tooltips and toasts name your own keys, and drop what you have unbound
 - [~] A language server's chip opens its card: install, not now, never, copy the command, check again
 - [~] Comments pill in the top bar: the count, and a click opens or collapses them all
 - [~] The PR title links to GitHub; a range reads `#N · title`
@@ -86,8 +86,8 @@ something this list missed; a line is never reworded to pass.
 - [x] Park a thought
 - [x] Command palette: commands, cores, files, pages
 - [x] Command palette: other PRs, recent items first, typed PR links
-- [ ] Help sheet lists every action with your keys, the ⌘-click rows, and Got it / Customize keys / Take the tour
-- [ ] Palette lists every action with its key
+- [x] Help sheet lists every action with your keys, the ⌘-click rows, and Got it / Customize keys / Take the tour
+- [x] Palette lists every action with its key
 - [ ] Palette offers GitHub's PR lists, and recents with their commit
 - [ ] Palette with nothing typed shows last-run, open reviews, commands and cores; matches are ranked, marked and capped at 80
 - [ ] A commit link typed into the palette opens that commit

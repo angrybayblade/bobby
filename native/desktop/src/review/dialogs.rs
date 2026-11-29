@@ -426,82 +426,56 @@ impl Render for Settings {
 
 // ── Keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// Every key, by group, as the help sheet lists them.
-pub const KEYS: [(&str, &[(&str, &str)]); 4] = [
-    (
-        "Moving",
-        &[
-            ("j, space", "Next page"),
-            ("k", "Previous page"),
-            ("← →", "Back or on along an edge: in Diff, a file that leads into this one, or that it leads into (Outline: parent, first nested page)"),
-            ("↑ ↓", "Previous or next page at the same level (Outline: row; Diff: the file above or below)"),
-            ("shift ← →", "Back to where you were before, and forth again"),
-            ("J", "Next core"),
-            ("K", "Previous core"),
-            ("!", "Back to the entry point, where a load starts"),
-            ("n", "Next unreviewed page"),
-            ("F", "Next flagged page"),
-            ("N", "Next unresolved GitHub thread"),
-            ("enter, +, =", "Zoom in: overview → core → page"),
-            ("esc, -, _", "Zoom out (esc also closes what's open first)"),
-        ],
-    ),
-    (
-        "Reading",
-        &[
-            ("f", "Focus mode: what you're on fills the screen; again to go back"),
-            ("d", "Fit: the file you're on, as wide as it goes with its top at the top; again to go back"),
-            ("g", "Details: the page on its own, with what it relies on and affects; again to go back"),
-            ("e", "Open collapsed code: the whole file around the changes"),
-            ("v, ctrl .", "Next view, to the right: Conversation, Map, Lens, Outline, Flow, Diff"),
-            ("ctrl ,", "Previous view, to the left"),
-            ("ctrl 1–6", "Switch to Conversation, Map, Lens, Outline, Flow, Diff"),
-            ("l", "Diff layout: inline or split"),
-            ("t", "Show or hide the file tree"),
-            ("T", "Show or hide test files, in every view"),
-            ("G", "Show or hide generated files, in every view"),
-            ("U", "Show or hide unchanged code the changes rely on or affect, in every view"),
-            ("C", "Show or collapse every comment in the PR"),
-            ("⌘= ⌘- ⌘0", "Zoom the Diff canvas in, out, and back to its usual frame"),
-        ],
-    ),
-    (
-        "Reviewing",
-        &[
-            ("a", "Looks good: mark reviewed and move on"),
-            ("u", "Un-mark this page"),
-            ("x", "Flag or unflag, to come back to"),
-            ("] [", "Select the next or previous line, to comment on"),
-            ("} {", "Grow the selection down or up"),
-            ("c", "Comment on a line (the selected ones, else the likeliest)"),
-            ("q", "Ask Claude about the selected lines (else the likeliest)"),
-            ("Q", "Review with Claude: what it's doing, or its findings once it's done"),
-            ("m", "Private note on a line: only you see it"),
-            ("M", "Your notes"),
-            ("p", "Park a thought, shown when you return"),
-            ("s", "Submit review"),
-        ],
-    ),
-    ("Bobby", &[("⌘K", "Command palette: search every command, core, file and page"), ("R", "Switch to Claude's tree, when it's ready"), (",", "Settings"), ("?", "All keys"), ("⌘[", "Home")]),
-];
-
-pub fn open_help(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, _, cx| {
-        let theme = cx.theme();
-        let (muted, border, mono) = (theme.muted_foreground, theme.border, theme.mono_font_family.clone());
-        dialog.title("How the walk works").w(px(640.)).child(
-            v_flex()
-                .id("help")
-                .max_h(px(560.))
-                .overflow_y_scrollbar()
-                .gap_1()
-                .child(div().text_sm().pb_2().child("Each core change comes with its surroundings, in this order: untouched code it relies on → changed code it relies on → the core → changed code it affects → untouched code it affects. Solid dots ● are changed code, hollow ○ are untouched, and ◆ is the core."))
-                .children(KEYS.iter().flat_map(|(group, keys)| {
-                    let mono = mono.clone();
-                    std::iter::once(div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(group.to_uppercase()).into_any_element()).chain(keys.iter().map(move |(key, what)| {
-                        h_flex().gap_3().items_start().text_sm().child(div().w(px(120.)).flex_none().child(div().px_1().rounded_sm().border_1().border_color(border).font_family(mono.clone()).text_xs().child(*key))).child(*what).into_any_element()
+/// The help sheet: how the walk goes, and every action with the keys you have for it.
+pub fn open_help(review: Entity<Review>, window: &mut Window, cx: &mut App) {
+    let settings = review.read(cx).settings.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let l = crate::ui::look(cx);
+        let row = |keys: Vec<String>, what: &str| {
+            let mut caps = h_flex().w(px(150.)).flex_none().flex_wrap().gap_1().items_center();
+            if keys.is_empty() {
+                caps = caps.child(div().text_xs().text_color(l.faint).child("unbound"));
+            }
+            for (i, key) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    caps = caps.child(div().text_xs().text_color(l.faint).child("or"));
+                }
+                caps = caps.child(crate::ui::kbd(key, &l));
+            }
+            h_flex().gap_3().items_start().text_sm().child(caps).child(div().flex_1().text_color(l.muted).child(what.to_string())).into_any_element()
+        };
+        let mut list = v_flex().id("help").max_h(px(520.)).overflow_y_scrollbar().gap_1().child(div().text_sm().pb_2().child("Each core change comes with its surroundings, in this order: untouched code it relies on → changed code it relies on → the core → changed code it affects → untouched code it affects. Solid dots ● are changed code, hollow ○ are untouched, and ◆ is the core."));
+        let mut group = "";
+        for action in super::keys::ACTIONS {
+            if action.group != group {
+                group = action.group;
+                list = list.child(div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(l.muted).child(group.to_uppercase()));
+            }
+            list = list.child(row(super::keys::caps(&settings, action.id), action.title));
+        }
+        list = list
+            .child(div().pt_2())
+            .child(row(vec!["⌘K".into()], "Command palette: search every command, core, file and page"))
+            .child(row(vec!["⌘-click".into()], "Inspect a name: where it's declared, its type and its code"))
+            .child(row(vec!["⌘⇧-click".into()], "Where a name is used: in the diff first, then the PR's files, then the rest of the codebase"))
+            .child(row(vec!["⌘=".into(), "⌘-".into(), "⌘0".into()], "Zoom the Diff canvas in, out, and back to its usual frame"))
+            .child(row(vec!["⌘[".into()], "Home"));
+        let keys = review.clone();
+        dialog.title("How the walk works").w(px(680.)).child(
+            v_flex().gap_3().child(list).child(
+                h_flex()
+                    .gap_2()
+                    .child(Button::new("got-it").primary().label("Got it").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("keys").label("Customize keys").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let review = keys.clone();
+                        window.defer(cx, move |window, cx| super::keys::KeysEditor::open(review, window, cx));
                     }))
-                })),
+                    .child(Button::new("tour").label("Take the tour").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        window.defer(cx, |window, cx| Tour::open(window, cx));
+                    })),
+            ),
         )
     });
 }
@@ -612,8 +586,8 @@ enum Run {
     Level(u8),
     Setting(&'static str, &'static str),
     Dialog(&'static str),
-    NextUnreviewed,
-    Entry,
+    /// One of the actions keys are bound to, by its id.
+    Action(&'static str),
     Home,
     Commits,
     Since,
@@ -655,14 +629,10 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
     let mut groups: Vec<(&'static str, Vec<(String, String, Run)>)> = Vec::new();
     {
         let r = review.read(cx);
-        let mut commands: Vec<(String, String, Run)> = vec![
-            ("Next unreviewed page".into(), "n".into(), Run::NextUnreviewed),
-            ("Back to the entry point, where a load starts".into(), "!".into(), Run::Entry),
-            ("Submit review".into(), "s drafts approve request changes comment".into(), Run::Dialog("submit")),
-            ("Your notes".into(), "M private".into(), Run::Dialog("notes")),
-            ("Park a thought, shown when you return".into(), "p".into(), Run::Dialog("park")),
-            ("Settings".into(), ",".into(), Run::Dialog("settings")),
-            ("All keys".into(), "? help keyboard shortcuts".into(), Run::Dialog("help")),
+        let mut commands: Vec<(String, String, Run)> = Vec::new();
+        // Every action, with the keys you have for it.
+        commands.extend(super::keys::ACTIONS.iter().filter(|a| a.id != "switchTree" && !a.id.starts_with("view:")).map(|a| (a.title.to_string(), super::keys::caps(&r.settings, a.id).join("  "), Run::Action(a.id))));
+        commands.extend([
             ("Home".into(), "your PRs and recent reviews".into(), Run::Home),
             ("Customize keyboard shortcuts".into(), "bind any action to the keys you like".into(), Run::Keys),
             ("Take the tour".into(), "how the walk, the views and the keys fit together".into(), Run::Tour),
@@ -673,7 +643,7 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             ("Zoom: Overview".into(), "level".into(), Run::Level(0)),
             ("Zoom: Core".into(), "level".into(), Run::Level(1)),
             ("Zoom: Page".into(), "level details".into(), Run::Level(2)),
-        ];
+        ]);
         if r.tree_offered() {
             commands.push(("Switch to Claude's tree, when it's ready".into(), "R the smarter tree".into(), Run::SwitchTree));
         }
@@ -829,14 +799,13 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                             crate::theme::look(&review.read(cx).settings.clone(), None, Some(window), cx);
                         }
                     }
-                    Run::NextUnreviewed => review.update(cx, |r, cx| {
-                        let pid = r.next_unreviewed();
-                        r.set_focus(&pid, None, cx)
-                    }),
-                    Run::Entry => review.update(cx, |r, cx| {
-                        if let Some(pid) = r.entry_point() {
-                            r.set_focus(&pid, Some(1), cx)
-                        }
+                    // As its key would: once the palette has closed and the review has the keyboard back.
+                    Run::Action(id) => window.defer(cx, move |window, cx| {
+                        window.defer(cx, move |window, cx| {
+                            if let Some(action) = super::keys::make(id) {
+                                window.dispatch_action(action, cx);
+                            }
+                        })
                     }),
                     Run::Other(id, body, title) => {
                         bobby
@@ -881,7 +850,7 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                             "notes" => Notes::open(review, window, cx),
                             "park" => Park::open(review, window, cx),
                             "settings" => Settings::open(review, window, cx),
-                            _ => open_help(window, cx),
+                            _ => open_help(review, window, cx),
                         });
                     }
                 }

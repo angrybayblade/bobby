@@ -84,6 +84,21 @@ pub fn keys_of(settings: &Value, action: &Bound) -> Vec<String> {
     }
 }
 
+/// An action's keys as their caps read; none when it's unbound.
+pub fn caps(settings: &Value, id: &str) -> Vec<String> {
+    ACTIONS.iter().find(|a| a.id == id).map(|a| keys_of(settings, a).iter().map(|k| key_name(k)).collect()).unwrap_or_default()
+}
+
+/// An action's first key, as its cap reads; empty when it's unbound.
+pub fn cap(settings: &Value, id: &str) -> String {
+    caps(settings, id).into_iter().next().unwrap_or_default()
+}
+
+/// The action with this id, to run.
+pub fn make(id: &str) -> Option<Box<dyn Action>> {
+    ACTIONS.iter().find(|a| a.id == id).map(|a| (a.make)())
+}
+
 /// A key in the web app's spelling (`J`, `Shift+ArrowLeft`, `Ctrl+1`, ` `) as GPUI spells it.
 fn keystroke_of(key: &str) -> String {
     let named = |k: &str| match k {
