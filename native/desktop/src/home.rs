@@ -40,6 +40,9 @@ pub struct HomeView {
     claude: Option<serde_json::Value>,
     /// The first launch's welcome is over: you've started reviewing.
     welcomed: bool,
+    /// The welcome page's steps you've skipped: GitHub, Claude Code. And why saving it failed, if it did.
+    skipped: (bool, bool),
+    welcome_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,6 +72,8 @@ impl HomeView {
             gh: None,
             claude: None,
             welcomed: false,
+            skipped: (false, false),
+            welcome_error: None,
             _subscriptions: vec![subscription],
         };
         view.load(cx);
@@ -352,7 +357,10 @@ impl HomeView {
             return true;
         }
         let (Some(home), Some(gh)) = (&self.home, &self.gh) else { return false };
-        home.settings.get("onboarded").is_none_or(|v| v.is_null()) && !crate::gh::ready(gh) && home.settings.get("gh").and_then(|v| v.as_str()) != Some("never")
+        // Until you've been through it: while either tool is neither set up nor declined for good.
+        let never = |key: &str| home.settings.get(key).and_then(|v| v.as_str()) == Some("never");
+        let unsettled = (!crate::gh::ready(gh) && !never("gh")) || (self.claude.as_ref().is_some_and(|claude| !crate::claude::ready(claude)) && !never("claude"));
+        home.settings.get("onboarded").is_none_or(|v| v.is_null()) && unsettled
     }
 
     /// Welcome to Bobby: the two things to set up, once.
@@ -360,18 +368,21 @@ impl HomeView {
         let l = crate::ui::look(cx);
         let gh = self.gh.clone().unwrap_or_default();
         let ready = crate::gh::ready(&gh);
-        let step = |n: &'static str, done: bool, title: &'static str, about: &'static str, tag: String| {
+        let step = |n: &'static str, done: bool, skipped: bool, title: &'static str, about: &'static str, tag: String| {
             h_flex()
                 .gap_3()
                 .p_3()
                 .rounded_md()
                 .border_1()
                 .border_color(l.line)
-                .child(div().flex_none().size(px(24.)).rounded_full().border_1().border_color(if done { l.ok } else { l.line }).flex().items_center().justify_center().text_xs().text_color(if done { l.ok } else { l.muted }).child(if done { "✓" } else { n }))
+                .child(div().flex_none().size(px(24.)).rounded_full().border_1().border_color(if done { l.ok } else { l.line }).flex().items_center().justify_center().text_xs().text_color(if done { l.ok } else { l.muted }).child(if done { "✓" } else if skipped { "–" } else { n }))
                 .child(v_flex().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_sm().text_color(l.muted).child(about)))
-                .child(div().flex_none().text_xs().text_color(l.muted).child(tag))
+                .child(div().flex_none().text_xs().text_color(l.muted).child(if skipped && !done { "Skipped".to_string() } else { tag }))
         };
         let status = gh.clone();
+        let claude = self.claude.clone().unwrap_or_default();
+        let claude_ready = crate::claude::ready(&claude);
+        let settled = (ready || self.skipped.0) && (claude_ready || self.skipped.1);
         v_flex()
             .size_full()
             .items_center()
@@ -383,28 +394,42 @@ impl HomeView {
                     .child(h_flex().gap_2().child(img(format!("{}/bobby.svg", self.client.base())).size(px(22.))).child(div().font_weight(FontWeight::BOLD).child("bobby")))
                     .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Welcome to Bobby"))
                     .child(div().text_color(l.muted).child("Two things to set up, once. Bobby installs each for you, with no sudo, and you sign in with your own accounts."))
-                    .child(step("1", ready, "GitHub", "Reads PRs and posts your reviews, through GitHub's CLI, gh", if ready { format!("Signed in as {}", gh["login"].as_str().unwrap_or("you")) } else { String::new() }).when(!ready, |row| {
-                        row.child(Button::new("gh").small().primary().label("Set up").on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx))))
+                    .child(step("1", ready, self.skipped.0, "GitHub", "Reads PRs and posts your reviews, through GitHub's CLI, gh", if ready { format!("Signed in as {}", gh["login"].as_str().unwrap_or("you")) } else { String::new() }).when(!ready && !self.skipped.0, |row| {
+                        row.child(Button::new("gh").small().primary().label("Set up").on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx)))).child(Button::new("gh-skip").small().ghost().label("Skip").tooltip("Skip: review local branches only").on_click(cx.listener(|this, _, _, cx| {
+                            this.skipped.0 = true;
+                            cx.notify();
+                        })))
                     }))
                     .child({
-                        let claude = self.claude.clone().unwrap_or_default();
-                        let done = crate::claude::ready(&claude);
-                        let tag = if done { claude["email"].as_str().map(|e| format!("Signed in as {e}")).unwrap_or_else(|| "Signed in".into()) } else { String::new() };
-                        step("2", done, "Claude Code", "Organises each PR into a few core changes, and answers your questions", tag).when(!done, |row| {
-                            row.child(Button::new("claude").small().primary().label("Set up").on_click(cx.listener(|this, _, window, cx| crate::claude::offer(this.client.clone(), true, window, cx))))
+                        let tag = if claude_ready { claude["email"].as_str().map(|e| format!("Signed in as {e}")).unwrap_or_else(|| "Signed in".into()) } else { String::new() };
+                        step("2", claude_ready, self.skipped.1, "Claude Code", "Organises each PR into a few core changes, and answers your questions", tag).when(!claude_ready && !self.skipped.1, |row| {
+                            row.child(Button::new("claude").small().primary().label("Set up").on_click(cx.listener(|this, _, window, cx| crate::claude::offer(this.client.clone(), true, window, cx)))).child(Button::new("claude-skip").small().ghost().label("Skip for now").on_click(cx.listener(|this, _, _, cx| {
+                                this.skipped.1 = true;
+                                cx.notify();
+                            })))
                         })
                     })
                     .child(
                         h_flex()
                             .gap_3()
-                            .child(Button::new("start").primary().label("Start reviewing").on_click(cx.listener(|this, _, _, cx| {
-                                this.welcomed = true;
-                                cx.notify();
+                            .child(gpui_kit::component::Disableable::disabled(Button::new("start").primary().label("Start reviewing"), !settled).on_click(cx.listener(|this, _, _, cx| {
                                 let client = this.client.clone();
-                                cx.background_spawn(async move { client.global("onboarding/done", Some(json!({}))) }).detach();
+                                cx.spawn(async move |this, cx| {
+                                    let saved = cx.background_spawn(async move { client.global("onboarding/done", Some(json!({}))) }).await;
+                                    this.update(cx, |this, cx| {
+                                        match saved {
+                                            Ok(_) => this.welcomed = true,
+                                            Err(error) => this.welcome_error = Some(format!("Couldn't save that setup is done ({error}): is Bobby still running?")),
+                                        }
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                })
+                                .detach();
                             })))
-                            .child(div().text_sm().text_color(l.muted).child("Set either up later from the home page, or the command palette (⌘K).")),
-                    ),
+                            .when(settled, |row| row.child(div().text_sm().text_color(l.muted).child("Set either up later from Settings, or the command palette (⌘K)."))),
+                    )
+                    .children(self.welcome_error.clone().map(|error| div().text_sm().text_color(l.risk).child(error))),
             )
             .into_any_element()
     }
