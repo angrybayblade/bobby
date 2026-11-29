@@ -104,6 +104,11 @@ pub struct Review {
     pub recents: Vec<Recent>,
     /// The language servers, as the server last said they stand.
     pub servers: Vec<Value>,
+    /// The language servers' definitions, read once a server finishes after the graph was: they stand in for the
+    /// graph's own until the next graph.
+    definitions: Option<Arc<HashMap<String, Vec<crate::api::Definition>>>>,
+    /// What the pointer is on in the code: every viewer reads it, to light up the same symbol.
+    pub pointed: gpui_kit::Entity<Pointed>,
     /// The PRs this one sits on and the ones built on it, bottom first, with `at` its place: none when it's alone.
     pub stack: Option<Value>,
     /// What the stack's other PRs do with this one's code (`/api/stack/context`): `below` and `above`, by node.
@@ -147,7 +152,33 @@ pub fn setting<'a>(settings: &'a Value, key: &str, default: &'a str) -> &'a str 
     settings.get(key).and_then(Value::as_str).unwrap_or(default)
 }
 
+/// What the pointer is on in the code: the symbol under it, and whether ⌘ is held (a click would inspect).
+#[derive(Default, PartialEq, Clone)]
+pub struct Pointed {
+    pub symbol: Option<String>,
+    pub held: bool,
+}
+
 impl Review {
+    /// The names on a file's new lines, and where each is declared.
+    pub fn definitions(&self, path: &str) -> &[crate::api::Definition] {
+        self.definitions.as_deref().unwrap_or(&self.graph.definitions).get(path).map_or(&[], Vec::as_slice)
+    }
+
+    /// Reads the definitions again: a language server has finished, and its answers replace the syntax tree's.
+    fn load_definitions(&mut self, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let Ok(definitions) = cx.background_spawn(async move { client.review::<HashMap<String, Vec<crate::api::Definition>>>(&id, "definitions") }).await else { return };
+            this.update(cx, |this, cx| {
+                this.definitions = Some(Arc::new(definitions));
+                this.pointed.update(cx, |_, cx| cx.notify());
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn new(id: String, client: Client, graph: Graph, session: Session, cx: &mut Context<Self>) -> Self {
         let mut review = Self {
             id,
@@ -175,6 +206,8 @@ impl Review {
             since: None,
             recents: Vec::new(),
             servers: session.servers,
+            definitions: None,
+            pointed: cx.new(|_| Pointed::default()),
             stack: None,
             stack_ctx: None,
             discussion_at: 0.,
@@ -705,6 +738,7 @@ impl Review {
     fn replace_graph(&mut self, graph: Graph, cx: &mut Context<Self>) {
         let keep = self.node_of(&self.focus).map(|n| n.id().to_string());
         self.graph = Arc::new(graph);
+        self.definitions = None;
         self.ix = self.index();
         let pid = keep.and_then(|node| self.graph.cores.iter().flat_map(|c| self.core_placements(c)).find(|pl| pl.node == node && pl.repeat_of.is_none()).map(|pl| pl.id.clone()));
         self.focus = pid.filter(|p| self.ix.walk_pos.contains_key(p)).unwrap_or_else(|| self.ix.walk[0].clone());
@@ -1319,7 +1353,12 @@ impl Review {
                     cx.notify();
                 }
                 if this.servers != status.servers {
+                    let done = |servers: &[Value]| servers.iter().filter(|s| s["state"] == "done").count();
+                    let finished = done(&status.servers) > done(&this.servers);
                     this.servers = status.servers.clone();
+                    if finished {
+                        this.load_definitions(cx);
+                    }
                     cx.notify();
                 }
                 let first = this.discussion_at == 0.;

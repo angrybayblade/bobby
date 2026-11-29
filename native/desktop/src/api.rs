@@ -394,6 +394,34 @@ pub struct Graph {
     pub pending: Option<PendingReview>,
     #[serde(default)]
     pub generator: Generator,
+    /// The names on each file's new lines and where each is declared: from imports and the syntax tree, or the
+    /// language servers' answers once they have them.
+    #[serde(default)]
+    pub definitions: std::collections::HashMap<String, Vec<Definition>>,
+}
+
+/// A name on a line (`col` and `len` in UTF-16 units, as the server counts) and where it's declared.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Definition {
+    pub line: u32,
+    pub col: usize,
+    pub len: usize,
+    #[serde(default)]
+    pub name: String,
+    pub to: Option<Location>,
+    pub ext: Option<String>,
+}
+
+impl Definition {
+    /// What tells one symbol from another of the same name: where it's declared, or the package it's from. None
+    /// for a name nothing places: it's never guessed at.
+    pub fn symbol(&self) -> Option<String> {
+        match (&self.to, &self.ext) {
+            (Some(to), _) => Some(format!("{}:{}:{}", to.path, to.line, self.name)),
+            (None, Some(ext)) => Some(format!("{ext}:{}", self.name)),
+            _ => None,
+        }
+    }
 }
 
 /// A question to Claude about some lines, with its answers: the last turn's is on its way while `running`, with what

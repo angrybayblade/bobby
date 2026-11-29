@@ -339,7 +339,8 @@ impl CodePane {
             }
             _ => {}
         });
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection] };
+        let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -473,6 +474,14 @@ impl CodePane {
     }
 
     /// The section showing a line of a file, as the viewer names the line.
+    /// A new-side line's text: from the whole file when it's shown, else from the page's hunks.
+    fn line_text(&self, section: &Section, line: u32, cx: &App) -> Option<String> {
+        if let Some(lines) = self.whole.get(&section.path) {
+            return lines.get(line.checked_sub(1)? as usize).cloned();
+        }
+        self.review.read(cx).hunks_of(&section.pid).into_iter().flat_map(|h| h.lines.iter()).find(|l| l.n == Some(line)).map(|l| l.s.clone())
+    }
+
     fn place(&self, path: &str, side: DiffSide, line: u32, cx: &App) -> Option<DiffLinePosition> {
         let diff = self.diff.read(cx);
         self.sections.values().filter(|s| s.path == path).map(|s| DiffLinePosition::new(s.key.clone(), side, line as usize)).find(|at| diff.has_line(at))
@@ -1604,8 +1613,46 @@ impl CodePane {
         let whole_paths: std::collections::HashSet<String> = self.whole.keys().cloned().collect();
         // A deleted file has no lines at the head commit to show.
         let whole_status: HashMap<String, bool> = self.review.read(cx).graph.files.iter().map(|f| (f.path.clone(), f.status != "deleted" && !f.binary)).collect();
+        // The symbol under the pointer, lit up wherever else it's used here; and a hand over the code while ⌘ is held.
+        let pointed = self.review.read(cx).pointed.read(cx).clone();
+        let mut lit: Vec<gpui_kit::component::diff::DiffSpanHighlight> = Vec::new();
+        if let Some(symbol) = &pointed.symbol {
+            let (review, diff) = (self.review.read(cx), self.diff.read(cx));
+            let fill = crate::ui::look(cx).signal.opacity(0.22);
+            for section in self.sections.values() {
+                for d in review.definitions(&section.path).iter().filter(|d| d.symbol().as_ref() == Some(symbol)) {
+                    let at = DiffLinePosition::new(section.key.clone(), DiffSide::Modified, d.line as usize);
+                    let Some(text) = self.line_text(section, d.line, cx).filter(|_| diff.has_line(&at)) else { continue };
+                    let (start, end) = (bytes_at(&text, d.col), bytes_at(&text, d.col + d.len));
+                    if start < end {
+                        lit.push(gpui_kit::component::diff::DiffSpanHighlight::new(at, start..end).with_background(fill));
+                    }
+                }
+            }
+        }
         Diff::new(&self.diff)
             .size_full()
+            .span_highlights(lit)
+            .when(pointed.held, |diff| diff.text_cursor(CursorStyle::PointingHand))
+            .on_text_hover({
+                let (sections, review) = (self.sections.clone(), self.review.clone());
+                move |at, held, _, cx| {
+                    let symbol = at.filter(|at| at.position().side() == DiffSide::Modified).and_then(|at| {
+                        let section = sections.get(at.position().path())?;
+                        let col = at.text().get(..at.offset())?.encode_utf16().count();
+                        let line = at.position().line() as u32;
+                        review.read(cx).definitions(&section.path).iter().find(|d| d.line == line && col >= d.col && col < d.col + d.len)?.symbol()
+                    });
+                    let now = crate::model::Pointed { symbol, held: held.platform && at.is_some() };
+                    let pointed = review.read(cx).pointed.clone();
+                    if *pointed.read(cx) != now {
+                        pointed.update(cx, |pointed, cx| {
+                            *pointed = now;
+                            cx.notify();
+                        });
+                    }
+                }
+            })
             // The hunks' own headings are drawn as Bobby's (`Card::Hunk`); the viewer's would say `@@ -1,6 +1,6 @@`.
             .hunk_separator(if self.whole.is_empty() { DiffHunkSeparator::Simple } else { DiffHunkSeparator::Metadata })
             .gutter_markers(bars)
@@ -1726,6 +1773,18 @@ impl CodePane {
 
 /// A plain message where a view has nothing to draw.
 /// What the composer's box says before you type, by what it writes.
+/// Where a UTF-16 column falls in a line, in bytes: the server counts the first way, the viewer the second.
+fn bytes_at(text: &str, col: usize) -> usize {
+    let mut units = 0;
+    for (at, c) in text.char_indices() {
+        if units >= col {
+            return at;
+        }
+        units += c.len_utf16();
+    }
+    text.len()
+}
+
 fn placeholder(kind: Kind) -> &'static str {
     match kind {
         Kind::Ask => "What do you want to know about these lines? Claude checks the code around them; only you see it",
