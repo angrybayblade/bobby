@@ -216,10 +216,10 @@ something this list missed; a line is never reworded to pass.
 - [x] Threads fold; code excerpt; View code →
 - [x] j / k step between items
 - [x] Refreshes every 30 s
-- [ ] The comment box clears once posted; a failed reply keeps its text and says why; a draft per thread
+- [~] The comment box clears once posted; a failed reply keeps its text and says why; a draft per thread
 - [ ] ↑ ↓ and j k step over the description, comments, reviews and the box, from where you have scrolled
-- [ ] Links out to GitHub: the PR, each comment and review, commits, each check's details
-- [ ] The other checks, folded, and each check's duration
+- [~] Links out to GitHub: the PR, each comment and review, commits, each check's details
+- [~] The other checks, folded, and each check's duration
 - [ ] Outdated threads' "Open in Conversation" opens and centres that thread
 - [ ] Thread excerpts with line numbers, signs and colour; suggestions as before and after
 - [ ] Esc cancels an edit; delete's second click expires; a failed edit stays open; resolving folds; the timeline in time order

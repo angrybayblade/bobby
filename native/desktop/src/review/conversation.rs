@@ -22,6 +22,8 @@ pub struct ConversationView {
     /// The thread being replied to (its first comment's id), and what's being written.
     reply: Option<(String, Entity<TextareaState>)>,
     posting: bool,
+    /// The comment box has been posted: emptied the next time it's drawn.
+    posted: bool,
     /// Threads you've opened or folded yourself; the rest are open unless resolved or outdated.
     folds: HashMap<String, bool>,
     /// The thread, drawn an item at a time as it scrolls by: only what's on screen is laid out. `rows` are its items.
@@ -52,7 +54,7 @@ impl ConversationView {
                 }
             }),
         ];
-        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, posted: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, _subscriptions: subscriptions };
         view.load(false, cx);
         // GitHub moves on while you read: ask again every half minute.
         cx.spawn(async move |this, cx| loop {
@@ -115,6 +117,12 @@ impl ConversationView {
                 match sent {
                     Ok(_) => {
                         this.load(true, cx);
+                        // What was written has gone: its box empties. A failure keeps it, to send again.
+                        match route {
+                            "conversation/comment" => this.posted = true,
+                            "conversation/reply" => this.reply = None,
+                            _ => {}
+                        }
                         if route == "conversation/reply" {
                             review.update(cx, |r, cx| r.reread_discussion(cx));
                         }
@@ -137,9 +145,9 @@ impl ConversationView {
     }
 
     fn post_reply(&mut self, cx: &mut Context<Self>) {
-        let Some((to, input)) = self.reply.take() else { return };
+        let Some((to, input)) = self.reply.clone() else { return };
         let text = input.read(cx).value().trim().to_string();
-        if !text.is_empty() {
+        if !text.is_empty() && !self.posting {
             self.send("conversation/reply", json!({ "body": text, "to": to }), cx);
         }
         cx.notify();
@@ -429,7 +437,12 @@ impl ConversationView {
             .map(|(status, word)| format!("{} {word}", count(status)))
             .collect::<Vec<_>>()
             .join(" · ");
-        let loud: Vec<&Check> = data.checks.iter().filter(|c| matches!(c.status.as_str(), "failure" | "running" | "queued" | "cancelled")).collect();
+        // The ones that want you first; the rest only when none does (they'd bury what's failing).
+        let is_loud = |c: &&Check| matches!(c.status.as_str(), "failure" | "running" | "queued" | "cancelled");
+        let mut loud: Vec<&Check> = data.checks.iter().filter(is_loud).collect();
+        if loud.is_empty() {
+            loud = data.checks.iter().collect();
+        }
         let (mglyph, mcolour, mtitle, msub) = match (data.state.as_str(), data.mergeable.as_str(), data.draft) {
             ("MERGED", _, _) => ("✓", accent, "Merged", ""),
             ("CLOSED", _, _) => ("✕", danger, "Closed", ""),
@@ -448,7 +461,14 @@ impl ConversationView {
                     Some(workflow) if !workflow.is_empty() => format!("{workflow} / {}", c.name),
                     _ => c.name.clone(),
                 };
-                h_flex().pl(px(24.)).gap_2().text_sm().child(div().text_color(if c.status == "failure" { danger } else { muted }).child(match c.status.as_str() { "failure" => "✕", "running" => "●", "queued" => "○", _ => "⊘" })).child(name)
+                let url = c.url.clone().filter(|u| !u.is_empty());
+                h_flex()
+                    .pl(px(24.))
+                    .gap_2()
+                    .text_sm()
+                    .child(div().text_color(match c.status.as_str() { "failure" => danger, "success" => ok, _ => muted }).child(match c.status.as_str() { "failure" => "✕", "running" => "●", "queued" => "○", "success" => "✓", _ => "⊘" }))
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .when_some(url, |row, url| row.child(div().id(SharedString::from(format!("check:{name}"))).flex_none().cursor_pointer().text_color(accent).child("Details").on_click(move |_, _, cx| crate::ui::open_url(&url, cx))))
             }))))
             .child(div().border_t_1().border_color(border).child(section(mglyph, mcolour, mtitle.into(), msub.into())))
     }
@@ -498,6 +518,10 @@ impl ConversationView {
                     .child(self.avatar(&data.author.login, &data.author.avatar, 20., cx))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(data.author.login.clone()))
                     .child(div().flex_1().min_w_0().truncate().text_color(muted).child(format!("wants to merge {} into {} · opened {}", data.head, data.base, ago(&data.created_at))))
+                    .when(!data.url.is_empty(), |row| {
+                        let url = data.url.clone();
+                        row.child(div().id("on-github").flex_none().cursor_pointer().text_color(accent).child("Open on GitHub ↗").on_click(move |_, _, cx| crate::ui::open_url(&url, cx)))
+                    })
                     .into_any_element()
             }
             Row::Description => self.card("description", &data.author.login, &data.author.avatar, "opened this", &data.created_at, &data.body, &data.node, &data.reactions, cx).into_any_element(),
@@ -578,7 +602,10 @@ impl ConversationView {
 }
 
 impl Render for ConversationView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.posted) {
+            self.comment.update(cx, |state, cx| state.set_value("", window, cx));
+        }
         let rows = self.data.as_ref().map_or_else(|| vec![Row::Title, Row::Waiting], rows);
         if rows.len() != self.list.item_count() {
             self.list.splice(0..self.list.item_count(), rows.len());
