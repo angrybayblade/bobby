@@ -1537,6 +1537,60 @@ pub fn unseen_news(review: &Review) -> Option<(&'static str, &'static str, &'sta
     NEWS.iter().find(|n| !seen.contains(&n.0)).copied()
 }
 
+/// What a language server would bring, and the choices: install it (Bobby can) or how to (you do), not now, never.
+pub fn server_card(review: Entity<Review>, id: String, window: &mut Window, cx: &mut App) {
+    let Some(server) = review.read(cx).servers.iter().find(|s| s["id"] == id.as_str()).cloned() else { return };
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let (title, state) = (text(&server["title"]), text(&server["state"]));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let l = crate::ui::look(cx);
+        let para = |t: String| div().text_sm().text_color(l.muted).child(t);
+        let act = |name: &'static str, label: String, route: &'static str, never: bool, primary: bool| {
+            let (review, id) = (review.clone(), id.clone());
+            let button = Button::new(name).label(label).on_click(move |_, window, cx| {
+                review.update(cx, |r, cx| r.post(route, json!({ "id": id, "never": never }), cx));
+                window.close_dialog(cx);
+            });
+            if primary { button.primary() } else { button }
+        };
+        let later = |row: Div| row.child(act("later", "Not now".into(), "servers/decline", false, false)).child(act("never", format!("Never for {title}"), "servers/decline", true, false));
+        let why = para(format!("With it, ⌘-click and hover know locals, methods called on values, and types in {title} code. Without it, they find what imports can."));
+        let body = v_flex().gap_3();
+        let (heading, body) = match state.as_str() {
+            "consent" => {
+                let fact = |name: &'static str, what: String| h_flex().gap_3().text_sm().child(div().w(px(70.)).flex_none().text_color(l.muted).child(name)).child(div().flex_1().child(what));
+                (
+                    format!("Set up {title} types?"),
+                    body.child(why)
+                        .child(v_flex().gap_1().child(fact("Installs", text(&server["offer"]["from"]))).child(fact("Size", text(&server["offer"]["size"]))).child(fact("Into", "~/.bobby/servers".into())).child(fact("Runs", "Only while Bobby does. It reads the PR's code and never runs it.".into())))
+                        .child(later(h_flex().gap_2().child(act("install", "Install".into(), "servers/install", false, true)))),
+                )
+            }
+            "missing" => {
+                let command = text(&server["command"]);
+                let mut row = h_flex().gap_2();
+                if !command.is_empty() {
+                    let copied = command.clone();
+                    row = row
+                        .child(Button::new("copy").label("Copy command").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        }))
+                        .child(act("check", "Check again".into(), "servers/check", false, true));
+                }
+                (
+                    format!("{title} types need setup"),
+                    body.child(why).child(para(text(&server["hint"]))).when(!command.is_empty(), |body| body.child(div().p_2().rounded_md().bg(l.raised).font_family(l.mono.clone()).text_xs().child(command.clone()))).child(later(row)),
+                )
+            }
+            _ => (
+                format!("{title} types are off"),
+                body.child(para(format!("The {title} language server isn't running: {}", text(&server["error"])))).child(para("⌘-click and hover still find what imports can.".into())).child(later(h_flex().gap_2().child(act("again", "Try again".into(), "servers/install", false, true)))),
+            ),
+        };
+        dialog.title(heading).w(px(520.)).child(body)
+    });
+}
+
 /// Shows a piece of news, and remembers that you've seen it.
 pub fn open_news(review: Entity<Review>, news: (&'static str, &'static str, &'static str), window: &mut Window, cx: &mut App) {
     review.update(cx, |r, cx| {

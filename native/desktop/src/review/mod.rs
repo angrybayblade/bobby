@@ -24,7 +24,6 @@ use outline::OutlineView;
 use crate::ui::{glyph, kbd, look, pill, seg, Look};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -90,6 +89,11 @@ pub struct ReviewView {
     tracing: bool,
     /// Folders of the file tree you've closed.
     closed: std::collections::HashSet<String>,
+    /// The file tree's scroll, and the file it was last brought to.
+    tree_scroll: ScrollHandle,
+    tree_at: std::cell::RefCell<String>,
+    /// The tree's rows as last drawn, by id, to find one's place.
+    tree_rows: std::cell::RefCell<Vec<SharedString>>,
     /// The file tree, kept between frames: it's drawn again when this view changes, not when the canvas moves.
     tree: Entity<crate::ui::Island<Self>>,
     /// The bar on top and the keys along the bottom, kept the same way.
@@ -304,7 +308,7 @@ impl ReviewView {
                 island.update(cx, |_, cx| cx.notify());
             }
         }));
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
@@ -785,9 +789,22 @@ impl ReviewView {
             format!("⎇ {} → {} · {}", pr.branch.clone().unwrap_or_default(), pr.base_ref.clone().unwrap_or_default(), pr.title)
         } else if let Some(commit) = pr.commit.as_ref().filter(|c| c.from.is_none()) {
             format!("#{} · {} {}", pr.number, &commit.sha[..commit.sha.len().min(7)], commit.subject)
+        } else if pr.commit.is_some() {
+            format!("#{} · {}", pr.number, pr.title)
         } else {
             format!("#{} {}", pr.number, pr.title)
         };
+        // On GitHub: the PR, or the commit or range of it you're reading.
+        let link = (!pr.local() && !pr.url.is_empty()).then(|| match &pr.commit {
+            Some(commit) => format!("{}/changes/{}{}", pr.url, commit.from.as_ref().map(|from| format!("{from}..")).unwrap_or_default(), commit.sha),
+            None => pr.url.clone(),
+        });
+        // Everything said on the PR's files: GitHub's comments, your drafts, your notes.
+        let said = {
+            let on = |path: &str| path.is_empty() || !review.file_pages(path).is_empty();
+            review.graph.discussion.iter().filter(|c| on(&c.path)).count() + review.state.comments.iter().filter(|c| on(&c.path)).count() + review.state.notes.iter().filter(|n| n.path.as_deref().is_none_or(on)).count()
+        };
+        let comments_open = review.setting("comments", "open") == "open";
         let progress = review.progress();
         let core = review.get(&review.focus).map(|p| (p.ci, review.core_progress(p.ci)));
         let raised = l.raised;
@@ -833,7 +850,7 @@ impl ReviewView {
                     .child(img(format!("{}/bobby.svg", review.client.base())).size(px(22.)).flex_none())
                     .child("bobby"),
             )
-            .child(div().flex_1().min_w_0().truncate().text_color(l.muted).child(title))
+            .child(div().id("pr-title").flex_1().min_w_0().truncate().text_color(l.muted).child(title).when_some(link, |title, link| title.cursor_pointer().hover(|t| t.text_color(l.text)).on_click(move |_, _, cx| cx.open_url(&link))))
             .when(review.llm == "pending", |bar| bar.child(div().id("llm").child(pill("Claude is organising…", false, &l)).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The static tree is usable now").build(window, cx))))
             .when(review.llm != "pending" && review.tree_offered(), |bar| {
                 let key = keys::ACTIONS.iter().find(|a| a.id == "switchTree").and_then(|a| keys::keys_of(&review.settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_default();
@@ -877,10 +894,9 @@ impl ReviewView {
                     _ => return None,
                 };
                 let model = self.review.clone();
-                Some(div().id(SharedString::from(format!("server:{id}"))).when(act.is_some(), |chip| chip.cursor_pointer()).child(pill(text, signal, &l)).on_click(move |_, _, cx| {
-                    if let Some(act) = act {
-                        let route: &'static str = if act == "install" { "servers/install" } else { "servers/check" };
-                        model.update(cx, |r, cx| r.post(route, json!({ "id": id }), cx));
+                Some(div().id(SharedString::from(format!("server:{id}"))).when(act.is_some(), |chip| chip.cursor_pointer()).child(pill(text, signal, &l)).on_click(move |_, window, cx| {
+                    if act.is_some() {
+                        dialogs::server_card(model.clone(), id.clone(), window, cx);
                     }
                 }))
             }))
@@ -892,6 +908,10 @@ impl ReviewView {
             .child(div().flex_none().text_size(px(13.)).text_color(l.muted).child(if progress.mins > 0 && progress.done < progress.total { format!("{}/{} · ~{}m", progress.done, progress.total, progress.mins) } else { format!("{}/{}", progress.done, progress.total) }))
             .child(seg("views", views, &l, move |id, _, cx| model.update(cx, |r, cx| r.set_view(id, cx))))
             .when(drafts > 0, |bar| bar.child(div().id("drafts").cursor_pointer().child(pill(format!("{drafts} draft{} · s", if drafts == 1 { "" } else { "s" }), true, &l)).on_click(cx.listener(|this, _, window, cx| dialogs::Submit::open(this.review.clone(), window, cx)))))
+            .when(said > 0, |bar| {
+                let tip = format!("{said} comment{}. {} every comment in the PR", if said == 1 { "" } else { "s" }, if comments_open { "Collapse" } else { "Show" });
+                bar.child(div().id("comments").cursor_pointer().child(pill(format!("◂ {said}"), comments_open, &l)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).on_click(cx.listener(|this, _, _, cx| this.flip("comments", "collapsed", "open", "open", cx))))
+            })
             .when(unresolved > 0, |bar| bar.child(div().id("unresolved").cursor_pointer().child(pill(format!("{unresolved} unresolved"), false, &l)).on_click(cx.listener(|this, _, _, cx| this.next_unresolved(cx)))))
             .child(h_flex().flex_none().gap(px(2.)).children(toggles.into_iter().map(|(key, glyph, shown, what)| {
                 icon(key, glyph, shown, format!("{what}: {}. Click to {}", if shown { "shown" } else { "hidden" }, if shown { "hide" } else { "show" })).on_click(cx.listener(move |this, _, _, cx| match key {
@@ -1080,7 +1100,9 @@ impl ReviewView {
         let l = look(cx);
         let review = self.review.read(cx);
         let filter = self.filter.read(cx).value().to_lowercase();
-        let files: Vec<String> = review.walk_files().into_iter().filter(|p| filter.is_empty() || p.to_lowercase().contains(&filter)).collect();
+        let all = review.walk_files();
+        let total = all.len();
+        let files: Vec<String> = all.into_iter().filter(|p| filter.is_empty() || p.to_lowercase().contains(&filter)).collect();
         let right = review.setting("fileTreeSide", "right") == "right";
         let mut root = Folder::default();
         for path in &files {
@@ -1093,7 +1115,20 @@ impl ReviewView {
             folder.files.push((name.to_string(), path.clone()));
         }
         let mut rows: Vec<AnyElement> = Vec::new();
-        self.folder_rows(&root, 0, &mut rows, &l, cx);
+        self.tree_rows.borrow_mut().clear();
+        self.folder_rows(&root, 0, "", &mut rows, &l, cx);
+        // The file you're on, in sight: when you move to another.
+        let current = {
+            let review = self.review.read(cx);
+            review.node_of(&review.focus).map(|n| n.path().to_string()).unwrap_or_default()
+        };
+        if *self.tree_at.borrow() != current {
+            let row = SharedString::from(format!("file:{current}"));
+            if let Some(at) = self.tree_rows.borrow().iter().position(|id| *id == row) {
+                self.tree_scroll.scroll_to_item(at);
+            }
+            *self.tree_at.borrow_mut() = current;
+        }
         v_flex()
             .w(px(290.))
             .flex_none()
@@ -1111,13 +1146,17 @@ impl ReviewView {
                     .border_b_1()
                     .border_color(l.line_soft)
                     .child(div().flex_1().child(Input::new(&self.filter).small()))
-                    .child(div().flex_none().text_size(px(12.)).text_color(l.muted).child(format!("{} file{}", files.len(), if files.len() == 1 { "" } else { "s" })))
+                    .child(div().flex_none().text_size(px(12.)).text_color(l.muted).child(format!("{total} file{}", if total == 1 { "" } else { "s" })))
                     .child(div().id("side").flex_none().cursor_pointer().text_color(l.faint).hover(|b| b.text_color(l.text)).child("⇄").on_click(cx.listener(|this, _, _, cx| this.flip("fileTreeSide", "left", "right", "right", cx)))),
             )
-            .child(v_flex().id("files").flex_1().min_h_0().py(px(6.)).overflow_y_scrollbar().font_family(l.mono.clone()).text_size(px(12.5)).children(rows).when(files.is_empty(), |list| list.child(div().p_3().text_color(l.muted).child("No files match"))))
+            .child(v_flex().id("files").flex_1().min_h_0().py(px(6.)).overflow_y_scroll().track_scroll(&self.tree_scroll).font_family(l.mono.clone()).text_size(px(12.5)).children(rows).when(files.is_empty(), |list| list.child(div().p_3().text_color(l.muted).child("No files match"))))
     }
 
-    fn folder_rows(&self, folder: &Folder, depth: usize, rows: &mut Vec<AnyElement>, l: &Look, cx: &mut Context<Self>) {
+    fn folder_rows(&self, folder: &Folder, depth: usize, under: &str, rows: &mut Vec<AnyElement>, l: &Look, cx: &mut Context<Self>) {
+        let here = {
+            let review = self.review.read(cx);
+            review.node_of(&review.focus).map(|n| n.path().to_string())
+        };
         let indent = px(10. + 14. * depth as f32);
         for (name, sub) in &folder.folders {
             // A chain of folders with nothing else in them reads as one row: a/b/c.
@@ -1127,12 +1166,14 @@ impl ReviewView {
                 label = format!("{label}/{next}");
                 at = inner;
             }
-            let key = format!("{depth}:{label}");
-            let shut = self.closed.contains(&key);
+            // A folder is known by its whole path; the one you're in is always open.
+            let key = if under.is_empty() { label.clone() } else { format!("{under}/{label}") };
+            let shut = self.closed.contains(&key) && !here.as_ref().is_some_and(|path| path.starts_with(&format!("{key}/")));
             fn count(f: &Folder) -> usize {
                 f.files.len() + f.folders.values().map(count).sum::<usize>()
             }
             let toggle = key.clone();
+            self.tree_rows.borrow_mut().push(SharedString::from(format!("dir:{key}")));
             rows.push(
                 h_flex()
                     .id(SharedString::from(format!("dir:{key}")))
@@ -1155,13 +1196,15 @@ impl ReviewView {
                     .into_any_element(),
             );
             if !shut {
-                self.folder_rows(at, depth + 1, rows, l, cx);
+                self.folder_rows(at, depth + 1, &key, rows, l, cx);
             }
         }
         let review = self.review.read(cx);
         let current = review.node_of(&review.focus).map(|n| n.path().to_string());
         let here_core = review.get(&review.focus).map(|p| p.ci);
-        for (name, path) in &folder.files {
+        let mut files: Vec<&(String, String)> = folder.files.iter().collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, path) in files {
             let pages = review.file_pages(path);
             let core = pages.iter().any(|p| review.get(p).is_some_and(|x| x.pl.band == Band::Core));
             let change = pages.iter().any(|p| review.node_of(p).is_some_and(GNode::is_change));
@@ -1179,6 +1222,7 @@ impl ReviewView {
             let here = current.as_deref() == Some(path.as_str());
             let (open_path, mark_path) = (path.clone(), path.clone());
             let group = SharedString::from(format!("file:{path}"));
+            self.tree_rows.borrow_mut().push(group.clone());
             rows.push(
                 h_flex()
                     .id(group.clone())
@@ -1485,6 +1529,12 @@ impl Render for ReviewView {
                     .bg(l.bg)
                     .shadow_lg()
                     .text_size(px(14.))
+                    .relative()
+                    .pr(px(30.))
+                    .child(div().id("toast-close").absolute().top(px(6.)).right(px(8.)).cursor_pointer().text_size(px(12.)).text_color(l.faint).hover(|x| x.text_color(l.text)).child("✕").on_click(cx.listener(|this, _, _, cx| {
+                        this.toast = None;
+                        cx.notify();
+                    })))
                     .when(!title.is_empty(), |toast| toast.child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
                     .children(lines.into_iter().map(|line| div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone()).child(line.text)))
                     .children(act.map(|(label, act)| match act {
