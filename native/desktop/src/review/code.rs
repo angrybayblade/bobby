@@ -1513,14 +1513,17 @@ impl Render for CodePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_follows(window, cx);
         // Where the body is this frame: laid out before the headings in it, which then say where they are.
-        let drawn = self.drawn.clone();
+        let (drawn, me) = (self.drawn.clone(), cx.entity_id());
         let diff = div().relative().size_full().child(canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 // The viewer sizes its code by the size it had when last painted, and hears of a new one while the
                 // frame is drawn, too late to ask for another: a new or resized viewer asks for it here, or it
                 // shows blank space until the pointer moves.
+                // And it's this pane that must be drawn again: kept from the last frame otherwise (`kept`), it
+                // would go on showing its code at the old size.
                 if drawn.borrow_mut().begin(bounds, window.rem_size()) {
                     window.request_animation_frame();
+                    cx.defer(move |cx| cx.notify(me));
                 }
             },
             |_, _, _, _| {},
