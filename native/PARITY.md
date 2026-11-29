@@ -107,6 +107,10 @@ something this list missed; a line is never reworded to pass.
 - [x] Esc unwinding (closes what's open first; keeps a composer's text as an unfinished draft)
 - [ ] Shift-← → outside Diff are the view's own ← →
 - [ ] A view's fill, opened folds and camera start afresh each time you come back to it
+- [ ] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
+- [ ] A custom key you remove or reset stops working at once
+- [ ] Keys editor: an unbindable key keeps recording; Reset all only when something is changed; ⌫ del tab names; the web's action titles
+- [ ] Keys in the uses list (↑ ↓ j k enter o), the reference window (o) and the commits dialog (↑ ↓, opening on the selected commit)
 
 ## Code page (§5)
 - [x] Sections per page with title, stat, reviewed box
@@ -262,6 +266,10 @@ something this list missed; a line is never reworded to pass.
 - [x] Theme: system, dark, light
 - [~] Palettes warm and silverpoint; fonts; text size; word spacing; motion
 - [x] Onboarding / welcome
+- [ ] Welcome: shown until both tools are settled or skipped; steps inline, each skippable; Start reviewing waits for both
+- [ ] Motion follows the system's reduce-motion; the theme follows the system as it changes
+- [ ] Settings' options in the web's order
+- [ ] Stack: a link to another repo says a stack lives in one repo; a failed retarget offers Try again
 
 ## Claude (§9)
 - [x] Claude Code setup dialog: install, sign in with a link and a pasted code, ready
@@ -292,4 +300,6 @@ something this list missed; a line is never reworded to pass.
 - [ ] Map: opening the view reads the map again and starts at layer 1, after, fitted
 - [ ] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
 - [ ] Map: the drawing card's clock ticks each second
+- [ ] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
+- [ ] The answered notice holds off only when the thread is open and in sight, and counts its time while the app is in front
 
