@@ -124,11 +124,8 @@ pub struct DiffCanvas {
     zoom_seen: (f32, Option<std::time::Instant>),
     zooming: bool,
     settle: Option<Task<()>>,
-    /// The text size each file was last drawn at.
+    /// The text size each file was last drawn at, for the frames log's count of the frames that changed it.
     rems: HashMap<usize, f32>,
-    /// How many files' text took a new size this frame.
-    resized: usize,
-    turn: usize,
     /// You're in a file: clicking into one, or stepping, engages; the background disengages.
     engaged: bool,
     /// A drag of the background: where it started, and the camera then.
@@ -201,8 +198,6 @@ impl DiffCanvas {
             zooming: false,
             settle: None,
             rems: HashMap::new(),
-            resized: 0,
-            turn: 0,
             engaged: true,
             drag: None,
             before_fit: None,
@@ -731,19 +726,8 @@ impl DiffCanvas {
         // again line by line, three times what a frame of the same code costs otherwise, so a moving zoom pays that
         // once in four frames or so. When it stops, the text is the zoom's size exactly.
         let text = s.min(MAX_TEXT);
-        // While it moves, the size wanted is a step's; when it has stopped, the zoom's own. Either way, of the files
-        // on stage one a frame takes a new size: the one you're in every other frame, the rest in turn between.
-        // A frame that resized them all at once, as the first after a pinch did, was three or four times too long.
-        let wanted = window_rem() * if self.zooming { 2f32.powf(((text.log2() * 16.) + 0.001).floor() / 16.) } else { text };
-        let rem = match self.rems.get(&f).copied().filter(|was| with_code && *was != wanted) {
-            Some(was) if self.resized >= 1 => {
-                self.waiting = true;
-                was
-            }
-            _ => wanted,
-        };
-        if with_code && self.rems.insert(f, rem) != Some(rem) {
-            self.resized += 1;
+        let rem = window_rem() * if self.zooming { 2f32.powf(((text.log2() * 16.) + 0.001).floor() / 16.) } else { text };
+        if crate::frames::on() && self.rems.insert(f, rem) != Some(rem) && with_code {
             crate::frames::tally(if self.zooming { "text resized (stepped)" } else { "text resized (exact)" });
         }
         let content = Scaled { rem: px(rem), child: v_flex().size_full().child(header).child(body).into_any_element() };
@@ -1063,20 +1047,8 @@ impl Render for DiffCanvas {
                 x < sw && x + w > 0. && y < sh && y + h > 0.
             })
             .collect();
-        (self.fresh, self.waiting, self.resized) = (0, false, 0);
-        // What a frame gives only some of the files, it gives in turn: a different one first each frame.
-        self.turn = self.turn.wrapping_add(1);
-        let n = visible.len().max(1);
-        let mut order: Vec<usize> = (0..visible.len()).map(|i| (i + self.turn / 2) % n).collect();
-        if self.turn % 2 == 0 {
-            order.sort_by_key(|&i| Some(visible[i]) != active);
-        }
-        let mut drawn: Vec<Option<AnyElement>> = visible.iter().map(|_| None).collect();
-        for i in order {
-            let f = visible[i];
-            drawn[i] = Some(self.viewer(f, Some(f) == active && self.engaged, related.contains(&f), cx));
-        }
-        let viewers: Vec<AnyElement> = drawn.into_iter().flatten().collect();
+        (self.fresh, self.waiting) = (0, false);
+        let viewers: Vec<AnyElement> = visible.iter().map(|&f| self.viewer(f, Some(f) == active && self.engaged, related.contains(&f), cx)).collect();
         if self.waiting {
             window.request_animation_frame();
         }
