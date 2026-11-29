@@ -344,18 +344,67 @@ impl ConversationView {
             (Some(start), Some(line)) if line >= start => (line - start + 1) as usize,
             _ => 1,
         };
-        let rows: Vec<&str> = thread.hunk.lines().filter(|l| !l.starts_with("@@")).collect();
+        // Each line with its numbers as they were then: old and new, counted from the hunk's heading.
+        let mut lines = thread.hunk.lines();
+        let heading = lines.next().unwrap_or("");
+        let start = |sign: char| heading.split(sign).nth(1).and_then(|rest| rest.split([',', ' ']).next()).and_then(|n| n.parse::<u32>().ok());
+        let (mut old, mut new) = (start('-').unwrap_or(1), start('+').unwrap_or(1));
+        let rows: Vec<(char, Option<u32>, Option<u32>, &str)> = lines
+            .filter(|l| !l.is_empty() && !l.starts_with('\\') && !l.starts_with("@@"))
+            .map(|l| {
+                let kind = l.chars().next().unwrap_or(' ');
+                let text = l.get(1..).unwrap_or("");
+                match kind {
+                    '+' => {
+                        new += 1;
+                        ('+', None, Some(new - 1), text)
+                    }
+                    '-' => {
+                        old += 1;
+                        ('-', Some(old - 1), None, text)
+                    }
+                    _ => {
+                        old += 1;
+                        new += 1;
+                        (' ', Some(old - 1), Some(new - 1), text)
+                    }
+                }
+            })
+            .collect();
         let keep = marked.clamp(4, 20).min(rows.len());
         if keep > 0 {
-            block = block.child(v_flex().py_1().border_t_1().border_color(border).font_family(mono).text_xs().children(rows[rows.len() - keep..].iter().enumerate().map(|(i, row)| {
-                let on = i + marked >= keep;
-                let bg = match row.chars().next() {
-                    Some('+') => Some(theme.green_light),
-                    Some('-') => Some(theme.red_light),
-                    _ => None,
-                };
-                div().px_3().whitespace_nowrap().overflow_hidden().when_some(bg, |line, bg| line.bg(bg)).when(!on, |line| line.text_color(muted)).child(row.to_string())
-            })));
+            let hidden = rows.len() - keep;
+            let number = |n: Option<u32>| div().w(px(38.)).flex_none().text_right().text_color(muted).child(n.map(|n| n.to_string()).unwrap_or_default());
+            block = block.child(
+                v_flex()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(border)
+                    .font_family(mono)
+                    .text_xs()
+                    .when(hidden > 0 && marked > 20, |code| code.child(div().px_3().text_color(muted).child(format!("{hidden} more lines above"))))
+                    .children(rows[hidden..].iter().enumerate().map(|(i, (kind, o, n, text))| {
+                        let on = i + marked >= keep;
+                        let bg = match kind {
+                            '+' => Some(theme.green_light),
+                            '-' => Some(theme.red_light),
+                            _ => None,
+                        };
+                        h_flex()
+                            .gap_2()
+                            .pr_3()
+                            .when_some(bg, |line, bg| line.bg(bg))
+                            .when(!on, |line| line.text_color(muted))
+                            .child(number(*o))
+                            .child(number(*n))
+                            .child(div().w(px(10.)).flex_none().child(match kind {
+                                '+' => "+",
+                                '-' => "−",
+                                _ => " ",
+                            }))
+                            .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text.to_string()))
+                    })),
+            );
         }
         for c in &thread.comments {
             block = block.child(

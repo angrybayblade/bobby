@@ -221,7 +221,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Links out to GitHub: the PR, each comment and review, commits, each check's details
 - [~] The other checks, folded, and each check's duration
 - [~] Outdated threads' "Open in Conversation" opens and centres that thread
-- [ ] Thread excerpts with line numbers, signs and colour; suggestions as before and after
+- [~] Thread excerpts with line numbers, signs and colour; suggestions as before and after
 - [~] Esc cancels an edit; delete's second click expires; a failed edit stays open; resolving folds; the timeline in time order
 
 ## Flow (§4.3)
