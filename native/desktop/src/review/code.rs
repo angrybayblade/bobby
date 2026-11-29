@@ -111,6 +111,9 @@ pub struct CodePane {
     in_file: bool,
     /// A posted comment of yours being edited.
     editing: Option<(String, Entity<TextareaState>)>,
+    edit_keys: Option<Subscription>,
+    /// The comments setting as last seen: when `C` flips it, your own choices for threads and files give way.
+    comments_set: String,
     /// A posted comment of yours that a second click deletes: the first asked.
     confirm: Option<String>,
     /// Every thread here folded, whatever the setting says.
@@ -307,6 +310,12 @@ impl CodePane {
         let diff = cx.new(|cx| DiffState::new(files, cx).with_mode(mode).with_expansion_lines(12));
         let subscription = cx.subscribe(&review, |this: &mut Self, review, change: &Changed, cx| match change {
             Changed::Settings => {
+                let comments = review.read(cx).setting("comments", "open").to_string();
+                let was = std::mem::replace(&mut this.comments_set, comments.clone());
+                if was != comments && !was.is_empty() {
+                    this.folds.clear();
+                    this.quiet = false;
+                }
                 let mode = mode_of(review.read(cx));
                 this.diff.update(cx, |diff, cx| {
                     if diff.mode() != mode {
@@ -354,7 +363,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, edit_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -1206,7 +1215,11 @@ impl CodePane {
                     menu
                 }));
             }
-            let own = !c.pending && model.me.as_ref().is_some_and(|me| me.login == c.author);
+            if !c.url.is_empty() {
+                let url = c.url.clone();
+                reactions = reactions.child(Button::new(SharedString::from(format!("out:{}", c.id))).xsmall().ghost().label("↗").tooltip("Open on GitHub").on_click(move |_, _, cx| crate::ui::open_url(&url, cx)));
+            }
+            let own = model.me.as_ref().is_some_and(|me| me.login == c.author);
             let editing = edit.as_ref().filter(|e| e.0 == c.id).map(|e| e.1.clone());
             let sure = confirm.as_deref() == Some(c.id.as_str());
             let (edit_pane, delete_pane, delete_review, id) = (pane.clone(), pane.clone(), review.clone(), c.id.clone());
@@ -1222,6 +1235,18 @@ impl CodePane {
                                 let end = state.value().len();
                                 state.set_selected_range(end..end, cx);
                             });
+                            // ⌘↵ saves it; with nothing written, the box stays.
+                            let (review, comment) = (this.review.clone(), id.clone());
+                            this.edit_keys = Some(cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
+                                if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                                    let body = input.read(cx).value().trim().to_string();
+                                    if !body.is_empty() {
+                                        review.update(cx, |r, cx| r.edit_posted("review", &comment, body, cx));
+                                        this.editing = None;
+                                        cx.notify();
+                                    }
+                                }
+                            }));
                             this.editing = Some((id.clone(), input));
                             cx.notify();
                         })

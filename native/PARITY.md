@@ -166,11 +166,11 @@ something this list missed; a line is never reworded to pass.
 - [ ] Drafts and private notes collapse: one, a file's, the PR's
 - [ ] Private notes float beside the line, with their range; an unfinished one says so
 - [~] A save that fails keeps what you typed, and says posting or saving meanwhile
-- [ ] Editing a posted comment: ⌘↵ saves, esc cancels; a reply box per thread, and esc in it; the file note's ⌘↵ and esc
-- [ ] A comment's link out to GitHub
+- [~] Editing a posted comment: ⌘↵ saves, esc cancels; a reply box per thread, and esc in it; the file note's ⌘↵ and esc
+- [~] A comment's link out to GitHub
 - [ ] GitHub's own rendering of a comment (images, mentions, task lists); Claude's reference links in drafts and notes
 - [ ] Suggest change goes in at the caret, and works on lines outside the hunks
-- [ ] Your pending comments can be edited and deleted; a collapsed thread shows its faces and tags; C clears per-thread choices
+- [~] Your pending comments can be edited and deleted; a collapsed thread shows its faces and tags; C clears per-thread choices
 
 ## Diff (§4.1)
 - [x] A viewer per file placed as a graph (layered)
