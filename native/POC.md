@@ -69,6 +69,23 @@ typing), and GitHub writes are made on the sandbox PR and undone.
 - **Performance** is untouched: every pan and zoom step redraws and re-lays out text.
 - LLM features (out of scope): agent review, asks, map, Claude setup, Claude's tree switch.
 
+- **Zoom moves in steps.** Text at a size it wasn't at last frame is shaped again line by line, and at a size it
+  has never been at its letters are drawn from nothing: a zoom that gave every frame a new size cost three times a
+  pan. So Diff's canvas zooms 32 steps to a doubling under 1.1× (`text_step`, review/canvas.rs) and the Map 48
+  (`snap`, review/map.rs), frame and text together. Text in steps under a frame scaled freely was tried: it
+  jumped about inside its frame.
+- **Kept between frames.** GPUI draws a view again only when it or what it read changed, if it's placed with
+  `AnyView::cached`, and only at the same place: code panes (`code::kept`), the file tree, the bar on top and the
+  key hints are (`ui::Island` for the parts of a view). A pane the diff viewer must draw twice after a resize
+  asks for it itself (CodePane's render).
+- **Measuring:** `target/hc.sh [runs]` times every view's pan, zoom, key step, hover and idle frame off-screen
+  (`--keys "bench:pan bench:zoom bench:sip bench:key:j bench:hover idle"`). `BOBBY_FRAMES=<file>` in a real window
+  writes a line per gesture: its view, every frame's median and worst by phase, how far apart they came. Off-screen
+  medians match the window's. The first frame after a pause costs two to four times the rest, in either: the
+  processor waking, not the app.
+- **Deliberate differences from the web app:** the bar's right side reads level, meter, Inline / Split; zoom in
+  steps (above).
+
 ## Running it
 
     cd native && cargo run --release -- --server http://127.0.0.1:4200

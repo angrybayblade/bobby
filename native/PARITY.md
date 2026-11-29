@@ -40,7 +40,7 @@ something this list missed; a line is never reworded to pass.
 - [x] "Since your review" pill
 - [x] Language-server chips and their card
 - [x] Crumbs: PR, commit range, core, page; click sets the level
-- [x] Layout switch and level meter
+- [x] Layout switch and level meter (native order: the level's name, its meter, then Inline / Split)
 - [x] Parked thought in the crumb bar
 - [x] Key-hint footer per level and view
 - [x] Hints fade once learned (settings.hints, hintUses)
@@ -120,7 +120,7 @@ something this list missed; a line is never reworded to pass.
 
 ## Diff (§4.1)
 - [x] A viewer per file placed as a graph (layered)
-- [x] Pan and zoom, text capped at 1.1×
+- [x] Pan and zoom, text capped at 1.1× (native: under 1.1× the zoom moves in steps of about 2%)
 - [x] Levels: overview frame, core frame, details with rails
 - [x] Viewer header: path, band chip, stat, mark viewed, details
 - [x] Viewer header: layout toggle, comments toggle, file note
@@ -197,7 +197,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Palette: Claude's tools for this PR…, Go through Claude's findings
 - [x] Map: Draw the map, then its steps and clock while Claude draws
 - [x] Map layers laid out top to bottom; the slider fades before and after; split side by side
-- [x] Map zooms; a part opens its code; crumbs, layer meter, slider; ← → enter esc
+- [x] Map zooms (native: in steps of about 1.5%); a part opens its code; crumbs, layer meter, slider; ← → enter esc
 - [~] Map's banners (redrawing, failed, stale) and Redraw
 - [x] Map in the view switcher, Ctrl+2, the tour and the help sheet
 
