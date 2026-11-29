@@ -901,83 +901,247 @@ pub fn open_welcome_back(review: Entity<Review>, window: &mut Window, cx: &mut A
 
 /// ⌘-click on a name: where it's declared, its type, and its code. With `uses`, ⌘⇧-click: everywhere it's used.
 pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word: String, uses: bool, window: &mut Window, cx: &mut App) {
-    let (client, id) = {
-        let r = review.read(cx);
-        (r.client.clone(), r.id.clone())
-    };
-    let handle = window.window_handle();
-    cx.spawn(async move |cx| {
-        let route = format!("{}?path={}&line={line}&col={col}", if uses { "references" } else { "inspect" }, crate::api::encode(&path));
-        let (c, i) = (client.clone(), id.clone());
-        let answer = cx.background_spawn(async move { c.review::<Value>(&i, &route) }).await;
-        // Its code: the lines it's declared on, from the file at the head commit.
-        let to = answer.as_ref().ok().and_then(|a| a.get("to")).cloned();
-        let code = match to.as_ref().and_then(|t| t.get("path").and_then(Value::as_str).map(str::to_string)) {
-            Some(file) if !uses => {
-                let lines = cx.background_spawn(async move { client.file(&id, &file, false) }).await.unwrap_or_default();
-                let from = to.as_ref().and_then(|t| t["line"].as_u64()).unwrap_or(1).max(1) as usize;
-                let end = to.as_ref().and_then(|t| t["end"].as_u64()).map(|e| e as usize).unwrap_or(from + 24).min(from + 60).min(lines.len());
-                lines.get(from - 1..end).map(|l| l.join("\n")).unwrap_or_default()
-            }
-            _ => String::new(),
+    let view = cx.new(|cx| {
+        let mut view = Inspector { review, trail: Vec::new(), only: 0 };
+        view.look(Looked { path, line, col, word, uses, answer: None, code: Vec::new(), from: 1 }, cx);
+        view
+    });
+    window.open_dialog(cx, move |dialog, _, _| dialog.w(px(900.)).child(view.clone()));
+}
+
+/// One thing looked up in the inspector: a name where it was clicked, and what the server said of it.
+struct Looked {
+    path: String,
+    line: u32,
+    col: usize,
+    word: String,
+    uses: bool,
+    /// None while it's being looked up.
+    answer: Option<Result<Value, String>>,
+    /// The declaration's lines, and the line the first is.
+    code: Vec<String>,
+    from: usize,
+}
+
+/// The inspector: a trail of the names you've looked up, the last one shown.
+pub struct Inspector {
+    review: Entity<Review>,
+    trail: Vec<Looked>,
+    /// Which uses are listed: all, or one group (1 in the diff, 2 in the PR's files, 3 elsewhere).
+    only: usize,
+}
+
+impl Inspector {
+    /// Looks a name up, and shows it at the end of the trail once the server answers.
+    fn look(&mut self, entry: Looked, cx: &mut Context<Self>) {
+        let (client, id) = {
+            let r = self.review.read(cx);
+            (r.client.clone(), r.id.clone())
         };
-        cx.update_window(handle, move |_, window, cx| {
-            let answer = match answer {
-                Ok(answer) => answer,
-                Err(error) => return review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't look it up: {error}")))),
-            };
-            let word = word.clone();
-            window.open_dialog(cx, move |dialog, _, cx| {
-                let l = crate::ui::look(cx);
-                let name = answer.get("name").and_then(Value::as_str).unwrap_or(&word).to_string();
-                let text = |key: &str| answer.get(key).and_then(Value::as_str).map(str::to_string);
-                let mut body = v_flex().id("inspect").max_h(px(560.)).overflow_y_scrollbar().gap_3();
-                if answer.get("pending").and_then(Value::as_bool).unwrap_or(false) {
-                    body = body.child(div().text_sm().text_color(l.muted).child("Its language server is still loading: this is what the syntax alone says."));
+        let route = format!("{}?path={}&line={}&col={}", if entry.uses { "references" } else { "inspect" }, crate::api::encode(&entry.path), entry.line, entry.col);
+        let (uses, at) = (entry.uses, self.trail.len());
+        self.trail.push(entry);
+        self.only = 0;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (c, i) = (client.clone(), id.clone());
+            let answer = cx.background_spawn(async move { c.review::<Value>(&i, &route) }).await;
+            // Its code: the lines it's declared on, from the file at the head commit; as many as 300.
+            let to = answer.as_ref().ok().and_then(|a| a.get("to")).cloned().filter(Value::is_object);
+            let (mut code, mut from) = (Vec::new(), 1);
+            if let (Some(to), false) = (&to, uses) {
+                let file = to["path"].as_str().unwrap_or("").to_string();
+                let lines = cx.background_spawn(async move { client.file(&id, &file, false) }).await.unwrap_or_default();
+                from = to["line"].as_u64().unwrap_or(1).max(1) as usize;
+                let end = to["end"].as_u64().map(|e| e as usize).unwrap_or(from + 12).min(lines.len());
+                code = lines.get(from - 1..end.max(from - 1)).map(<[String]>::to_vec).unwrap_or_default();
+            }
+            this.update(cx, |this, cx| {
+                if let Some(entry) = this.trail.get_mut(at) {
+                    (entry.answer, entry.code, entry.from) = (Some(answer), code, from);
                 }
-                if uses {
-                    let refs = answer.get("refs").and_then(Value::as_array).cloned().unwrap_or_default();
-                    let total = answer.get("total").and_then(Value::as_u64).unwrap_or(refs.len() as u64);
-                    body = body.child(div().text_sm().text_color(l.muted).child(format!("{total} use{}", if total == 1 { "" } else { "s" })));
-                    for (i, r) in refs.into_iter().enumerate() {
-                        let (file, at) = (r["path"].as_str().unwrap_or("").to_string(), r["line"].as_u64().unwrap_or(0) as u32);
-                        let model = review.clone();
-                        let go = file.clone();
-                        body = body.child(
-                            v_flex()
-                                .id(("use", i))
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|row| row.bg(l.raised))
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    model.update(cx, |r, cx| r.go_to_line(&go, Some(at), 2, cx))
-                                })
-                                .child(div().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(format!("{file}:{at}  {}", r["scope"].as_str().unwrap_or(""))))
-                                .child(div().font_family(l.mono.clone()).text_xs().truncate().child(r["text"].as_str().unwrap_or("").trim().to_string())),
-                        );
-                    }
-                } else {
-                    match (answer.get("to"), text("ext")) {
-                        (Some(to), _) if to.is_object() => body = body.child(div().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(format!("declared in {}:{}", to["path"].as_str().unwrap_or(""), to["line"]))),
-                        (_, Some(ext)) => body = body.child(div().text_sm().text_color(l.muted).child(format!("from {ext}, outside this repository"))),
-                        _ => body = body.child(div().text_sm().text_color(l.muted).child("Bobby couldn't find where it's declared.")),
-                    }
-                    if let Some(hover) = text("hover") {
-                        body = body.child(gpui_kit::component::text::TextView::markdown("hover", hover).selectable(true));
-                    }
-                    if !code.is_empty() {
-                        body = body.child(div().p_3().rounded_md().border_1().border_color(l.line).bg(l.raised).font_family(l.mono.clone()).text_xs().child(gpui_kit::component::text::TextView::markdown("code", format!("```\n{code}\n```"))));
-                    }
-                }
-                dialog.title(div().font_family(l.mono.clone()).child(name)).w(px(720.)).child(body)
-            });
+                cx.notify();
+            })
+            .ok();
         })
-        .ok();
-    })
-    .detach();
+        .detach();
+    }
+
+    /// Which group a use is in: 1 in the diff, 2 in one of the PR's files, 3 elsewhere.
+    fn group(review: &Review, path: &str, line: u32) -> usize {
+        if review.graph.hunks.iter().any(|h| h.file == path && h.lines.iter().any(|l| l.t != "-" && l.n == Some(line))) {
+            1
+        } else if review.graph.files.iter().any(|f| f.path == path && f.status != "deleted") {
+            2
+        } else {
+            3
+        }
+    }
+}
+
+impl Render for Inspector {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = crate::ui::look(cx);
+        let review = self.review.read(cx);
+        let Some(entry) = self.trail.last() else { return div().into_any_element() };
+        let muted = |t: String| div().text_sm().text_color(l.muted).child(t);
+        // The trail: each name looked up on the way here; a click goes back to it.
+        let crumbs = h_flex().flex_wrap().gap_1().font_family(l.mono.clone()).children(self.trail.iter().enumerate().map(|(i, e)| {
+            let last = i + 1 == self.trail.len();
+            let name = e.answer.as_ref().and_then(|a| a.as_ref().ok()).and_then(|a| a["name"].as_str()).unwrap_or(&e.word).to_string();
+            h_flex()
+                .gap_1()
+                .when(i > 0, |c| c.child(div().text_color(l.faint).child("›")))
+                .child(div().id(("crumb", i)).when(last, |c| c.font_weight(FontWeight::SEMIBOLD)).when(!last, |c| c.text_color(l.muted).cursor_pointer()).child(if e.uses { format!("uses of {name}") } else { name }).on_click(cx.listener(move |this, _, _, cx| {
+                    this.trail.truncate(i + 1);
+                    cx.notify();
+                })))
+        }));
+        let mut body = v_flex().id("inspect").max_h(px(600.)).overflow_y_scrollbar().gap_3().child(crumbs);
+        let answer = match &entry.answer {
+            None => return body.child(muted("looking…".into())).into_any_element(),
+            Some(Err(error)) => return body.child(div().text_sm().text_color(l.risk).child(format!("Couldn't look it up: {error}"))).into_any_element(),
+            Some(Ok(answer)) => answer,
+        };
+        let text = |key: &str| answer.get(key).and_then(Value::as_str).map(str::to_string);
+        let (via, pending) = (text("via").unwrap_or_default(), answer["pending"].as_bool().unwrap_or(false));
+        let server = answer.get("server").filter(|s| s.is_object());
+        // Why it found less than it might: types still loading, or no language server for this code.
+        let lacking = if pending {
+            ": types are still loading, try again in a moment".to_string()
+        } else {
+            match server.filter(|s| s["state"] != "done") {
+                Some(server) => format!(": locals and members of values need the {} language server", server["title"].as_str().unwrap_or("")),
+                None => String::new(),
+            }
+        };
+        let badge = match via.as_str() {
+            "lsp" => Some(("types", "Found by the language server")),
+            "syntax" => Some(("imports", "Found through imports and the syntax tree, without types")),
+            _ => None,
+        };
+        let badge = badge.map(|(name, tip)| div().id("via").flex_none().px(px(5.)).rounded(px(2.)).border_1().border_color(l.line).text_size(px(10.)).text_color(l.muted).child(name.to_uppercase()).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)));
+        if answer["changed"].as_bool().unwrap_or(false) {
+            body = body.child(div().text_sm().text_color(l.warn).child("This file has changed since the review started, so it's answered from imports alone. Restart Bobby to inspect it with types."));
+        }
+        if entry.uses {
+            let refs = answer["refs"].as_array().cloned().unwrap_or_default();
+            let total = answer["total"].as_u64().unwrap_or(refs.len() as u64) as usize;
+            // In the diff first, then the PR's files, then the rest; the file you clicked in first of each.
+            let mut uses: Vec<(usize, String, u32, String, String)> = refs.iter().map(|r| {
+                let (path, line) = (r["path"].as_str().unwrap_or("").to_string(), r["line"].as_u64().unwrap_or(0) as u32);
+                (Self::group(review, &path, line), path, line, r["scope"].as_str().unwrap_or("").to_string(), r["text"].as_str().unwrap_or("").trim().to_string())
+            }).collect();
+            uses.sort_by(|a, b| (a.0, a.1 != entry.path, &a.1, a.2).cmp(&(b.0, b.1 != entry.path, &b.1, b.2)));
+            uses.dedup_by(|a, b| a.1 == b.1 && a.2 == b.2);
+            let counts: Vec<usize> = (0..4).map(|g| uses.iter().filter(|u| g == 0 || u.0 == g).count()).collect();
+            let count = move |g: usize| counts[g];
+            let files = uses.iter().map(|u| &u.1).collect::<std::collections::HashSet<_>>().len();
+            if uses.is_empty() {
+                let why = if pending { ": types are still loading, try again in a moment" } else if via == "lsp" { "" } else { " through imports (uses through a value need the language server)" };
+                return body.child(h_flex().gap_2().children(badge).child(muted(format!("No uses found{why}.")))).into_any_element();
+            }
+            body = body.child(h_flex().gap_2().children(badge).child(muted(format!("Used {total} time{} in {files} file{}", if total == 1 { "" } else { "s" }, if files == 1 { "" } else { "s" }))));
+            let only = self.only;
+            body = body.child(h_flex().gap_1().children([(0, "All"), (1, "In the diff"), (2, "In the PR"), (3, "Elsewhere")].into_iter().map(|(g, name)| {
+                let n = count(g);
+                div().id(("only", g)).px_2().py_0p5().rounded_full().border_1().border_color(if only == g { l.signal } else { l.line }).text_xs().text_color(if n == 0 { l.faint } else if only == g { l.text } else { l.muted }).when(n > 0, |c| c.cursor_pointer()).child(format!("{name} {n}")).on_click(cx.listener(move |this, _, _, cx| {
+                    if n > 0 {
+                        this.only = g;
+                        cx.notify();
+                    }
+                }))
+            })));
+            // A card per file and group, its uses a row each.
+            let mut card: Option<(usize, String, Div)> = None;
+            let mut cards: Vec<Div> = Vec::new();
+            for (i, (group, path, line, scope, code)) in uses.into_iter().filter(|u| only == 0 || u.0 == only).take(200).enumerate() {
+                if card.as_ref().is_none_or(|c| c.0 != group || c.1 != path) {
+                    cards.extend(card.take().map(|c| c.2));
+                    let (dir, name) = path.rsplit_once('/').map(|(d, n)| (format!("{d}/"), n.to_string())).unwrap_or((String::new(), path.clone()));
+                    let tag = ["", "in diff", "in PR", "elsewhere"][group];
+                    card = Some((group, path.clone(), v_flex().rounded_md().border_1().border_color(l.line).child(
+                        h_flex().gap_2().px_2().py_1().bg(l.raised).rounded_t_md().font_family(l.mono.clone()).text_xs()
+                            .child(div().flex_none().px(px(5.)).rounded(px(2.)).border_1().border_color(l.line).text_size(px(10.)).text_color(if group == 1 { l.signal } else { l.muted }).child(tag.to_uppercase()))
+                            .child(div().flex_none().font_weight(FontWeight::BOLD).child(name))
+                            .child(div().flex_1().min_w_0().truncate().text_color(l.faint).child(dir)),
+                    )));
+                }
+                let (model, go, shown) = (self.review.clone(), path.clone(), review.pid_at(&path, Some(line)).is_some());
+                let row = h_flex()
+                    .id(("use", i))
+                    .gap_3()
+                    .px_2()
+                    .py_0p5()
+                    .font_family(l.mono.clone())
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(l.raised))
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        // In the review: to the line. Elsewhere: its code, in a window of its own.
+                        if shown {
+                            model.update(cx, |r, cx| r.go_to_line(&go, Some(line), 2, cx))
+                        } else {
+                            let (model, go) = (model.clone(), go.clone());
+                            window.defer(cx, move |window, cx| open_ref(model, go, false, line, line, window, cx));
+                        }
+                    })
+                    .child(div().w(px(44.)).flex_none().text_right().text_color(l.faint).child(line.to_string()))
+                    .child(div().flex_1().min_w_0().truncate().child(code))
+                    .when(!scope.is_empty(), |row| row.child(div().flex_none().max_w(px(240.)).truncate().text_color(l.faint).child(scope)));
+                if let Some(card) = card.as_mut() {
+                    card.2 = std::mem::replace(&mut card.2, div()).child(row);
+                }
+            }
+            cards.extend(card.map(|c| c.2));
+            body = body.children(cards);
+            let listed = count(only).min(200);
+            if count(only) > listed {
+                body = body.child(muted(format!("and {} more", count(only) - listed)));
+            }
+        } else {
+            let to = answer.get("to").filter(|t| t.is_object());
+            let pr = &review.graph.pr;
+            let place = match (to, text("ext")) {
+                (Some(to), _) => {
+                    let (path, line) = (to["path"].as_str().unwrap_or("").to_string(), to["line"].as_u64().unwrap_or(0));
+                    let link = (!pr.local()).then(|| format!("https://github.com/{}/{}/blob/{}/{}#L{}{}", pr.owner, pr.repo, pr.head_sha, path, line, to["end"].as_u64().map(|e| format!("-L{e}")).unwrap_or_default()));
+                    h_flex().gap_2().children(badge).child(div().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(format!("{path}:{line}"))).when_some(link, |row, link| row.child(div().id("on-github").text_xs().text_color(l.signal).cursor_pointer().child("GitHub ↗").on_click(move |_, _, cx| crate::ui::open_url(&link, cx))))
+                }
+                (None, Some(ext)) => h_flex().gap_2().children(badge).child(muted(format!("in {ext}, outside this repo"))),
+                _ => h_flex().gap_2().children(badge).child(muted(format!("not found{lacking}"))),
+            };
+            body = body.child(place);
+            if let Some(hover) = text("hover") {
+                let hover: String = hover.chars().take(1200).collect();
+                body = body.child(gpui_kit::component::text::TextView::markdown("hover", hover).selectable(true));
+            }
+            if !entry.code.is_empty() {
+                let shown = entry.code.len().min(300);
+                let lang = to.and_then(|t| t["path"].as_str()).and_then(|p| p.rsplit('.').next()).unwrap_or("").to_string();
+                let numbers = (entry.from..entry.from + shown).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+                body = body.child(
+                    h_flex()
+                        .items_start()
+                        .gap_3()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(l.line)
+                        .bg(l.raised)
+                        .font_family(l.mono.clone())
+                        .text_xs()
+                        .child(div().flex_none().text_right().text_color(l.faint).whitespace_nowrap().child(gpui_kit::component::text::TextView::markdown("numbers", format!("```\n{numbers}\n```"))))
+                        .child(div().flex_1().min_w_0().child(gpui_kit::component::text::TextView::markdown("code", format!("```{lang}\n{}\n```", entry.code[..shown].join("\n"))).selectable(true))),
+                );
+                if entry.code.len() > shown {
+                    body = body.child(muted(format!("⋯ {} more lines", entry.code.len() - shown)));
+                }
+            }
+        }
+        body.into_any_element()
+    }
 }
 
 // ── Stack ───────────────────────────────────────────────────────────────────────────────────────────────────────────
