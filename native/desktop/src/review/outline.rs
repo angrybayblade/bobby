@@ -18,6 +18,9 @@ pub struct OutlineView {
     expanded: HashSet<String>,
     /// The rail's scroll, and the focus it last scrolled to.
     rail_scroll: ScrollHandle,
+    /// The story's scroll, and the step it was last brought to.
+    story_scroll: ScrollHandle,
+    story_at: String,
     scrolled_to: String,
     _subscription: Subscription,
 }
@@ -72,7 +75,7 @@ impl OutlineView {
             }
             cx.notify();
         });
-        Self { review, page, filled: false, expanded: HashSet::new(), rail_scroll: ScrollHandle::new(), scrolled_to: String::new(), _subscription: subscription }
+        Self { review, page, filled: false, expanded: HashSet::new(), rail_scroll: ScrollHandle::new(), story_scroll: ScrollHandle::new(), story_at: String::new(), scrolled_to: String::new(), _subscription: subscription }
     }
 
     /// The rail, and which of its rows is the one you're on.
@@ -201,6 +204,7 @@ impl OutlineView {
                         })
                         .child(div().flex_none().text_xs().text_color(if placed.pl.band == Band::Core { accent } else { muted }).child(glyph(placed.pl.band, change)))
                         .child(div().flex_1().min_w_0().truncate().when(reviewed, |t| t.text_color(muted)).child(placed.pl.title.clone()))
+                        .when(placed.pl.risk.as_deref() == Some("high"), |row| row.child(div().flex_none().size(px(7.)).rounded_full().bg(cx.theme().red)))
                         .children(label.map(|l| div().flex_none().max_w(px(90.)).truncate().text_xs().text_color(muted).child(l)))
                         .children(band.map(|b| div().flex_none().text_xs().text_color(muted).child(b.label())))
                         .when(review.is_flagged(&pid), |row| row.child(div().flex_none().text_color(theme.yellow).child("⚑")))
@@ -306,7 +310,7 @@ impl OutlineView {
     }
 
     /// A core's story: its bands and their steps, the focused one with its code.
-    fn story(&self, ci: usize, cx: &App) -> AnyElement {
+    fn story(&self, ci: usize, cx: &App) -> Div {
         let review = self.review.read(cx);
         let theme = cx.theme();
         let (muted, border, accent, hover, ok) = (theme.muted_foreground, theme.border, theme.blue, theme.list_hover, theme.green);
@@ -354,7 +358,7 @@ impl OutlineView {
                 }
             }
         }
-        story.into_any_element()
+        story
     }
 }
 
@@ -370,9 +374,32 @@ impl Render for OutlineView {
         let review = self.review.read(cx);
         let theme = cx.theme();
         let core = review.get(&review.focus).map(|p| p.ci);
+        // The story keeps the step you're on in sight too: where it is among the story's own items.
+        if let (1, Some(ci), true) = (review.level, core, self.story_at != review.focus) {
+            let core = &review.graph.cores[ci];
+            let mut at = 3 + core.hook.as_ref().is_some_and(|h| !h.is_empty()) as usize;
+            let mut found = None;
+            for band in BANDS {
+                let steps: Vec<_> = review.band(core, band).collect();
+                if steps.is_empty() {
+                    continue;
+                }
+                at += 1;
+                for pl in steps {
+                    if review.canonical(&pl.id) == review.focus {
+                        found = Some(at);
+                    }
+                    at += 1;
+                }
+            }
+            if let Some(at) = found {
+                self.story_scroll.scroll_to_item(at);
+            }
+            self.story_at = review.focus.clone();
+        }
         let pane = match (review.level, core) {
             (2, _) => div().size_full().child(super::code::kept(&self.page)).into_any_element(),
-            (1, Some(ci)) => div().id("story").size_full().overflow_y_scrollbar().child(self.story(ci, cx)).into_any_element(),
+            (1, Some(ci)) => self.story(ci, cx).id("story").size_full().overflow_y_scroll().track_scroll(&self.story_scroll).into_any_element(),
             _ => div().id("overview").size_full().overflow_y_scrollbar().child(self.overview(cx)).into_any_element(),
         };
         h_flex()

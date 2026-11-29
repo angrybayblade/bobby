@@ -237,7 +237,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] The overview groups cores into concerns by module, the largest first
 - [ ] The camera you set comes back after a page
 - [ ] Folding keeps the path to the focus and its neighbours in sight
-- [ ] High-risk dot, and a card's band and why on hover
+- [~] High-risk dot, and a card's band and why on hover
 
 ## Outline (§4.4)
 - [x] Rail: cores with progress dots; the open core's tree with via and band
@@ -245,9 +245,9 @@ something this list missed; a line is never reworded to pass.
 - [x] Arrow keys; f hides the rail
 - [x] Folding of long child lists; rail scrolls to the current row
 - [~] Arrows with nowhere to go do nothing
-- [ ] The story scrolls to the step you are on, and to the top for another core
+- [~] The story scrolls to the step you are on, and to the top for another core
 - [ ] Relies-on and affects fold separately, each with its own "+N more"
-- [ ] High-risk dot and band · why on a row; the End page in the reading pane; your own key in the hint
+- [~] High-risk dot and band · why on a row; the End page in the reading pane; your own key in the hint
 
 ## Lens (§4.5)
 - [x] Overview cards; ring with neighbours, focus card, orbit
@@ -255,7 +255,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Click neighbour, orbit dot, focus card
 - [x] Arrows: with no edge that way, the first page a dependency level over; ↑ ↓ among pages at the same level; a dead end does nothing
 - [x] At the overview the arrows move between cores' core changes and stop at the ends
-- [ ] High-risk dot on neighbour cards; titles on the orbit's dots and the planets
+- [~] High-risk dot on neighbour cards; titles on the orbit's dots and the planets
 
 ## Other (§8)
 - [x] Commits picker and commit-range reviews

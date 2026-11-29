@@ -381,6 +381,7 @@ impl FlowView {
                             .text_sm()
                             .child(div().flex_none().text_xs().text_color(if placed.pl.band == Band::Core { accent } else { muted }).child(glyph(placed.pl.band, change)))
                             .child(div().flex_1().min_w_0().truncate().when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(placed.pl.title.clone()))
+                            .when(placed.pl.risk.as_deref() == Some("high"), |row| row.child(div().flex_none().size(px(7.)).rounded_full().bg(cx.theme().red)))
                             .when(review.is_flagged(pid), |row| row.child(div().flex_none().text_color(theme.yellow).child("⚑")))
                             .when(reviewed, |row| row.child(div().flex_none().text_color(ok).child("✓")))
                             .when(placed.pl.repeat_of.is_some(), |row| row.child(div().flex_none().text_color(muted).child("↺"))),

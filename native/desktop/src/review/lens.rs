@@ -136,6 +136,7 @@ impl LensView {
                         .text_sm()
                         .child(div().text_xs().text_color(muted).child(glyph(placed.pl.band, change)))
                         .child(div().flex_1().min_w_0().truncate().child(placed.pl.title.clone()))
+                        .when(placed.pl.risk.as_deref() == Some("high"), |row| row.child(div().flex_none().size(px(7.)).rounded_full().bg(cx.theme().red)))
                         .when(reviewed, |row| row.child(div().text_color(ok).child("✓")))
                         .when(placed.pl.repeat_of.is_some(), |row| row.child(div().text_color(muted).child("↺"))),
                 )
