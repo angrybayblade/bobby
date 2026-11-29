@@ -27,6 +27,11 @@ something this list missed; a line is never reworded to pass.
 - [x] "Open this review?" card for a review never opened
 - [x] Update pill when a release is out
 - [x] Brand logo
+- [ ] Keys: j / k, enter on the selected row, esc leaves the search box, ⇧F10 for the row menu
+- [ ] No row selected at first; the selection stays while filtering and scrolls into view
+- [ ] A failed open stays on the home page, with the error under the tools
+- [ ] GitHub's setup opens when opening a PR needs it, then the PR opens; the header's button goes once it's set up
+- [ ] The Update pill links to the release, with how to update
 
 ## Shell (§3.2–3.9)
 - [x] Top bar: brand, PR title by kind (PR, commit, range, local)
@@ -55,6 +60,19 @@ something this list missed; a line is never reworded to pass.
 - [x] Start position: entry point, else resume, else first unreviewed
 - [x] Position saved to the server
 - [x] Tour and what's new
+- [ ] Toasts have a ✕, and the ones without a timeout stay until dismissed
+- [ ] Key hints, pills, tooltips and toasts name your own keys, and drop what you have unbound
+- [ ] A language server's chip opens its card: install, not now, never, copy the command, check again
+- [ ] Comments pill in the top bar: the count, and a click opens or collapses them all
+- [ ] The PR title links to GitHub; a range reads `#N · title`
+- [ ] The file tree opens the folder you are in and scrolls to the current file; folders close by their whole path
+- [ ] File rows: the level by distance within the core, faint from another core; files by name; the total count
+- [ ] Rabbit-hole and drift prompts with their buttons (flag and move on, keep going, park it)
+- [ ] Welcome back after 8 minutes away by any input, with what came before; the break reminder counts active minutes and stays
+- [ ] A lost server is said once; a review closed on the server reopens
+- [ ] Refresh keeps your place: the graph swaps under you
+- [ ] Opening another review from a review stays put until it is ready, and says so if it fails
+- [ ] The tour as callouts on the page, with your keys; what's new one chip a launch, with its actions
 
 ## Dialogs (§3.7, §3.10)
 - [x] Submit: counts, summary, drafts with where each lands
@@ -68,6 +86,12 @@ something this list missed; a line is never reworded to pass.
 - [x] Park a thought
 - [x] Command palette: commands, cores, files, pages
 - [x] Command palette: other PRs, recent items first, typed PR links
+- [ ] Help sheet lists every action with your keys, the ⌘-click rows, and Got it / Customize keys / Take the tour
+- [ ] Palette lists every action with its key
+- [ ] Palette offers GitHub's PR lists, and recents with their commit
+- [ ] Palette with nothing typed shows last-run, open reviews, commands and cores; matches are ranked, marked and capped at 80
+- [ ] A commit link typed into the palette opens that commit
+- [ ] Notes: delete on a code note. Submit: the posted link opens, drafts listed in full, local says what it has
 
 ## Keys (§7)
 - [x] Walk: j k J K n ! F, space
@@ -81,6 +105,8 @@ something this list missed; a line is never reworded to pass.
 - [x] N next unresolved; s M p , ?
 - [x] ⌘K palette
 - [x] Esc unwinding (closes what's open first; keeps a composer's text as an unfinished draft)
+- [ ] Shift-← → outside Diff are the view's own ← →
+- [ ] A view's fill, opened folds and camera start afresh each time you come back to it
 
 ## Code page (§5)
 - [x] Sections per page with title, stat, reviewed box
@@ -97,6 +123,19 @@ something this list missed; a line is never reworded to pass.
 - [x] Inspector: ⌘-click a name (definition, hover, code)
 - [x] References: ⌘⇧-click
 - [x] Mark viewed per file, mirrored to GitHub
+- [x] Hovering a name lights up every use of the same symbol on screen; a hand over code while ⌘ is held
+- [ ] Comments outside a hunk's shown lines: "N comments above / below", which opens the code down to them
+- [ ] Inspector is a window with a trail: opens at once, ⌘-click inside goes deeper, esc steps back
+- [ ] Inspector shows the types / imports badge, GitHub ↗, line numbers, coloured code up to 300 lines, and why a name was not found
+- [ ] Uses grouped in the diff / in the PR / elsewhere, with filters, call and import, the code in place, and keys
+- [ ] A click on a line's code selects it; a second opens the composer with the kind last used; shift-click extends
+- [ ] [ ] { } step through every row on screen, across hunks and sides, from the first in view
+- [ ] More above / below on each hunk, 12 lines a click; e adds 10 around every hunk; an untouched page shows its line ± 6
+- [ ] High-risk badge on a page and dot on a section
+- [ ] The end-of-walk page: all reviewed, what is left, what you flagged
+- [ ] ⌘-click on a removed line says why it can't be inspected; a failed lookup falls back to the graph's definitions
+- [ ] Reference window: more lines above and below, coloured, ⌘-click inside, o; Show in diff switches view and selects the line
+- [ ] Esc clears a line selection before zooming out
 
 ## Comments (§6)
 - [x] GitHub threads under their lines, Markdown, avatars, time
@@ -117,6 +156,17 @@ something this list missed; a line is never reworded to pass.
 - [x] Pending-review comments tagged, no footer
 - [x] Undo after deleting a draft or note
 - [x] New-comment toast
+- [ ] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
+- [ ] The Resolved threads setting (hidden)
+- [ ] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
+- [ ] Drafts and private notes collapse: one, a file's, the PR's
+- [ ] Private notes float beside the line, with their range; an unfinished one says so
+- [ ] A save that fails keeps what you typed, and says posting or saving meanwhile
+- [ ] Editing a posted comment: ⌘↵ saves, esc cancels; a reply box per thread, and esc in it; the file note's ⌘↵ and esc
+- [ ] A comment's link out to GitHub
+- [ ] GitHub's own rendering of a comment (images, mentions, task lists); Claude's reference links in drafts and notes
+- [ ] Suggest change goes in at the caret, and works on lines outside the hunks
+- [ ] Your pending comments can be edited and deleted; a collapsed thread shows its faces and tags; C clears per-thread choices
 
 ## Diff (§4.1)
 - [x] A viewer per file placed as a graph (layered)
@@ -136,6 +186,22 @@ something this list missed; a line is never reworded to pass.
 - [x] Group headings (core names, not linked)
 - [x] History trail persisted per PR
 - [x] Camera glides
+- [ ] Every viewer's header works: Mark viewed, layout, comments, note, details, and dragging it
+- [ ] A click on a viewer or an arrow at the overview keeps the level, and only pans if the file is off stage
+- [ ] A click into a viewer engages it whatever the focus was, on the section showing there, without scrolling it
+- [ ] Double-click a viewer's header for details
+- [ ] Details has the file's header: path, band, +/−, Mark viewed, layout, comments, note, back to all files
+- [ ] Details' rails list what every section in view relies on and affects, across cores, and follow your reading
+- [ ] At the core level the camera centres the file on each move
+- [ ] While you are in a file, unrelated viewers show only their title bar; related means reached from the sections in view
+- [ ] The Diff edges setting (focused only)
+- [ ] Shift-← → step back a file, to the section you were reading; nothing when the trail is empty
+- [ ] The canvas opens with no file engaged
+- [ ] A section already in view is not scrolled again; a revisited one opens where you left it
+- [ ] Hover text on faint edges; a renamed file's old path
+- [ ] A double-click in the file tree always fits the file
+- [ ] A viewer grows for a composer and the camera keeps it on stage; viewers re-measure for code size, font and spacing
+- [ ] Arrows pick the nearest linked file by distance both ways; ↑ ↓ keep the layout's column after a drag
 
 ## Conversation (§4.2)
 - [x] Title, state badge, meta
@@ -146,23 +212,46 @@ something this list missed; a line is never reworded to pass.
 - [x] Threads fold; code excerpt; View code →
 - [x] j / k step between items
 - [x] Refreshes every 30 s
+- [ ] The comment box clears once posted; a failed reply keeps its text and says why; a draft per thread
+- [ ] ↑ ↓ and j k step over the description, comments, reviews and the box, from where you have scrolled
+- [ ] Links out to GitHub: the PR, each comment and review, commits, each check's details
+- [ ] The other checks, folded, and each check's duration
+- [ ] Outdated threads' "Open in Conversation" opens and centres that thread
+- [ ] Thread excerpts with line numbers, signs and colour; suggestions as before and after
+- [ ] Esc cancels an edit; delete's second click expires; a failed edit stays open; resolving folds; the timeline in time order
 
 ## Flow (§4.3)
 - [x] PR card, core cards, low-signal card; edges
 - [x] A core's tree with focus and code
 - [x] Concerns (cores grouped by module); folding with +N more
 - [x] Card sizes by nearness; pan and zoom; camera per level
+- [ ] At a core or a page the canvas keeps the whole map: the PR card, the concerns, the open concern's cores, Low-signal
+- [ ] Arrows follow the drawn tree (parent, child, same depth, else the nearest card); ← with nothing back zooms out
+- [ ] At the overview ↑ ↓ move between concerns, → opens one
+- [ ] A click on the card you are on zooms in a level; a drag that ends on a card is not a click
+- [ ] At the core level the focused card carries its code on the canvas
+- [ ] The overview groups cores into concerns by module, the largest first
+- [ ] The camera you set comes back after a page
+- [ ] Folding keeps the path to the focus and its neighbours in sight
+- [ ] High-risk dot, and a card's band and why on hover
 
 ## Outline (§4.4)
 - [x] Rail: cores with progress dots; the open core's tree with via and band
 - [x] Overview, core story with the focused step's code, page
 - [x] Arrow keys; f hides the rail
 - [x] Folding of long child lists; rail scrolls to the current row
+- [ ] Arrows with nowhere to go do nothing
+- [ ] The story scrolls to the step you are on, and to the top for another core
+- [ ] Relies-on and affects fold separately, each with its own "+N more"
+- [ ] High-risk dot and band · why on a row; the End page in the reading pane; your own key in the hint
 
 ## Lens (§4.5)
 - [x] Overview cards; ring with neighbours, focus card, orbit
-- [x] Connectors and edge labels; slide on focus change
+- [~] Connectors and edge labels; slide on focus change (the slide is not built)
 - [x] Click neighbour, orbit dot, focus card
+- [ ] Arrows: with no edge that way, the first page a dependency level over; ↑ ↓ among pages at the same level; a dead end does nothing
+- [ ] At the overview the arrows move between cores' core changes and stop at the ends
+- [ ] High-risk dot on neighbour cards; titles on the orbit's dots and the planets
 
 ## Other (§8)
 - [x] Commits picker and commit-range reviews
@@ -200,4 +289,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Map zooms (native: in steps of about 1.5%); a part opens its code; crumbs, layer meter, slider; ← → enter esc
 - [~] Map's banners (redrawing, failed, stale) and Redraw
 - [x] Map in the view switcher, Ctrl+2, the tour and the help sheet
+- [ ] Map: opening the view reads the map again and starts at layer 1, after, fitted
+- [ ] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
+- [ ] Map: the drawing card's clock ticks each second
 
