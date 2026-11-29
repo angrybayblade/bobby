@@ -354,18 +354,27 @@ impl Render for Park {
 // ── Settings ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// The settings this app draws from: key, label, and each value with its name; the first is the default.
+/// What a setting is until you choose: the first of its options, but for the two listed in their own order.
+fn default_of(key: &str, values: &[(&'static str, &'static str)]) -> &'static str {
+    match key {
+        "size" => "15",
+        "rabbit" => "12",
+        _ => values[0].0,
+    }
+}
+
 const SETTINGS: [(&str, &str, &[(&str, &str)]); 20] = [
     ("palette", "Style", &[("github", "GitHub"), ("warm", "Warm"), ("silverpoint", "Silverpoint")]),
     ("theme", "Theme", &[("system", "System"), ("dark", "Dark"), ("light", "Light")]),
     ("font", "Reading font", &[("sans", "Sans"), ("hyper", "Hyperlegible"), ("serif", "Serif"), ("mono", "Mono")]),
-    ("size", "Text size", &[("15", "15"), ("14", "14"), ("16", "16"), ("18", "18")]),
+    ("size", "Text size", &[("14", "14"), ("15", "15"), ("16", "16"), ("18", "18")]),
     ("spacing", "Word spacing", &[("normal", "Normal"), ("wide", "Wide"), ("wider", "Wider")]),
     ("motion", "Motion", &[("system", "System"), ("on", "On"), ("off", "Off")]),
     ("hints", "Key hints", &[("fade", "Fade when learned"), ("always", "Always"), ("never", "Hidden")]),
     ("diffLayout", "Diff layout", &[("split", "Split"), ("inline", "Inline")]),
     ("edges", "Diff edges", &[("all", "All, faint"), ("focus", "Focused only")]),
     ("timebox", "Break reminder", &[("0", "Off"), ("15", "15m"), ("25", "25m"), ("45", "45m")]),
-    ("rabbit", "Rabbit-hole nudge", &[("12", "12m"), ("0", "Off"), ("8", "8m"), ("20", "20m")]),
+    ("rabbit", "Rabbit-hole nudge", &[("0", "Off"), ("8", "8m"), ("12", "12m"), ("20", "20m")]),
     ("drift", "Drift prompt", &[("on", "On"), ("off", "Off")]),
     ("comments", "Comments", &[("open", "Open"), ("collapsed", "Collapsed")]),
     ("resolved", "Resolved threads", &[("collapsed", "Collapsed"), ("hidden", "Hidden")]),
@@ -394,7 +403,7 @@ impl Render for Settings {
         let review = self.review.read(cx);
         let muted = cx.theme().muted_foreground;
         let rows = SETTINGS.iter().map(|(key, label, values)| {
-                let current = review.settings.get(*key).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| values[0].0.to_string());
+                let current = review.settings.get(*key).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| default_of(key, values).to_string());
                 h_flex().gap_3().child(div().flex_1().text_sm().child(*label)).child(ButtonGroup::new(*key).small().children(values.iter().map(|(value, name)| {
                     let model = self.review.clone();
                     Button::new(SharedString::from(format!("{key}:{value}"))).label(*name).selected(current == *value).on_click(move |_, window, cx| {
@@ -678,7 +687,7 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             commands.push((format!("Switch to {name}"), hint.to_string(), Run::View(id)));
         }
         for (key, label, values) in SETTINGS {
-            let current = r.setting(key, values[0].0);
+            let current = r.setting(key, default_of(key, values));
             for (value, name) in values.iter().filter(|v| v.0 != current) {
                 commands.push((format!("{label}: {name}"), String::new(), Run::Setting(key, value)));
             }

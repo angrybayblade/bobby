@@ -268,7 +268,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Onboarding / welcome
 - [~] Welcome: shown until both tools are settled or skipped; steps inline, each skippable; Start reviewing waits for both
 - [ ] Motion follows the system's reduce-motion; the theme follows the system as it changes
-- [ ] Settings' options in the web's order
+- [~] Settings' options in the web's order
 - [~] Stack: a link to another repo says a stack lives in one repo; a failed retarget offers Try again
 
 ## Claude (§9)
