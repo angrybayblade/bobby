@@ -847,18 +847,38 @@ impl DiffCanvas {
             .child(div().flex_none().px(r(5.)).rounded(px(2.)).border_1().border_color(if file.band == Band::Core { l.text } else { l.line }).text_size(r(10.)).text_color(if file.band == Band::Core { l.text } else { l.muted }).child(file.band.label().to_uppercase()))
             .child(if file.changed { h_flex().flex_none().gap(r(5.)).child(div().text_color(l.ok).child(format!("+{}", file.added))).child(div().text_color(l.risk).child(format!("−{}", file.removed))).into_any_element() } else { div().flex_none().text_color(l.muted).child("untouched").into_any_element() })
             .child(div().id(("viewed", f)).font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
-            .when_some(pane.clone().filter(|pane| active && pane.read(cx).talk(cx) > 0), |row, pane| {
+            .when_some(pane.clone().filter(|pane| pane.read(cx).talk(cx) > 0), |row, pane| {
                 let (talk, quiet) = (pane.read(cx).talk(cx), pane.read(cx).is_quiet());
                 row.child(Button::new(("talk", f)).xsmall().ghost().label(format!("◂ {talk}")).when(quiet, |b| b.opacity(0.5)).tooltip(if quiet { "Show the comments in this file" } else { "Collapse the comments in this file" }).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_comments(cx))))
             })
-            .when_some(pane.clone().filter(|_| active), |row, pane| {
+            .when_some(pane.clone(), |row, pane| {
                 let split = pane.read(cx).is_split(cx);
                 row.child(Button::new(("layout", f)).xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(if split { "Show this file inline · l for every file" } else { "Show this file split · l for every file" }).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_layout(cx))))
             })
-            .when_some(pane.clone().filter(|_| active), |row, pane| {
+            .when_some(pane.clone(), |row, pane| {
                 row.child(Button::new(("note", f)).xsmall().ghost().label("✎").tooltip("Private note on this file · only you see it").on_click(move |_, window, cx| pane.update(cx, |pane, cx| pane.note_on_file(window, cx))))
             })
-            .when(active && with_code, |row| row.child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or g").on_click(move |_, _, cx| details_review.update(cx, |r, cx| r.set_level(2, cx)))));
+            .when(with_code, |row| {
+                let first = first.clone();
+                row.child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or g").on_click(move |_, _, cx| {
+                    details_review.update(cx, |r, cx| match first.as_ref().filter(|_| !active) {
+                        Some(pid) => r.set_focus(pid, Some(2), cx),
+                        None => r.set_level(2, cx),
+                    })
+                }))
+            });
+        // A double click on the header opens the file's details.
+        let header = {
+            let (model, first, here) = (self.review.clone(), first.clone(), Some(f) == self.active(cx));
+            header.on_click(move |event: &ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    model.update(cx, |r, cx| match first.as_ref().filter(|_| !here) {
+                        Some(pid) => r.set_focus(pid, Some(2), cx),
+                        None => r.set_level(2, cx),
+                    })
+                }
+            })
+        };
         let _ = (muted, border, accent, ok, danger, panel);
         let body = match pane {
             // Kept from the last frame while the viewer and its place are as they were: its rows aren't laid out
@@ -927,6 +947,8 @@ impl DiffCanvas {
                     .id(("enter", f))
                     .absolute()
                     .inset_0()
+                    // Its header stays its own: the buttons on it work, and it drags, from any file.
+                    .when(with_code, |cover| cover.top(px(HEAD * text_step(s))))
                     .occlude()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {

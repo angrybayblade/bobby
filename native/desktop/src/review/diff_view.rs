@@ -6,7 +6,8 @@ use super::code::{glyph, CodePane};
 use crate::api::{GEdge, GNode};
 use crate::model::{Changed, Review, DONE};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -145,6 +146,45 @@ impl DiffView {
     }
 }
 
+impl DiffView {
+    /// Details' header: the file you're in, what it is, and what you can do with the whole of it.
+    fn file_header(&self, cx: &App) -> Option<Div> {
+        let review = self.review.read(cx);
+        let l = crate::ui::look(cx);
+        let path = review.node_of(&review.focus)?.path().to_string();
+        let pages = review.file_pages(&path);
+        let band = pages.iter().filter_map(|p| review.get(p)).map(|p| p.pl.band).min_by_key(|b| (b.index() as i32 - 2).abs())?;
+        let (added, removed) = pages.iter().map(|p| review.stat(p)).fold((0, 0), |(a, d), (x, y)| (a + x, d + y));
+        let changed = pages.iter().any(|p| review.node_of(p).is_some_and(GNode::is_change));
+        let read = review.is_file_read(&path);
+        let (dir, name) = path.rsplit_once('/').map(|(d, n)| (format!("{d}/"), n.to_string())).unwrap_or((String::new(), path.clone()));
+        let (pane, talk, quiet, split) = (self.one.clone(), self.one.read(cx).talk(cx), self.one.read(cx).is_quiet(), self.one.read(cx).is_split(cx));
+        let (mark, mark_path, back) = (self.review.clone(), path.clone(), self.review.clone());
+        let (talk_pane, layout_pane, note_pane) = (pane.clone(), pane.clone(), pane);
+        Some(
+            h_flex()
+                .h(px(36.))
+                .flex_none()
+                .pl(px(10.))
+                .pr(px(6.))
+                .gap(px(8.))
+                .bg(l.raised)
+                .border_b_1()
+                .border_color(l.line)
+                .font_family(l.mono.clone())
+                .text_size(px(12.))
+                .child(h_flex().flex_1().min_w_0().child(div().truncate().text_color(l.muted).child(dir)).child(div().flex_none().font_weight(FontWeight::BOLD).child(name)))
+                .child(div().flex_none().px(px(5.)).rounded(px(2.)).border_1().border_color(l.line).text_size(px(10.)).text_color(l.muted).child(band.label().to_uppercase()))
+                .when(changed, |row| row.child(h_flex().flex_none().gap(px(5.)).child(div().text_color(l.ok).child(format!("+{added}"))).child(div().text_color(l.risk).child(format!("−{removed}")))))
+                .child(div().id("viewed-file").font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_click(move |_, _, cx| mark.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
+                .when(talk > 0, |row| row.child(Button::new("talk-file").xsmall().ghost().label(format!("◂ {talk}")).when(quiet, |b| b.opacity(0.5)).tooltip(if quiet { "Show the comments in this file" } else { "Collapse the comments in this file" }).on_click(move |_, _, cx| talk_pane.update(cx, |pane, cx| pane.toggle_comments(cx)))))
+                .child(Button::new("layout-file").xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(if split { "Show this file inline · l for every file" } else { "Show this file split · l for every file" }).on_click(move |_, _, cx| layout_pane.update(cx, |pane, cx| pane.toggle_layout(cx))))
+                .child(Button::new("note-file").xsmall().ghost().label("✎").tooltip("Private note on this file · only you see it").on_click(move |_, window, cx| note_pane.update(cx, |pane, cx| pane.note_on_file(window, cx))))
+                .child(Button::new("back-file").xsmall().ghost().icon(gpui_kit::assets::IconName::Minimize).tooltip("Back to all files · or g").on_click(move |_, _, cx| back.update(cx, |r, cx| r.set_level(1, cx)))),
+        )
+    }
+}
+
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
@@ -153,11 +193,12 @@ impl Render for DiffView {
         }
         let (up, down) = review.neighbours(&review.focus);
         let border = cx.theme().border;
+        let head = self.file_header(cx);
         h_flex()
             .size_full()
             .items_start()
             .child(div().w(px(240.)).flex_none().h_full().child(div().id("rail-up").size_full().overflow_y_scrollbar().child(self.rail("relies on", "nothing here relies on other code", up, true, cx))))
-            .child(div().flex_1().min_w_0().h_full().border_l_1().border_r_1().border_color(border).child(super::code::kept(&self.one)))
+            .child(v_flex().flex_1().min_w_0().h_full().border_l_1().border_r_1().border_color(border).children(head).child(div().flex_1().min_h_0().child(super::code::kept(&self.one))))
             .child(div().w(px(240.)).flex_none().h_full().child(div().id("rail-down").size_full().overflow_y_scrollbar().child(self.rail("affects", "nothing here affects other code", down, false, cx))))
             .into_any_element()
     }
