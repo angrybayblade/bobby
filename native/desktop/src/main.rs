@@ -112,6 +112,8 @@ fn main() {
 /// One thing a screenshot run does to the window before the picture.
 #[cfg(feature = "shots")]
 enum Step {
+    /// The pointer moves somewhere and rests there.
+    Move(Point<Pixels>),
     Key(Keystroke),
     /// A click at a point of the window; with ⌘ held, and shift too.
     Click(Point<Pixels>, bool, bool),
@@ -142,7 +144,9 @@ fn steps(script: &'static str) -> Vec<Step> {
     script
         .split_whitespace()
         .filter_map(|word| {
-            if let Some(xy) = word.strip_prefix("click:") {
+            if let Some(xy) = word.strip_prefix("move:") {
+                Some(Step::Move(at(xy).0))
+            } else if let Some(xy) = word.strip_prefix("click:") {
                 Some(Step::Click(at(xy).0, false, false))
             } else if let Some(what) = word.strip_prefix("bench:") {
                 Some(Step::Bench(what))
@@ -223,6 +227,9 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                     }
                 }
                 Step::Wait | Step::Idle => {}
+                Step::Move(position) => {
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }), cx);
+                }
                 Step::Drag(from, to) => {
                     let modifiers = Modifiers::default();
                     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: from, pressed_button: None, modifiers }), cx);
