@@ -188,6 +188,15 @@ impl LensView {
     }
 }
 
+impl LensView {
+    /// Coming back to the view: as it starts, with nothing filled, unfolded or moved.
+    pub fn afresh(&mut self, cx: &mut Context<Self>) {
+        self.filled = false;
+        cx.notify();
+    }
+
+}
+
 impl Render for LensView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);

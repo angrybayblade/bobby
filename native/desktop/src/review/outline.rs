@@ -362,6 +362,16 @@ impl OutlineView {
     }
 }
 
+impl OutlineView {
+    /// Coming back to the view: as it starts, with nothing filled, unfolded or moved.
+    pub fn afresh(&mut self, cx: &mut Context<Self>) {
+        self.filled = false;
+        self.expanded.clear();
+        cx.notify();
+    }
+
+}
+
 impl Render for OutlineView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The rail keeps the row you're on in sight: scrolled to once each time the focus moves.

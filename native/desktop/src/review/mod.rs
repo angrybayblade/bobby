@@ -89,6 +89,8 @@ pub struct ReviewView {
     tracing: bool,
     /// Folders of the file tree you've closed.
     closed: std::collections::HashSet<String>,
+    /// The view last seen, to tell when you leave one.
+    seen_view: String,
     /// The piece of news offered this launch: one a launch, however many are unseen.
     news: Option<(&'static str, &'static str, &'static str)>,
     /// The unresolved thread `N` last went to: the next press goes on from it.
@@ -148,6 +150,18 @@ impl ReviewView {
                         this.say(String::new(), format!("{what}."), 8, cx);
                         if let Some(toast) = &mut this.toast {
                             toast.undo = true;
+                        }
+                    }
+                    // Leaving a view lets go of what you'd set in it: it starts afresh when you come back.
+                    Changed::Settings => {
+                        let view = review.read(cx).view.clone();
+                        if view != this.seen_view {
+                            match std::mem::replace(&mut this.seen_view, view).as_str() {
+                                "outline" => this.outline.update(cx, |v, cx| v.afresh(cx)),
+                                "lens" => this.lens.update(cx, |v, cx| v.afresh(cx)),
+                                "flow" => this.flow.update(cx, |v, cx| v.afresh(cx)),
+                                _ => {}
+                            }
                         }
                     }
                     Changed::Marks => {
@@ -317,7 +331,8 @@ impl ReviewView {
             }
         }));
         let news = dialogs::unseen_news(review.read(cx));
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        let seen_view = review.read(cx).view.clone();
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.

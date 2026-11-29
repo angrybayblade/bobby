@@ -411,6 +411,18 @@ impl FlowView {
     }
 }
 
+impl FlowView {
+    /// Coming back to the view: as it starts, with nothing filled, unfolded or moved.
+    pub fn afresh(&mut self, cx: &mut Context<Self>) {
+        self.filled = false;
+        self.expanded.clear();
+        self.mine = false;
+        self.before_page = None;
+        cx.notify();
+    }
+
+}
+
 impl Render for FlowView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (cells, edges) = self.layout(cx);

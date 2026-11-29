@@ -229,6 +229,19 @@ impl ConversationView {
                         this.review.update(cx, |r, cx| r.delete_posted(kind, &delete_id, cx));
                     } else {
                         this.confirm = Some(delete_id.clone());
+                        // Asked once: it stops asking after four seconds.
+                        let asked = delete_id.clone();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                            this.update(cx, |this, cx| {
+                                if this.confirm.as_ref() == Some(&asked) {
+                                    this.confirm = None;
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        })
+                        .detach();
                     }
                     cx.notify();
                 }))),

@@ -91,7 +91,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] Palette offers GitHub's PR lists, and recents with their commit
 - [ ] Palette with nothing typed shows last-run, open reviews, commands and cores; matches are ranked, marked and capped at 80
 - [~] A commit link typed into the palette opens that commit
-- [ ] Notes: delete on a code note. Submit: the posted link opens, drafts listed in full, local says what it has
+- [~] Notes: delete on a code note. Submit: the posted link opens, drafts listed in full, local says what it has
 
 ## Keys (§7)
 - [x] Walk: j k J K n ! F, space
@@ -106,7 +106,7 @@ something this list missed; a line is never reworded to pass.
 - [x] ⌘K palette
 - [x] Esc unwinding (closes what's open first; keeps a composer's text as an unfinished draft)
 - [~] Shift-← → outside Diff are the view's own ← →
-- [ ] A view's fill, opened folds and camera start afresh each time you come back to it
+- [~] A view's fill, opened folds and camera start afresh each time you come back to it
 - [~] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
 - [~] A custom key you remove or reset stops working at once
 - [ ] Keys editor: an unbindable key keeps recording; Reset all only when something is changed; ⌫ del tab names; the web's action titles
