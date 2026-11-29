@@ -646,7 +646,8 @@ impl DiffCanvas {
         let target = if dx != 0 {
             let mut ends: Vec<usize> = self.links.iter().filter_map(|(x, y)| if dx < 0 && *y == a { Some(*x) } else if dx > 0 && *x == a { Some(*y) } else { None }).collect();
             // The nearest in height first; with no tie that way, the nearest file in the next column over.
-            ends.sort_by(|p, q| (self.files[*p].y - here.y).abs().partial_cmp(&(self.files[*q].y - here.y).abs()).unwrap_or(std::cmp::Ordering::Equal));
+            let far = |f: usize| (self.files[f].x - here.x).abs() * 4. + (self.files[f].y - here.y).abs();
+            ends.sort_by(|p, q| far(*p).partial_cmp(&far(*q)).unwrap_or(std::cmp::Ordering::Equal));
             ends.first().copied().or_else(|| {
                 (0..self.files.len())
                     .filter(|&f| if dx < 0 { self.files[f].x < here.x - 1. } else { self.files[f].x > here.x + 1. })
@@ -843,7 +844,7 @@ impl DiffCanvas {
             .font_family(l.mono.clone())
             .text_size(r(12.))
             .child(div().flex_none().size(r(9.)).rounded_full().when(file.changed, |g| g.bg(l.muted)).when(!file.changed, |g| g.border_1().border_color(l.muted)))
-            .child(h_flex().flex_1().min_w_0().child(div().truncate().child(dir)).child(div().flex_none().font_weight(FontWeight::BOLD).child(name)))
+            .child(h_flex().flex_1().min_w_0().child(div().truncate().child(dir)).child(div().flex_none().font_weight(FontWeight::BOLD).child(name)).children(review.graph.files.iter().find(|g| g.path == file.path).filter(|g| !g.old_path.is_empty() && g.old_path != g.path).map(|g| div().flex_none().pl(r(8.)).text_color(l.faint).child(format!("← {}", g.old_path)))))
             .child(div().flex_none().px(r(5.)).rounded(px(2.)).border_1().border_color(if file.band == Band::Core { l.text } else { l.line }).text_size(r(10.)).text_color(if file.band == Band::Core { l.text } else { l.muted }).child(file.band.label().to_uppercase()))
             .child(if file.changed { h_flex().flex_none().gap(r(5.)).child(div().text_color(l.ok).child(format!("+{}", file.added))).child(div().text_color(l.risk).child(format!("−{}", file.removed))).into_any_element() } else { div().flex_none().text_color(l.muted).child("untouched").into_any_element() })
             .child(div().id(("viewed", f)).font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
@@ -880,10 +881,14 @@ impl DiffCanvas {
             })
         };
         let _ = (muted, border, accent, ok, danger, panel);
+        // While you're in a file, one nothing ties to it is only its title bar.
+        let pane = pane.filter(|_| active || related || !self.engaged);
+        let blank = self.engaged && !active && !related;
         let body = match pane {
             // Kept from the last frame while the viewer and its place are as they were: its rows aren't laid out
             // again for a frame something else asked for.
             Some(pane) => div().flex_1().min_h_0().child(super::code::kept(&pane)).into_any_element(),
+            None if blank => div().flex_1().into_any_element(),
             None => {
                 let (mini, l) = (file.mini.clone(), l.clone());
                 canvas(

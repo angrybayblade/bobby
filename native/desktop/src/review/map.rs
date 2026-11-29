@@ -419,6 +419,12 @@ impl MapView {
             let steps: Vec<String> = if data.steps.is_empty() { vec!["Starting".into()] } else { data.steps.clone() };
             let shown = &steps[steps.len().saturating_sub(STEPS)..];
             let last = shown.len() - 1;
+            // The clock ticks: drawn again each second while Claude draws.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
             let secs = ((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.) - data.started_at) / 1000.).max(0.).round() as u64;
             let clock = if secs < 60 { format!("{secs}s") } else { format!("{}m {:02}s", secs / 60, secs % 60) };
             card.child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Drawing the map"))

@@ -63,7 +63,7 @@ impl HomeView {
             repo: String::new(),
             author: String::new(),
             search,
-            selected: 0,
+            selected: usize::MAX,
             typing: 0,
             focus_handle: cx.focus_handle(),
             gh: None,
@@ -183,7 +183,6 @@ impl HomeView {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         self.error = None;
-        self.selected = 0;
         self.typing += 1;
         let typing = self.typing;
         cx.notify();
@@ -600,8 +599,8 @@ impl Render for HomeView {
                 match event.keystroke.key.as_str() {
                     // Out of the search box, back to the lists.
                     "escape" if typing => this.focus_handle.focus(window, cx),
-                    "j" if !typing && rows > 0 => this.selected = (this.selected + 1).min(rows - 1),
-                    "k" if !typing => this.selected = this.selected.saturating_sub(1),
+                    "j" if !typing && rows > 0 => this.selected = this.selected.wrapping_add(1).min(rows - 1),
+                    "k" if !typing && this.selected != usize::MAX => this.selected = this.selected.saturating_sub(1),
                     "enter" if !typing => {
                         if let Some(at) = this.rows(cx).get(this.selected).copied() {
                             this.open_row(at, window, cx);
@@ -616,8 +615,8 @@ impl Render for HomeView {
                             crate::ui::open_url(&url, cx);
                         }
                     }
-                    "down" if rows > 0 => this.selected = (this.selected + 1).min(rows - 1),
-                    "up" => this.selected = this.selected.saturating_sub(1),
+                    "down" if rows > 0 => this.selected = this.selected.wrapping_add(1).min(rows - 1),
+                    "up" if this.selected != usize::MAX => this.selected = this.selected.saturating_sub(1),
                     _ => return,
                 }
                 cx.notify();

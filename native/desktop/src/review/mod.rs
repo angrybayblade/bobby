@@ -161,6 +161,7 @@ impl ReviewView {
                     Changed::Focus => {
                         let r = review.read(cx);
                         let (focus, before) = (r.focus.clone(), this.seen.clone());
+                        let same_file = r.view == "diff" && r.node_of(&before).map(|n| n.path()) == r.node_of(&focus).map(|n| n.path());
                         // Entering another core: say which, and what to look for in it.
                         let (core, was) = (r.get(&focus).map(|p| p.ci), r.get(&before).map(|p| p.ci));
                         let recap = this.toast.as_ref().is_some_and(|t| t.title.starts_with('✓'));
@@ -168,7 +169,8 @@ impl ReviewView {
                             let c = &r.graph.cores[ci];
                             this.say(format!("Core {} of {} · {}", ci + 1, r.graph.cores.len(), c.title), c.hook.clone().unwrap_or_default(), 9, cx);
                         }
-                        if !this.tracing && !before.is_empty() && before != focus {
+                        // One step back for each file you were in (the page you were reading there), not each page.
+                        if !this.tracing && !before.is_empty() && before != focus && !same_file {
                             this.back.push(before);
                             if this.back.len() > 100 {
                                 this.back.remove(0);
@@ -746,6 +748,12 @@ impl ReviewView {
                         let level = r.level.max(1);
                         r.set_focus(&pid, Some(level), cx)
                     });
+                }
+            }
+            // Conversation: ↑ ↓ step through it, as j and k do; ← → have nowhere to go.
+            "conversation" => {
+                if dy != 0 {
+                    self.conversation.update(cx, |conversation, cx| conversation.step(dy, cx));
                 }
             }
             _ => self.review.update(cx, |r, cx| r.step(by, cx)),

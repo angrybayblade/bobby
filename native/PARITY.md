@@ -28,7 +28,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Update pill when a release is out
 - [x] Brand logo
 - [~] Keys: j / k, enter on the selected row, esc leaves the search box, ⇧F10 for the row menu
-- [ ] No row selected at first; the selection stays while filtering and scrolls into view
+- [~] No row selected at first; the selection stays while filtering and scrolls into view
 - [ ] A failed open stays on the home page, with the error under the tools
 - [~] GitHub's setup opens when opening a PR needs it, then the PR opens; the header's button goes once it's set up
 - [~] The Update pill links to the release, with how to update
@@ -90,7 +90,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Palette lists every action with its key
 - [ ] Palette offers GitHub's PR lists, and recents with their commit
 - [ ] Palette with nothing typed shows last-run, open reviews, commands and cores; matches are ranked, marked and capped at 80
-- [ ] A commit link typed into the palette opens that commit
+- [~] A commit link typed into the palette opens that commit
 - [ ] Notes: delete on a code note. Submit: the posted link opens, drafts listed in full, local says what it has
 
 ## Keys (§7)
@@ -137,7 +137,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] More above / below on each hunk, 12 lines a click; e adds 10 around every hunk; an untouched page shows its line ± 6
 - [~] High-risk badge on a page and dot on a section
 - [x] The end-of-walk page: all reviewed, what is left, what you flagged
-- [ ] ⌘-click on a removed line says why it can't be inspected; a failed lookup falls back to the graph's definitions
+- [~] ⌘-click on a removed line says why it can't be inspected; a failed lookup falls back to the graph's definitions
 - [ ] Reference window: more lines above and below, coloured, ⌘-click inside, o; Show in diff switches view and selects the line
 - [~] Esc clears a line selection before zooming out
 
@@ -197,15 +197,15 @@ something this list missed; a line is never reworded to pass.
 - [x] Details has the file's header: path, band, +/−, Mark viewed, layout, comments, note, back to all files
 - [ ] Details' rails list what every section in view relies on and affects, across cores, and follow your reading
 - [~] At the core level the camera centres the file on each move
-- [ ] While you are in a file, unrelated viewers show only their title bar; related means reached from the sections in view
+- [x] While you are in a file, unrelated viewers show only their title bar; related means reached from the sections in view
 - [~] The Diff edges setting (focused only)
-- [ ] Shift-← → step back a file, to the section you were reading; nothing when the trail is empty
+- [~] Shift-← → step back a file, to the section you were reading; nothing when the trail is empty
 - [x] The canvas opens with no file engaged
 - [ ] A section already in view is not scrolled again; a revisited one opens where you left it
-- [ ] Hover text on faint edges; a renamed file's old path
+- [~] Hover text on faint edges; a renamed file's old path
 - [~] A double-click in the file tree always fits the file
 - [ ] A viewer grows for a composer and the camera keeps it on stage; viewers re-measure for code size, font and spacing
-- [ ] Arrows pick the nearest linked file by distance both ways; ↑ ↓ keep the layout's column after a drag
+- [~] Arrows pick the nearest linked file by distance both ways; ↑ ↓ keep the layout's column after a drag
 
 ## Conversation (§4.2)
 - [x] Title, state badge, meta
@@ -217,7 +217,7 @@ something this list missed; a line is never reworded to pass.
 - [x] j / k step between items
 - [x] Refreshes every 30 s
 - [~] The comment box clears once posted; a failed reply keeps its text and says why; a draft per thread
-- [ ] ↑ ↓ and j k step over the description, comments, reviews and the box, from where you have scrolled
+- [~] ↑ ↓ and j k step over the description, comments, reviews and the box, from where you have scrolled
 - [~] Links out to GitHub: the PR, each comment and review, commits, each check's details
 - [~] The other checks, folded, and each check's duration
 - [ ] Outdated threads' "Open in Conversation" opens and centres that thread
@@ -235,7 +235,7 @@ something this list missed; a line is never reworded to pass.
 - [~] A click on the card you are on zooms in a level; a drag that ends on a card is not a click
 - [ ] At the core level the focused card carries its code on the canvas
 - [ ] The overview groups cores into concerns by module, the largest first
-- [ ] The camera you set comes back after a page
+- [~] The camera you set comes back after a page
 - [ ] Folding keeps the path to the focus and its neighbours in sight
 - [~] High-risk dot, and a card's band and why on hover
 
@@ -299,7 +299,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Map in the view switcher, Ctrl+2, the tour and the help sheet
 - [~] Map: opening the view reads the map again and starts at layer 1, after, fitted
 - [~] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
-- [ ] Map: the drawing card's clock ticks each second
+- [~] Map: the drawing card's clock ticks each second
 - [ ] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
 - [ ] The answered notice holds off only when the thread is open and in sight, and counts its time while the app is in front
 

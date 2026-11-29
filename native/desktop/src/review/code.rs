@@ -1817,8 +1817,12 @@ impl CodePane {
                 let (sections, review) = (self.sections.clone(), self.review.clone());
                 move |at, event, window, cx| {
                     let held = event.modifiers();
-                    if !held.platform || at.position().side() != DiffSide::Modified {
+                    if !held.platform {
                         return false;
+                    }
+                    if at.position().side() != DiffSide::Modified {
+                        gpui_kit::component::WindowExt::open_dialog(window, cx, |dialog, _, cx| dialog.w(px(480.)).child(div().text_sm().text_color(crate::ui::look(cx).muted).child("Removed lines can't be inspected yet: this code isn't at the PR's head.")));
+                        return true;
                     }
                     let Some(section) = sections.get(at.position().path()) else { return false };
                     // The server counts columns in UTF-16 units; the viewer, in bytes of the line.

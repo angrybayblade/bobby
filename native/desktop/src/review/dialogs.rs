@@ -757,6 +757,8 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             let typed = typed_pr(&query, &here.0, &here.1).filter(|t| *t != here).filter(|t| !groups.iter().flat_map(|g| &g.1).any(|item| matches!(&item.2, Run::Other(Some(id), ..) if *id == format!("{}/{}/{}", t.0, t.1, t.2))));
             let typed_at = groups.len();
             let (titles, typed_run) = (groups.clone(), typed.clone());
+            // A link is opened as it was typed: one to a commit of a PR opens that commit.
+            let typed_link = Some(query.trim().to_string()).filter(|q| q.starts_with("http") && q.contains("/pull/"));
             let mut command = Command::new(&state).bordered(false).placeholder("Search commands, cores, files, pages, PRs…").max_h(px(520.));
             for (name, items) in groups.iter() {
                 command = command.group(CommandGroup::new().label(*name).items(items.iter().map(|(title, sub, _)| {
@@ -772,7 +774,8 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                 if let (true, Some((owner, repo, n))) = (index.section == typed_at, &typed_run) {
                     window.close_dialog(cx);
                     let what = format!("{owner}/{repo}#{n}");
-                    bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": what }), format!("Opening {what}…"), window, cx)).ok();
+                    let arg = typed_link.clone().unwrap_or_else(|| what.clone());
+                    bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": arg }), format!("Opening {what}…"), window, cx)).ok();
                     return;
                 }
                 let Some(run) = runs.get(index.section).and_then(|g| g.get(index.row)).cloned() else { return };
