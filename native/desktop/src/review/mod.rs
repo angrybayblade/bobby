@@ -336,10 +336,17 @@ impl ReviewView {
         // Gone quiet on a page: a thought worth keeping before it goes?
         if drift {
             self.drifted = focus;
-            return self.say("Spotted a ball?".into(), format!("Jot where your head is; it'll be waiting when you're back. {} parks a thought.", keys::cap(&self.review.read(cx).settings, "park")), 15, cx);
+            self.say("Spotted a ball?".into(), format!("Jot where your head is; it'll be waiting when you're back. {} parks a thought.", keys::cap(&self.review.read(cx).settings, "park")), 15, cx);
+            if let Some(toast) = self.toast.as_mut() {
+                toast.act = Some(("Park it".into(), ToastAct::Park));
+            }
+            return;
         }
         if let (true, true, Some(title)) = (rabbit > 0 && self.on_page.1 == rabbit, level >= 1, title) {
-            self.say(format!("{rabbit} minutes on {title}"), format!("Still the right place to be? You can flag it ({}) and come back.", keys::cap(&self.review.read(cx).settings, "flag")), 15, cx);
+            self.say(format!("{rabbit} minutes on {title}"), format!("Still the right place to be? You can flag it ({}) and come back.", keys::cap(&self.review.read(cx).settings, "flag")), 0, cx);
+            if let Some(toast) = self.toast.as_mut() {
+                toast.act = Some(("Flag & move on".into(), ToastAct::FlagOn));
+            }
         }
     }
 
@@ -521,12 +528,14 @@ impl ReviewView {
                 // The graph is new: open the review afresh.
                 Ok(answer) => {
                     let sha: String = answer["headSha"].as_str().unwrap_or("").chars().take(7).collect();
-                    bobby
-                        .update_in(cx, |bobby, window, cx| {
-                            bobby.told = Some(format!("Up to date at {sha}. What the new work changed is unreviewed; the rest keeps its marks."));
-                            bobby.open_id(id.clone(), id, window, cx)
-                        })
-                        .ok();
+                    // The graph is swapped in under you: you stay where you were.
+                    let _ = (&bobby, &id);
+                    this.update(cx, |this, cx| {
+                        this.refreshing = false;
+                        this.review.update(cx, |r, cx| r.swap_refreshed(sha, cx));
+                        cx.notify();
+                    })
+                    .ok();
                 }
                 Err(error) => {
                     this.update(cx, |this, cx| {
@@ -1589,6 +1598,30 @@ impl Render for ReviewView {
                     .children(lines.into_iter().map(|line| div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone()).child(line.text)))
                     .children(act.map(|(label, act)| match act {
                         ToastAct::Open(url) => div().id("toast-link").text_color(l.signal).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(&url)).into_any_element(),
+                        ToastAct::FlagOn => h_flex()
+                            .gap_2()
+                            .child(Button::new("toast-flag").small().outline().label(label).on_click(cx.listener(|this, _, _, cx| {
+                                this.toast = None;
+                                this.review.update(cx, |r, cx| {
+                                    let focus = r.focus.clone();
+                                    r.mark(&focus, Some("flagged"), cx);
+                                    let next = r.next_unreviewed();
+                                    r.set_focus(&next, None, cx);
+                                });
+                                cx.notify();
+                            })))
+                            .child(Button::new("toast-keep").small().ghost().label("Keep going").on_click(cx.listener(|this, _, _, cx| {
+                                this.toast = None;
+                                cx.notify();
+                            })))
+                            .into_any_element(),
+                        ToastAct::Park => h_flex()
+                            .child(Button::new("toast-park").small().outline().label(label).on_click(cx.listener(|this, _, window, cx| {
+                                this.toast = None;
+                                dialogs::Park::open(this.review.clone(), window, cx);
+                                cx.notify();
+                            })))
+                            .into_any_element(),
                         ToastAct::Refresh => h_flex().child(Button::new("toast-refresh").small().outline().label(label).on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))).into_any_element(),
                     }))
                     .when(undo, |toast| {
@@ -1637,4 +1670,8 @@ enum ToastAct {
     Open(String),
     /// Moves the review to the PR's new work.
     Refresh,
+    /// Flags the page you're on and goes to the next unreviewed one.
+    FlagOn,
+    /// Opens the box for parking a thought.
+    Park,
 }

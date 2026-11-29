@@ -795,6 +795,31 @@ impl Review {
         .detach();
     }
 
+    /// After a refresh: the PR's new graph and your marks as they now stand, swapped in under you. The focus stays
+    /// on the code it was on, if the new graph still walks it. Answers, by a toast, how it went.
+    pub fn swap_refreshed(&mut self, sha: String, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let (c, i) = (client.clone(), id.clone());
+            let graph = cx.background_spawn(async move { c.graph(&i) }).await;
+            let session = cx.background_spawn(async move { client.review::<Session>(&id, "session") }).await;
+            this.update(cx, |this, cx| match (graph, session) {
+                (Ok(Asked::Ready(graph)), Ok(session)) => {
+                    this.state = session.state;
+                    this.update = None;
+                    this.replace_graph(*graph, cx);
+                    cx.emit(Changed::Marks);
+                    cx.emit(Changed::Comments);
+                    cx.emit(Changed::Update);
+                    cx.emit(Changed::Toast(format!("Up to date at {sha}. What the new work changed is unreviewed; the rest keeps its marks.")));
+                }
+                _ => cx.emit(Changed::Toast("Refreshed, but the new graph isn't ready: open the review again from home.".into())),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// For a screenshot: the static tree in place of Claude's, as if Claude had finished after the review opened.
     pub fn show_static(&mut self, cx: &mut Context<Self>) {
         let (client, id) = (self.client.clone(), self.id.clone());
