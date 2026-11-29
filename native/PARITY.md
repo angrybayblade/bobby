@@ -246,7 +246,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Folding of long child lists; rail scrolls to the current row
 - [~] Arrows with nowhere to go do nothing
 - [~] The story scrolls to the step you are on, and to the top for another core
-- [ ] Relies-on and affects fold separately, each with its own "+N more"
+- [~] Relies-on and affects fold separately, each with its own "+N more"
 - [~] High-risk dot and band · why on a row; the End page in the reading pane; your own key in the hint
 
 ## Lens (§4.5)

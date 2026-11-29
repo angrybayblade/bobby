@@ -153,18 +153,23 @@ impl OutlineView {
             let focus_row = tree.iter().position(|row| review.canonical(&row.0) == review.focus);
             let mut hidden: HashSet<usize> = HashSet::new();
             let mut more: HashMap<usize, (usize, String, usize)> = HashMap::new(); // after this row: how many, whose, at what depth
-            for (parent, kids) in &children {
-                let rest = &kids[6.min(kids.len())..];
-                if kids.len() <= 7 || self.expanded.contains(&tree[*parent].0) || rest.iter().any(|k| focus_row.is_some_and(|f| under(*k, f))) {
-                    continue;
-                }
-                for i in 0..tree.len() {
-                    if rest.iter().any(|k| under(*k, i)) {
-                        hidden.insert(i);
+            // Each direction folds on its own: what a page relies on, and what it affects.
+            for (parent, all) in &children {
+                for up in [true, false] {
+                    let kids: Vec<usize> = all.iter().copied().filter(|k| review.get(&tree[*k].0).is_some_and(|p| p.pl.band.up()) == up).collect();
+                    let key = format!("{}:{}", tree[*parent].0, if up { "up" } else { "down" });
+                    let rest = &kids[6.min(kids.len())..];
+                    if kids.len() <= 7 || self.expanded.contains(&key) || rest.iter().any(|k| focus_row.is_some_and(|f| under(*k, f))) {
+                        continue;
                     }
+                    for i in 0..tree.len() {
+                        if rest.iter().any(|k| under(*k, i)) {
+                            hidden.insert(i);
+                        }
+                    }
+                    let last_shown = (0..tree.len()).filter(|i| under(kids[5], *i)).max().unwrap_or(kids[5]);
+                    more.insert(last_shown, (rest.len(), key, tree[kids[0]].1));
                 }
-                let last_shown = (0..tree.len()).filter(|i| under(kids[5], *i)).max().unwrap_or(kids[5]);
-                more.insert(last_shown, (rest.len(), tree[*parent].0.clone(), tree[kids[0]].1));
             }
             for (row_ix, (pid, depth, via)) in tree.clone().into_iter().enumerate() {
                 if hidden.contains(&row_ix) {
