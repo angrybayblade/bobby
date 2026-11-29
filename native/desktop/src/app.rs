@@ -94,6 +94,7 @@ impl Bobby {
         }
         self.turn += 1;
         let (turn, client) = (self.turn, self.client.clone());
+        let from_home = matches!(self.screen, Screen::Home(_));
         self.screen = Screen::Opening { id: None, title: title.clone(), building: Building::default(), error: None };
         cx.notify();
         let body_again = body.clone();
@@ -119,6 +120,13 @@ impl Bobby {
                             cx.update(|window, cx| crate::gh::GhSetup::open(client, status, window, cx)).ok();
                         })
                         .detach();
+                    }
+                    // From the home page, a PR that won't open leaves you there, with why.
+                    Err(OpenError { error, .. }) if from_home => {
+                        this.go_home(window, cx);
+                        if let Screen::Home(home) = &this.screen {
+                            home.update(cx, |home, cx| home.say_error(error, cx));
+                        }
                     }
                     Err(OpenError { error, .. }) => this.fail(error, cx),
                 }

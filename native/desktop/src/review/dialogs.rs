@@ -1508,7 +1508,9 @@ impl StackView {
                     .child(Button::new("add").small().label("Add").on_click(cx.listener(move |this, _, window, cx| {
                         let text = this.input.read(cx).value().to_string();
                         let Some(n) = pr_number(&text, &owner, &repo) else {
-                            this.error = Some("A PR's number, or its link in this repository".into());
+                            // A link to a PR somewhere else says so: a stack lives in one repository.
+                            let elsewhere = text.contains("github.com/") && text.contains("/pull/");
+                            this.error = Some(if elsewhere { format!("Only PRs in {owner}/{repo}: a stack lives in one repo") } else { "A PR's number, or its link in this repository".into() });
                             return cx.notify();
                         };
                         if let StackScreen::Edit(list) = &mut this.screen {

@@ -5,6 +5,7 @@ use crate::model::Review;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use serde_json::{json, Value};
 
 /// An action: its id in the settings, what it does, its group in the lists, its default keys, and how to make it.
@@ -344,12 +345,12 @@ impl Render for KeysEditor {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("reset-all").ghost().label("Reset all to defaults").on_click(cx.listener(|this, _, _, cx| {
+                    .when(settings.get("keys").and_then(Value::as_object).is_some_and(|keys| !keys.is_empty()), |row| row.child(Button::new("reset-all").ghost().label("Reset all to defaults").on_click(cx.listener(|this, _, _, cx| {
                         this.review.update(cx, |r, cx| r.save_settings(json!({ "keys": {} }), cx));
                         // Their own keys back: unbind what was added, then the defaults.
                         bind(&json!({}), cx);
                         cx.notify();
-                    })))
+                    }))))
                     .child(Button::new("done").primary().label("Done").on_click(|_, window, cx| window.close_dialog(cx))),
             )
     }

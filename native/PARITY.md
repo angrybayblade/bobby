@@ -29,7 +29,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Brand logo
 - [~] Keys: j / k, enter on the selected row, esc leaves the search box, ⇧F10 for the row menu
 - [~] No row selected at first; the selection stays while filtering and scrolls into view
-- [ ] A failed open stays on the home page, with the error under the tools
+- [~] A failed open stays on the home page, with the error under the tools
 - [~] GitHub's setup opens when opening a PR needs it, then the PR opens; the header's button goes once it's set up
 - [~] The Update pill links to the release, with how to update
 
@@ -109,7 +109,7 @@ something this list missed; a line is never reworded to pass.
 - [~] A view's fill, opened folds and camera start afresh each time you come back to it
 - [~] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
 - [~] A custom key you remove or reset stops working at once
-- [ ] Keys editor: an unbindable key keeps recording; Reset all only when something is changed; ⌫ del tab names; the web's action titles
+- [~] Keys editor: an unbindable key keeps recording; Reset all only when something is changed; ⌫ del tab names; the web's action titles
 - [ ] Keys in the uses list (↑ ↓ j k enter o), the reference window (o) and the commits dialog (↑ ↓, opening on the selected commit)
 
 ## Code page (§5)
@@ -195,7 +195,7 @@ something this list missed; a line is never reworded to pass.
 - [~] A click into a viewer engages it whatever the focus was, on the section showing there, without scrolling it
 - [~] Double-click a viewer's header for details
 - [x] Details has the file's header: path, band, +/−, Mark viewed, layout, comments, note, back to all files
-- [ ] Details' rails list what every section in view relies on and affects, across cores, and follow your reading
+- [~] Details' rails list what every section in view relies on and affects, across cores, and follow your reading
 - [~] At the core level the camera centres the file on each move
 - [x] While you are in a file, unrelated viewers show only their title bar; related means reached from the sections in view
 - [~] The Diff edges setting (focused only)
@@ -269,7 +269,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Welcome: shown until both tools are settled or skipped; steps inline, each skippable; Start reviewing waits for both
 - [ ] Motion follows the system's reduce-motion; the theme follows the system as it changes
 - [ ] Settings' options in the web's order
-- [ ] Stack: a link to another repo says a stack lives in one repo; a failed retarget offers Try again
+- [~] Stack: a link to another repo says a stack lives in one repo; a failed retarget offers Try again
 
 ## Claude (§9)
 - [x] Claude Code setup dialog: install, sign in with a link and a pasted code, ready

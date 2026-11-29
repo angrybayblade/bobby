@@ -186,6 +186,12 @@ impl HomeView {
         .detach();
     }
 
+    /// Says why something couldn't be opened, under the tools.
+    pub fn say_error(&mut self, error: String, cx: &mut Context<Self>) {
+        self.error = Some(error);
+        cx.notify();
+    }
+
     fn refilter(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         self.typing += 1;

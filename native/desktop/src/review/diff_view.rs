@@ -191,7 +191,18 @@ impl Render for DiffView {
         if review.level < 2 {
             return div().size_full().child(self.canvas.clone()).into_any_element();
         }
-        let (up, down) = review.neighbours(&review.focus);
+        // What every section of the file relies on and affects, in whichever core, each named once.
+        let pages = file_pages(review);
+        let (mut up, mut down): (Vec<&GEdge>, Vec<&GEdge>) = (Vec::new(), Vec::new());
+        for page in &pages {
+            let (u, d) = review.neighbours(page);
+            up.extend(u.into_iter().filter(|e| !pages.contains(&review.canonical(&e.from))));
+            down.extend(d.into_iter().filter(|e| !pages.contains(&review.canonical(&e.to))));
+        }
+        let mut seen = std::collections::HashSet::new();
+        up.retain(|e| seen.insert(review.canonical(&e.from)));
+        seen.clear();
+        down.retain(|e| seen.insert(review.canonical(&e.to)));
         let border = cx.theme().border;
         let head = self.file_header(cx);
         h_flex()
