@@ -313,7 +313,7 @@ impl FlowView {
                 let cores = (0..review.graph.cores.len()).filter(|ci| review.core_progress(*ci).1 > 0).count();
                 base.border_color(accent)
                     .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_level(0, cx)))
-                    .child(div().h(r(44.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(review.graph.intent.clone()))
+                    .child(div().line_clamp(2).text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(review.graph.intent.clone()))
                     .child(div().text_xs().text_color(muted).child(format!("{}/{} reviewed · {cores} core change{}", progress.done, progress.total, if cores == 1 { "" } else { "s" })))
                     .into_any_element()
             }
@@ -597,7 +597,7 @@ fn fold(parent_of: &[Option<usize>], focus_row: Option<usize>, expanded: impl Fn
 }
 
 /// The cores by module: each core under the folder its core change is in, cut at the depth that leaves at most
-/// fifteen groups.
+/// fifteen groups. A core alone in its module joins the one it shares the most code with; the largest module first.
 fn concerns(review: &Review, cores: &[usize]) -> Vec<(String, Vec<usize>)> {
     let dir_of = |ci: usize| -> Vec<String> {
         let core = &review.graph.cores[ci];
@@ -608,7 +608,50 @@ fn concerns(review: &Review, cores: &[usize]) -> Vec<(String, Vec<usize>)> {
         parts
     };
     let dirs: Vec<Vec<String>> = cores.iter().map(|ci| dir_of(*ci)).collect();
-    group_by_folder(&dirs).into_iter().map(|(name, members)| (name, members.into_iter().map(|i| cores[i]).collect())).collect()
+    let groups = group_by_folder(&dirs).into_iter().map(|(name, members)| (name, members.into_iter().map(|i| cores[i]).collect())).collect();
+    // Two cores share code where one shows again what the other shows: a pair for each such page.
+    let mut links = Vec::new();
+    for ci in cores {
+        for pl in review.core_placements(&review.graph.cores[*ci]) {
+            if let Some(other) = pl.repeat_of.as_ref().and_then(|pid| review.get(pid)).map(|p| p.ci).filter(|o| o != ci && cores.contains(o)) {
+                links.push((*ci, other));
+            }
+        }
+    }
+    settle(groups, &links)
+}
+
+/// Groups of cores, settled: a core alone in its group joins the group it is linked to most (`links` pairs two
+/// cores, once for each thing they share), then the largest group comes first, ties in the cores' own order.
+fn settle(groups: Vec<(String, Vec<usize>)>, links: &[(usize, usize)]) -> Vec<(String, Vec<usize>)> {
+    let mut cores: Vec<usize> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
+    cores.sort_unstable();
+    let mut module: std::collections::HashMap<usize, String> = groups.iter().flat_map(|g| g.1.iter().map(|c| (*c, g.0.clone()))).collect();
+    for c in &cores {
+        let alone = module.values().filter(|m| **m == module[c]).count() == 1;
+        // What it's linked to, in the order met: the first of the most linked wins.
+        let mut tally: Vec<(String, usize)> = Vec::new();
+        for other in links.iter().filter_map(|(a, b)| if a == c { Some(b) } else if b == c { Some(a) } else { None }) {
+            let Some(name) = module.get(other).cloned() else { continue };
+            match tally.iter_mut().find(|t| t.0 == name) {
+                Some(t) => t.1 += 1,
+                None => tally.push((name, 1)),
+            }
+        }
+        let most = tally.iter().map(|t| t.1).max();
+        if let (true, Some(to)) = (alone, tally.into_iter().find(|t| Some(t.1) == most)) {
+            module.insert(*c, to.0);
+        }
+    }
+    let mut settled: Vec<(String, Vec<usize>)> = Vec::new();
+    for c in cores {
+        match settled.iter_mut().find(|g| g.0 == module[&c]) {
+            Some(group) => group.1.push(c),
+            None => settled.push((module[&c].clone(), vec![c])),
+        }
+    }
+    settled.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.1[0].cmp(&b.1[0])));
+    settled
 }
 
 /// Folders grouped below what they share, as deep as leaves at most fifteen groups: each group's folder, and the
@@ -645,7 +688,7 @@ fn r(x: f32) -> Rems {
 
 #[cfg(test)]
 mod tests {
-    use super::{fold, group_by_folder};
+    use super::{fold, group_by_folder, settle};
 
     /// A card (row 0) with eight children (rows 1 to 8), the last with a child of its own (row 9).
     fn wide() -> Vec<Option<usize>> {
@@ -691,6 +734,19 @@ mod tests {
         let groups = group_by_folder(&dirs(&paths.iter().map(String::as_str).collect::<Vec<_>>()));
         assert_eq!(groups.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["src/a0", "src/a1", "src/a2"]);
         assert_eq!(groups.iter().map(|g| g.1.len()).sum::<usize>(), 20);
+    }
+
+    #[test]
+    fn a_core_alone_joins_the_group_it_shares_most_with() {
+        let groups = vec![("a".to_string(), vec![0, 1]), ("b".to_string(), vec![2]), ("c".to_string(), vec![3, 4])];
+        let settled = settle(groups, &[(2, 0), (2, 3), (4, 2)]);
+        assert_eq!(settled, vec![("c".to_string(), vec![2, 3, 4]), ("a".to_string(), vec![0, 1])]);
+    }
+
+    #[test]
+    fn the_largest_group_comes_first() {
+        let groups = vec![("a".to_string(), vec![0]), ("b".to_string(), vec![1, 2, 3]), ("c".to_string(), vec![4, 5])];
+        assert_eq!(settle(groups, &[]).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
     }
 
     #[test]

@@ -234,7 +234,7 @@ something this list missed; a line is never reworded to pass.
 - [x] At the overview ↑ ↓ move between concerns, → opens one
 - [~] A click on the card you are on zooms in a level; a drag that ends on a card is not a click
 - [ ] At the core level the focused card carries its code on the canvas
-- [ ] The overview groups cores into concerns by module, the largest first
+- [x] The overview groups cores into concerns by module, the largest first
 - [~] The camera you set comes back after a page
 - [ ] Folding keeps the path to the focus and its neighbours in sight
 - [~] High-risk dot, and a card's band and why on hover
