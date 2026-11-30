@@ -82,7 +82,9 @@ enum Card {
     /// A draft or a note, and whether it's open: folded, it's a line with its first words.
     Draft(Comment, bool),
     Note(PrivateNote, bool),
-    Composer { kind: Kind, range: Option<String>, input: Entity<TextareaState>, suggest: Option<String> },
+    /// `suggest`: whether a suggestion can go on these lines (new ones only, GitHub's rule), and the lines as they
+    /// are now if they're loaded.
+    Composer { kind: Kind, range: Option<String>, input: Entity<TextareaState>, suggest: Option<Option<String>> },
     /// Threads on lines this diff no longer has: how many, and how many of them are resolved.
     Outdated(usize, usize),
     /// Comments, drafts and notes on lines of this file that aren't showing: the file, and how many.
@@ -1024,8 +1026,12 @@ impl CodePane {
         if let Some(composer) = &self.composer {
             let range = composer.start.map(|(side, line)| format!("{}L{line}–L{}", if side == DiffSide::Original { "old " } else { "" }, composer.line));
             // A suggestion starts from the lines as they are now: only for a comment on the new side.
-            let suggest = self.sections.get(&composer.key).filter(|_| composer.kind == Kind::Comment && composer.side == DiffSide::Modified && composer.start.is_none_or(|s| s.0 == DiffSide::Modified)).and_then(|section| {
+            let suggest = self.sections.get(&composer.key).filter(|_| composer.kind == Kind::Comment && composer.side == DiffSide::Modified && composer.start.is_none_or(|s| s.0 == DiffSide::Modified)).map(|section| {
                 let (from, to) = (composer.start.map_or(composer.line, |s| s.1) as u32, composer.line as u32);
+                // From the file when it's showing whole: lines outside the changes are there too.
+                if let Some(all) = self.whole.get(&section.path) {
+                    return all.get(from.saturating_sub(1) as usize..to as usize).filter(|lines| !lines.is_empty()).map(|lines| lines.join("\n"));
+                }
                 let lines: Vec<&str> = review.graph.hunks.iter().filter(|h| h.file == section.path).flat_map(|h| &h.lines).filter(|l| l.t != "-" && l.n.is_some_and(|n| n >= from && n <= to)).map(|l| l.s.as_str()).collect();
                 (lines.len() as u32 == to - from + 1).then(|| lines.join("\n"))
             });
@@ -1729,12 +1735,20 @@ impl CodePane {
                         h_flex()
                             .gap_2()
                             .children(suggest.clone().map(|lines| {
-                                let input = input.clone();
+                                let (input, review) = (input.clone(), review.clone());
                                 Button::new("suggest").xsmall().outline().label("± Suggest change").tooltip("Suggest a change: these lines as they are, to edit. GitHub offers to commit it").on_click(move |_, window, cx| {
+                                    let Some(lines) = &lines else {
+                                        return review.update(cx, |_, cx| cx.emit(Changed::Toast("Those lines aren't loaded: open more of the file around them (e), and try again.".into())));
+                                    };
+                                    // Where the caret is, on a line of its own; the caret then at the end of its last line.
                                     input.update(cx, |state, cx| {
                                         let text = state.value().to_string();
-                                        let gap = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-                                        state.set_value(format!("{text}{gap}```suggestion\n{lines}\n```\n"), window, cx);
+                                        let before = text.get(..state.cursor().min(text.len())).unwrap_or(&text);
+                                        let lead = if before.is_empty() || before.ends_with('\n') { "" } else { "\n" };
+                                        state.insert(format!("{lead}```suggestion\n{lines}\n```\n"), window, cx);
+                                        let end = state.cursor().saturating_sub(5);
+                                        state.set_selected_range(end..end, cx);
+                                        state.focus(window, cx);
                                     })
                                 })
                             }))
