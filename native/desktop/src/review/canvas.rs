@@ -359,13 +359,6 @@ impl DiffCanvas {
             for pid in &file.sections {
                 file.tops.push(rows);
                 bar(rows + 30., &"x".repeat(30), 3);
-                // A section that starts folded (untouched code, or a change that only adds or only removes: the
-                // pane's `fold_label`) is its heading alone.
-                let lines = |t: &str| review.hunks_of(pid).iter().flat_map(|h| &h.lines).filter(|l| l.t == t).count();
-                if matches!(review.node_of(pid), Some(GNode::Context { .. })) || (lines("+") > 0) != (lines("-") > 0) {
-                    rows += 34.;
-                    continue;
-                }
                 rows += 84.;
                 match review.node_of(pid) {
                     Some(GNode::Context { snippet, .. }) => {

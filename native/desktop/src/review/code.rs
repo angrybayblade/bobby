@@ -428,13 +428,10 @@ impl CodePane {
         }
     }
 
-    /// Folds the sections that start folded, but for the ones you've opened.
+    /// Folds the sections that start folded, but for the ones you've opened: only low-signal files, which are there
+    /// to skim. All other code starts open, and folds when you fold it.
     fn fold(&mut self, cx: &mut Context<Self>) {
-        if self.in_file {
-            return;
-        }
-        let review = self.review.read(cx);
-        let keys: Vec<SharedString> = self.sections.values().filter(|s| !self.opened.contains(&s.key) && Self::fold_label(review, s).is_some()).map(|s| s.key.clone()).collect();
+        let keys: Vec<SharedString> = self.sections.values().filter(|s| s.pid == LOW && !self.opened.contains(&s.key)).map(|s| s.key.clone()).collect();
         self.diff.update(cx, |diff, cx| {
             for key in keys {
                 diff.set_file_collapsed(&key, true, cx);
