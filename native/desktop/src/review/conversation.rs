@@ -715,7 +715,12 @@ impl Render for ConversationView {
         }
         let rows = self.data.as_ref().map_or_else(|| vec![Row::Title, Row::Waiting], rows);
         if rows.len() != self.list.item_count() {
+            // A comment added or gone: the page stays where you were reading, not back at the top.
+            let at = self.list.logical_scroll_top();
             self.list.splice(0..self.list.item_count(), rows.len());
+            if at.item_ix < rows.len() {
+                self.list.scroll_to(at);
+            }
         }
         self.rows = rows;
         // Sent here for a file's outdated threads: its first unresolved one, opened and brought into view.
