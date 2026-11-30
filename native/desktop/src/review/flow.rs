@@ -315,7 +315,11 @@ impl FlowView {
                 let progress = review.progress();
                 let cores = (0..review.graph.cores.len()).filter(|ci| review.core_progress(*ci).1 > 0).count();
                 base.border_color(accent)
-                    .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_level(0, cx)))
+                    .on_click(move |event, _, cx| {
+                        if !crate::ui::dragged(event) {
+                            model.update(cx, |r, cx| r.set_level(0, cx));
+                        }
+                    })
                     .child(div().line_clamp(2).text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(review.graph.intent.clone()))
                     .child(div().text_xs().text_color(muted).child(format!("{}/{} reviewed · {cores} core change{}", progress.done, progress.total, if cores == 1 { "" } else { "s" })))
                     .into_any_element()
@@ -329,7 +333,10 @@ impl FlowView {
                 let short: String = name.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
                 base.when(current, |card| card.border_color(accent))
                     .when(done == pages.len(), |card| card.opacity(0.55))
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |event, _, cx| {
+                        if crate::ui::dragged(event) {
+                            return;
+                        }
                         model.update(cx, |r, cx| {
                             let pages: Vec<String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| members.contains(&x.ci))).cloned().collect();
                             if let Some(page) = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first()).cloned() {
@@ -344,7 +351,10 @@ impl FlowView {
             CellKind::More(n, parent) => {
                 let parent = parent.clone();
                 base.border_dashed()
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |event, _, cx| {
+                        if crate::ui::dragged(event) {
+                            return;
+                        }
                         this.update(cx, |this, cx| {
                             this.expanded.insert(parent.clone());
                             cx.notify();
@@ -361,7 +371,10 @@ impl FlowView {
                 let current = review.get(&review.focus).is_some_and(|p| p.ci == ci);
                 base.when(current, |card| card.border_color(accent))
                     .when(done == total, |card| card.opacity(0.55))
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |event, _, cx| {
+                        if crate::ui::dragged(event) {
+                            return;
+                        }
                         model.update(cx, |r, cx| {
                             let pages: Vec<String> = r.ix.walk.iter().filter(|p| r.get(p).is_some_and(|x| x.ci == ci)).cloned().collect();
                             if let Some(page) = pages.iter().find(|p| !r.is_reviewed(p)).or(pages.first()).cloned() {
@@ -374,7 +387,11 @@ impl FlowView {
                     .into_any_element()
             }
             CellKind::Low => base
-                .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_focus(LOW, Some(1), cx)))
+                .on_click(move |event, _, cx| {
+                    if !crate::ui::dragged(event) {
+                        model.update(cx, |r, cx| r.set_focus(LOW, Some(1), cx));
+                    }
+                })
                 .child(h_flex().gap_2().text_sm().child(div().text_color(muted).child("○")).child("Low-signal changes").when(review.is_reviewed(LOW), |row| row.child(div().text_color(ok).child("✓"))))
                 .into_any_element(),
             CellKind::Page(pid) => {
@@ -395,7 +412,11 @@ impl FlowView {
                     .when(placed.pl.band == Band::Core && !current, |card| card.border_color(accent.opacity(0.45)))
                     .when(reviewed && !current, |card| card.opacity(0.5))
                     // The card you're on opens a level further; another becomes the one you're on.
-                    .on_click(move |_, _, cx| model.update(cx, |r, cx| if current { r.set_level((r.level + 1).min(2), cx) } else { r.set_focus(&target, None, cx) }))
+                    .on_click(move |event, _, cx| {
+                    if !crate::ui::dragged(event) {
+                        model.update(cx, |r, cx| if current { r.set_level((r.level + 1).min(2), cx) } else { r.set_focus(&target, None, cx) });
+                    }
+                })
                     .child(
                         h_flex()
                             .gap_1p5()

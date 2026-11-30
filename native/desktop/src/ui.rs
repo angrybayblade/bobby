@@ -192,3 +192,15 @@ fn reduce_motion() -> bool {
 fn reduce_motion() -> bool {
     false
 }
+
+/// Whether a click was really a drag: the pointer came up more than a little way from where it went down. A stage
+/// that pans under the pointer keeps the card it started on beneath it, so the card would take the release as a click.
+pub fn dragged(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(click) => {
+            let (dx, dy) = (f32::from(click.up.position.x - click.down.position.x), f32::from(click.up.position.y - click.down.position.y));
+            dx.abs() > 4. || dy.abs() > 4.
+        }
+        _ => false,
+    }
+}
