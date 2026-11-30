@@ -72,7 +72,7 @@ something this list missed; a line is never reworded to pass.
 - [~] A lost server is said once; a review closed on the server reopens
 - [~] Refresh keeps your place: the graph swaps under you
 - [x] Opening another review from a review stays put until it is ready, and says so if it fails
-- [ ] The tour as callouts on the page, with your keys; what's new one chip a launch, with its actions
+- [~] The tour as callouts on the page, with your keys; what's new one chip a launch, with its actions
 
 ## Dialogs (§3.7, §3.10)
 - [x] Submit: counts, summary, drafts with where each lands

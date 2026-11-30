@@ -93,6 +93,8 @@ pub struct ReviewView {
     seen_view: String,
     /// The piece of news offered this launch: one a launch, however many are unseen.
     news: Option<(&'static str, &'static str, &'static str)>,
+    /// The callouts showing, pointing at parts of the page: the tour's, or a piece of news; and which one it's on.
+    callout: Option<(Vec<Step>, usize)>,
     /// The unresolved thread `N` last went to: the next press goes on from it.
     last_thread: Option<String>,
     /// The file tree's scroll, and the file it was last brought to.
@@ -135,6 +137,11 @@ impl ReviewView {
         focus_handle.focus(window, cx);
         let mut subscriptions = vec![
             cx.subscribe_in(&review, window, |this: &mut Self, _, change: &Changed, window, cx| {
+                match change {
+                    Changed::Tour => this.start_tour(cx),
+                    Changed::News => this.show_news(cx),
+                    _ => {}
+                }
                 if let Changed::Answered(ask) = change {
                     this.tell_answer(ask.clone(), window, cx);
                 }
@@ -231,7 +238,7 @@ impl ReviewView {
                 "palette" => dialogs::open_palette(review, bobby, window, cx),
                 "commits" => dialogs::Commits::open(review, bobby, window, cx),
                 "stack" => dialogs::open_stack(review, bobby, window, cx),
-                "tour" => dialogs::Tour::open(window, cx),
+                "tour" => review.update(cx, |_, cx| cx.emit(Changed::Tour)),
                 "keys" => keys::KeysEditor::open(review, window, cx),
                 // As if the status poll had seen new commits on the PR.
                 "update" => cx
@@ -270,6 +277,16 @@ impl ReviewView {
         .detach();
         // Count each key you use, so its hint can go once you know it: saved when a count reaches five.
         let counted = review.clone();
+        // A callout's keys come first, while no dialog is over it.
+        let me = cx.weak_entity();
+        let callout_keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if gpui_kit::component::WindowExt::has_active_dialog(window, cx) || event.keystroke.modifiers.modified() {
+                return;
+            }
+            if me.update(cx, |this, cx| this.callout_key(&event.keystroke.key, window, cx)).unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
         let uses = cx.observe_keystrokes(move |this: &mut Self, event, _, cx| {
             this.touched(cx);
             let Some(id) = event.action.as_deref().and_then(keys::id_of) else { return };
@@ -288,6 +305,7 @@ impl ReviewView {
             });
         });
         subscriptions.push(uses);
+        subscriptions.push(callout_keys);
         let seen = review.read(cx).focus.clone();
         // Last sitting's trail: where you ended is one step back.
         let mut back: Vec<String> = Vec::new();
@@ -309,8 +327,9 @@ impl ReviewView {
             });
             let fresh = r.setting("tour", "unseen") != "seen" && std::env::args().all(|a| a != "--shot");
             if fresh {
-                window.defer(cx, |window, cx| dialogs::Tour::open(window, cx));
                 let review = review.clone();
+                let tour = review.clone();
+                cx.defer(move |cx| tour.update(cx, |_, cx| cx.emit(Changed::Tour)));
                 // New here: the tour covers what's new, so none of it is news.
                 let news: Vec<&str> = dialogs::NEWS.iter().map(|n| n.0).collect();
                 cx.defer(move |cx| review.update(cx, |r, cx| r.save_settings(json!({ "tour": "seen", "news": news }), cx)));
@@ -338,7 +357,137 @@ impl ReviewView {
         }));
         let news = dialogs::unseen_news(review.read(cx));
         let seen_view = review.read(cx).view.clone();
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, callout: None, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
+    }
+
+    /// The tour: what the bars and the keys are for, each callout pointing at what it's about, with your keys.
+    fn start_tour(&mut self, cx: &mut Context<Self>) {
+        let r = self.review.read(cx);
+        let k = |id: &str| keys::cap(&r.settings, id);
+        let steps = vec![
+            Step { spot: None, title: "Welcome".into(), body: "I'll take you through this PR one page at a time, in dependency order: the code a change relies on, then the change, then what it affects. Four quick tips, or esc to skip.".into(), next: None, act: None },
+            Step { spot: Some(0), title: "Where you are".into(), body: format!("The PR, the core change you're in, and the page you're on. {} zooms in and {} zooms out: overview, core, page.", k("zoomIn"), k("zoomOut")), next: None, act: None },
+            Step { spot: Some(1), title: "The walk".into(), body: format!("{} {} step through it. ◆ is a core change, ● changed code, ○ untouched code around it. {} marks a page reviewed and moves on, {} flags it for later, {} comments on a line.", k("next"), k("prev"), k("reviewed"), k("flag"), k("comment")), next: None, act: None },
+            Step { spot: Some(2), title: "Ways to see it".into(), body: format!("Lens, Outline, Flow and Diff show the same walk; Conversation is the PR's thread and Map how its behaviour changes. {} switches, {} goes back, and you keep your place.", k("nextView"), k("prevView")), next: None, act: None },
+            Step { spot: Some(3), title: "Keys when you need them".into(), body: format!("These hints fade once you've used them. {} lists every key, ⌘K searches every command, and {} submits your review.", k("help"), k("submit")), next: Some("Start reviewing"), act: None },
+        ];
+        self.toast = None; // it sits where callouts at the foot go
+        self.callout = Some((steps, 0));
+        cx.notify();
+    }
+
+    /// What's new: the chip's piece of news as a callout over it, with what it offers to do; and it's seen.
+    fn show_news(&mut self, cx: &mut Context<Self>) {
+        let Some(news) = self.news.filter(|news| dialogs::unseen_news(self.review.read(cx)).is_some_and(|unseen| unseen.0 == news.0)) else { return };
+        let act = {
+            let r = self.review.read(cx);
+            match news.0 {
+                "tour" => Some(("Take the tour", StepAct::Tour)),
+                "keys" => Some(("Customize keys", StepAct::Keys)),
+                "commits" if !r.graph.pr.local() => Some(("Choose commits", StepAct::Commits)),
+                "motion" if r.setting("motion", "system") != "off" => Some(("Turn motion off", StepAct::MotionOff)),
+                _ => None,
+            }
+        };
+        self.review.update(cx, |r, cx| {
+            let mut seen: Vec<serde_json::Value> = r.settings.get("news").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+            seen.push(json!(news.0));
+            r.save_settings(json!({ "news": seen }), cx);
+        });
+        self.toast = None;
+        self.callout = Some((vec![Step { spot: Some(3), title: news.1.into(), body: news.2.into(), next: None, act }], 0));
+        cx.notify();
+    }
+
+    /// Moves through the callouts: on (past the last ends them), back, or out.
+    fn callout_go(&mut self, by: i32, cx: &mut Context<Self>) {
+        if let Some((steps, at)) = &mut self.callout {
+            let to = *at as i32 + by;
+            if by == 0 || to >= steps.len() as i32 {
+                self.callout = None;
+            } else {
+                *at = to.max(0) as usize;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Does what a callout offers: the button beside "Not now".
+    fn callout_act(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(act) = self.callout.take().and_then(|(steps, at)| steps.get(at).and_then(|s| s.act)).map(|a| a.1) else { return };
+        cx.notify();
+        let (review, bobby) = (self.review.clone(), self.bobby.clone());
+        match act {
+            StepAct::Tour => self.start_tour(cx),
+            StepAct::Keys => keys::KeysEditor::open(review, window, cx),
+            StepAct::Commits => dialogs::Commits::open(review, bobby, window, cx),
+            StepAct::MotionOff => review.update(cx, |r, cx| r.save_settings(json!({ "motion": "off" }), cx)),
+        }
+    }
+
+    /// A callout's own keys, before anything else has them: enter (or →) goes on, ← back, esc ends. Every other key
+    /// still works under it. Whether the key was its.
+    fn callout_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((steps, at)) = &self.callout else { return false };
+        let (many, acts) = (steps.len() > 1, steps[*at].act.is_some());
+        match key {
+            "enter" if acts => self.callout_act(window, cx),
+            "enter" => self.callout_go(1, cx),
+            "escape" => self.callout_go(0, cx),
+            "right" if many => self.callout_go(1, cx),
+            "left" if many => self.callout_go(-1, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The callout showing: a ring round what it points at, and its card beside that (or mid-window, with nothing
+    /// to point at).
+    fn render_callout(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (steps, at) = self.callout.as_ref()?;
+        let (step, n) = (steps.get(*at)?, steps.len());
+        let l = look(cx);
+        let last = *at + 1 == n;
+        let (view, width, room) = (window.viewport_size(), px(380.), px(230.));
+        let (m, gap, pad) = (px(12.), px(12.), px(4.));
+        let at_spot = step.spot.map(|ix| SPOTS.with(|spots| spots.borrow()[ix])).filter(|b| b.size.width > px(0.) && b.size.height > px(0.));
+        let mut card = v_flex().id("callout").absolute().w(width).gap(px(8.)).p(px(16.)).rounded(px(6.)).border_1().border_color(l.signal).bg(l.bg).shadow_lg().occlude().text_size(px(14.));
+        card = match at_spot {
+            None => card.left((view.width - width) / 2.).top(view.height * 0.3),
+            Some(b) => {
+                let left = if b.size.width > view.width / 2. { (view.width - width) / 2. } else { b.left() + (b.size.width - width) / 2. };
+                let card = card.left(left.max(m).min(view.width - width - m));
+                if b.size.height > view.height / 2. {
+                    // A big area: inside its foot, clear of the focus in its middle.
+                    card.bottom(view.height - b.bottom() + gap * 2.)
+                } else if b.bottom() + gap + room <= view.height - m {
+                    card.top(b.bottom() + gap)
+                } else {
+                    card.bottom(view.height - b.top() + gap)
+                }
+            }
+        };
+        let ring = at_spot.map(|b| div().absolute().left(b.left() - pad).top(b.top() - pad).w(b.size.width + pad * 2.).h(b.size.height + pad * 2.).rounded(px(6.)).border_2().border_color(l.signal));
+        let primary = match step.act {
+            Some((label, _)) => h_flex()
+                .gap_2()
+                .child(Button::new("callout-end").small().label("Not now").on_click(cx.listener(|this, _, _, cx| this.callout_go(0, cx))))
+                .child(Button::new("callout-act").small().primary().label(label).on_click(cx.listener(|this, _, window, cx| this.callout_act(window, cx)))),
+            None => h_flex().child(Button::new("callout-next").small().primary().label(step.next.unwrap_or(if n > 1 && !last { "Next" } else { "Got it" })).on_click(cx.listener(|this, _, _, cx| this.callout_go(1, cx)))),
+        };
+        let card = card
+            .when(n > 1, |card| card.child(h_flex().justify_between().text_size(px(12.)).text_color(l.muted).child(format!("{} of {n}", at + 1)).child(h_flex().gap(px(4.)).child(kbd("enter", &l)).child(if last { "done" } else { "next" }))))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(16.)).child(step.title.clone()))
+            .child(div().text_color(l.muted).font_family(l.prose.clone()).child(step.body.clone()))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when(n > 1 && !last, |row| row.child(div().id("callout-skip").text_size(px(12.)).text_color(l.muted).cursor_pointer().child("Skip tour").on_click(cx.listener(|this, _, _, cx| this.callout_go(0, cx)))))
+                    .child(div().flex_1())
+                    .when(*at > 0, |row| row.child(Button::new("callout-back").small().label("Back").on_click(cx.listener(|this, _, _, cx| this.callout_go(-1, cx)))))
+                    .child(primary),
+            );
+        Some(div().absolute().top_0().left_0().size_full().children(ring).child(card).into_any_element())
     }
 
     /// A key, a click or a scroll: you're here. After more than eight minutes without one, it says where you were,
@@ -1009,7 +1158,7 @@ impl ReviewView {
             .children(core.map(|(ci, (done, total))| h_flex().flex_none().gap(px(8.)).text_size(px(13.)).text_color(l.muted).child(format!("core {}", ci + 1)).child(bar(56., done, total, l.muted)).child(format!("{done}/{total}"))))
             .child(bar(140., progress.done, progress.total, l.signal))
             .child(div().flex_none().text_size(px(13.)).text_color(l.muted).child(if progress.mins > 0 && progress.done < progress.total { format!("{}/{} · ~{}m", progress.done, progress.total, progress.mins) } else { format!("{}/{}", progress.done, progress.total) }))
-            .child(seg("views", views, &l, move |id, _, cx| model.update(cx, |r, cx| r.set_view(id, cx))))
+            .child(div().relative().flex_none().child(seg("views", views, &l, move |id, _, cx| model.update(cx, |r, cx| r.set_view(id, cx)))).child(spot(2)))
             .when(drafts > 0, |bar| bar.child(div().id("drafts").cursor_pointer().child(pill(format!("{drafts} draft{} · {}", if drafts == 1 { "" } else { "s" }, keys::cap(&review.settings, "submit")), true, &l)).on_click(cx.listener(|this, _, window, cx| dialogs::Submit::open(this.review.clone(), window, cx)))))
             .when(said > 0, |bar| {
                 let tip = format!("{said} comment{}. {} every comment in the PR", if said == 1 { "" } else { "s" }, if comments_open { "Collapse" } else { "Show" });
@@ -1457,7 +1606,7 @@ impl ReviewView {
             h_flex().flex_none().gap(px(4.)).children(keys.into_iter().map(|key| kbd(key, &l))).child(div().pl(px(2.)).child(what))
         }))
         .children(self.news.filter(|news| dialogs::unseen_news(review).is_some_and(|unseen| unseen.0 == news.0)).map(|news| {
-            div().id("news").flex_none().cursor_pointer().child(pill(format!("New · {}", news.1), true, &l)).on_click(cx.listener(move |this, _, window, cx| dialogs::open_news(this.review.clone(), news, window, cx)))
+            div().id("news").flex_none().cursor_pointer().child(pill(format!("New · {}", news.1), true, &l)).on_click(cx.listener(move |this, _, _, cx| this.review.update(cx, |_, cx| cx.emit(Changed::News))))
         }))
     }
 }
@@ -1662,17 +1811,18 @@ impl Render for ReviewView {
                 this.bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
             }))
             .child(AnyView::from(self.bar.clone()).cached(StyleRefinement::default().w_full().h(px(51.)).flex_none()))
-            .child(self.crumb_bar(cx))
+            .child(div().relative().flex_none().child(self.crumb_bar(cx)).child(spot(0)))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_start()
                     .when(tree && !right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full())))
-                    .child(div().flex_1().min_w_0().h_full().child(view))
+                    .child(div().relative().flex_1().min_w_0().h_full().child(view).child(spot(1)))
                     .when(tree && right, |row| row.child(AnyView::from(self.tree.clone()).cached(StyleRefinement::default().w(px(290.)).flex_none().h_full()))),
             )
-            .child(AnyView::from(self.hints.clone()).cached(StyleRefinement::default().w_full().h(px(36.)).flex_none()))
+            .child(div().relative().w_full().h(px(36.)).flex_none().child(AnyView::from(self.hints.clone()).cached(StyleRefinement::default().size_full())).child(spot(3)))
+            .children(self.render_callout(window, cx))
             .child(v_flex().absolute().bottom(px(52.)).right(px(20.)).items_end().gap_2().children(self.render_notices(cx)).children(self.toast.clone().map(|Toast { title, lines, undo, act, .. }| {
                 v_flex()
                     .max_w(px(360.))
@@ -1737,6 +1887,35 @@ impl Render for ReviewView {
 struct Line {
     text: String,
     muted: bool,
+}
+
+/// One callout: the part of the page it points at (a place among `SPOTS`), what it says, what its button says if
+/// not Next, and what it offers to do.
+struct Step {
+    spot: Option<usize>,
+    title: String,
+    body: String,
+    next: Option<&'static str>,
+    act: Option<(&'static str, StepAct)>,
+}
+
+#[derive(Clone, Copy)]
+enum StepAct {
+    Tour,
+    Keys,
+    Commits,
+    MotionOff,
+}
+
+thread_local! {
+    /// Where the parts of the page a callout can point at were last drawn: the bar under the top, the view, the
+    /// views' switcher, the key hints.
+    static SPOTS: std::cell::RefCell<[Bounds<Pixels>; 4]> = Default::default();
+}
+
+/// Notes where its parent is drawn, as one of `SPOTS`. The parent is `relative`.
+fn spot(ix: usize) -> impl IntoElement {
+    canvas(move |bounds, _, _| SPOTS.with(|spots| spots.borrow_mut()[ix] = bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
 }
 
 impl Line {

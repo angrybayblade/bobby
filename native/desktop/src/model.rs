@@ -38,6 +38,10 @@ pub enum Changed {
     Agent,
     /// The PR moved on (new commits, another base) or stopped having moved on.
     Update,
+    /// Take the tour: its callouts, from the first.
+    Tour,
+    /// Show what's new: the piece of news the chip offers.
+    News,
 }
 
 /// A placement and the core it's in.

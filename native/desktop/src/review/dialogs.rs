@@ -479,7 +479,7 @@ pub fn open_help(review: Entity<Review>, window: &mut Window, cx: &mut App) {
             .child(row(vec!["⌘⇧-click".into()], "Where a name is used: in the diff first, then the PR's files, then the rest of the codebase"))
             .child(row(vec!["⌘=".into(), "⌘-".into(), "⌘0".into()], "Zoom the Diff canvas in, out, and back to its usual frame"))
             .child(row(vec!["⌘[".into()], "Home"));
-        let keys = review.clone();
+        let (keys, tour) = (review.clone(), review.clone());
         dialog.title("How the walk works").w(px(680.)).child(
             v_flex().gap_3().child(list).child(
                 h_flex()
@@ -492,7 +492,7 @@ pub fn open_help(review: Entity<Review>, window: &mut Window, cx: &mut App) {
                     }))
                     .child(Button::new("tour").label("Take the tour").on_click(move |_, window, cx| {
                         window.close_dialog(cx);
-                        window.defer(cx, |window, cx| Tour::open(window, cx));
+                        tour.update(cx, |_, cx| cx.emit(Changed::Tour));
                     })),
             ),
         )
@@ -1114,7 +1114,7 @@ fn run_it(run: Run, review: &Entity<Review>, bobby: &WeakEntity<crate::app::Bobb
             let review = review.clone();
             window.defer(cx, move |window, cx| super::keys::KeysEditor::open(review, window, cx));
         }
-        Run::Tour => window.defer(cx, |window, cx| Tour::open(window, cx)),
+        Run::Tour => review.update(cx, |_, cx| cx.emit(Changed::Tour)),
         Run::SwitchTree => review.update(cx, |r, cx| r.switch_tree(cx)),
         Run::AgentTools => {
             let review = review.clone();
@@ -1948,78 +1948,6 @@ impl Render for StackView {
     }
 }
 
-// ── Tour ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-const TOUR: [(&str, &str); 5] = [
-    ("Welcome", "I'll take you through this PR one page at a time, in dependency order: the code a change relies on, then the change, then what it affects. Four quick tips, or esc to skip."),
-    ("Where you are", "The bar under the top shows the PR, the core change you're in, and the page you're on. enter zooms in and esc zooms out: overview, core, page."),
-    ("The walk", "j and k step through it. ◆ is a core change, ● changed code, ○ untouched code around it. a marks a page reviewed and moves on, x flags it for later, c comments on a line."),
-    ("Ways to see it", "Lens, Outline, Flow and Diff show the same walk; Conversation is the PR's thread and Map how its behaviour changes. v switches, ctrl-, goes back, and you keep your place."),
-    ("Keys when you need them", "The hints along the bottom change with where you are. ? lists every key, ⌘K searches every command, and s submits your review."),
-];
-
-/// The tour: five cards, one at a time.
-pub struct Tour {
-    step: usize,
-    focus: FocusHandle,
-}
-
-impl Tour {
-    pub fn open(window: &mut Window, cx: &mut App) {
-        let view = cx.new(|cx| Self { step: 0, focus: cx.focus_handle() });
-        // Enter is the dialog's own key (it confirms): here it goes to the next card, and closes after the last.
-        window.open_dialog(cx, move |dialog, _, _| {
-            let next = view.clone();
-            dialog.title("A quick tour").w(px(520.)).child(view.clone()).on_ok(move |_, _, cx| {
-                next.update(cx, |tour, cx| {
-                    tour.step += 1;
-                    cx.notify();
-                    tour.step >= TOUR.len()
-                })
-            })
-        });
-    }
-
-    fn go(&mut self, by: i32, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.step as i32 + by;
-        if next >= TOUR.len() as i32 {
-            return window.close_dialog(cx);
-        }
-        self.step = next.max(0) as usize;
-        cx.notify();
-    }
-}
-
-impl Render for Tour {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = crate::ui::look(cx);
-        let (title, body) = TOUR[self.step.min(TOUR.len() - 1)];
-        let last = self.step + 1 >= TOUR.len();
-        v_flex()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
-                "enter" | "right" => {
-                    cx.stop_propagation();
-                    this.go(1, window, cx)
-                }
-                "left" => this.go(-1, window, cx),
-                _ => {}
-            }))
-            .gap_3()
-            .child(div().text_xs().text_color(l.muted).child(format!("{} of {} · enter {}", self.step + 1, TOUR.len(), if last { "done" } else { "next" })))
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().text_sm().child(body))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .when(!last, |row| row.child(Button::new("skip").ghost().label("Skip tour").on_click(|_, window, cx| window.close_dialog(cx))))
-                    .child(div().flex_1())
-                    .when(self.step > 0, |row| row.child(Button::new("back").label("Back").on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx)))))
-                    .child(Button::new("next").primary().label(if last { "Start reviewing" } else { "Next" }).on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx)))),
-            )
-    }
-}
-
 // ── What's new ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// What's been added, oldest first: each offered once, as a chip at the end of the key hints.
@@ -2094,15 +2022,6 @@ pub fn server_card(review: Entity<Review>, id: String, window: &mut Window, cx: 
 }
 
 /// Shows a piece of news, and remembers that you've seen it.
-pub fn open_news(review: Entity<Review>, news: (&'static str, &'static str, &'static str), window: &mut Window, cx: &mut App) {
-    review.update(cx, |r, cx| {
-        let mut seen: Vec<Value> = r.settings.get("news").and_then(Value::as_array).cloned().unwrap_or_default();
-        seen.push(json!(news.0));
-        r.save_settings(json!({ "news": seen }), cx);
-    });
-    window.open_dialog(cx, move |dialog, _, cx| dialog.title(news.1).w(px(480.)).child(div().text_sm().text_color(crate::ui::look(cx).muted).child(news.2)));
-}
-
 // ── Claude's references ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /// A reference to code in what Claude writes (`ref://head/src/a.ts#L3-L9`): the side ("head" or "base"), the path,
