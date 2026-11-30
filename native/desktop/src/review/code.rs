@@ -84,6 +84,8 @@ enum Card {
     Composer { kind: Kind, range: Option<String>, input: Entity<TextareaState>, suggest: Option<String> },
     /// Threads on lines this diff no longer has: how many, and how many of them are resolved.
     Outdated(usize, usize),
+    /// Comments, drafts and notes on lines of this file that aren't showing: the file, and how many.
+    Beyond(String, usize),
     /// A note on the file, being written.
     FileNote(Entity<TextareaState>),
     /// What to do with the lines you've selected: how many they are.
@@ -109,6 +111,8 @@ pub struct CodePane {
     whole: HashMap<String, Arc<Vec<String>>>,
     /// How many more unchanged lines show around each change of a file shown whole: ten more for each `e`.
     more: usize,
+    /// Asked for by "show them": once the file is in, all of it opens, down to the comments on lines outside the changes.
+    reveal_all: bool,
     /// Inside a file's own viewer: its sections needn't each name the file.
     in_file: bool,
     /// A posted comment of yours being edited.
@@ -365,7 +369,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, in_file: false, editing: None, edit_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, in_file: false, editing: None, edit_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -485,12 +489,24 @@ impl CodePane {
                     this.whole.insert(path, Arc::new(lines));
                     let pids = this.pids.clone();
                     this.set_pages(pids, cx);
+                    if std::mem::take(&mut this.reveal_all) {
+                        this.diff.update(cx, |diff, cx| diff.expand_unchanged(cx));
+                    }
                 }
                 Err(error) => review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't read {path}: {error}")))),
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Opens a file down to every line of it: where the comments on lines outside its changes are.
+    fn show_all(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.whole.contains_key(&path) {
+            return self.diff.update(cx, |diff, cx| diff.expand_unchanged(cx));
+        }
+        self.reveal_all = true;
+        self.toggle_whole(path, cx);
     }
 
     /// Scrolls to a page's first section.
@@ -923,6 +939,12 @@ impl CodePane {
         // What's on a whole file sits under the file's first section here, not whichever the map gives first.
         let first_of = |path: &str| self.diff.read(cx).files().iter().map(|f| f.path().clone()).find(|key| self.sections.get(key).is_some_and(|s| s.path == path));
         let hide_resolved = review.setting("resolved", "collapsed") == "hidden";
+        // What's on a line that isn't showing can't sit in the code: counted, for a line over the file that opens it.
+        let mut beyond: Vec<(String, usize)> = Vec::new();
+        let mut missed = |path: &str| match beyond.iter_mut().find(|b| b.0 == path) {
+            Some(b) => b.1 += 1,
+            None => beyond.push((path.to_string(), 1)),
+        };
         for thread in review.threads() {
             let root = thread[0];
             // Only what's still open, when resolved threads are set to hidden.
@@ -936,17 +958,36 @@ impl CodePane {
                 let key = first_of(&root.path);
                 add(format!("t:{}", root.id), None, key, card);
             } else {
-                add(format!("t:{}", root.id), self.place(&root.path, side_of(&root.side), root.line, cx), None, card);
+                let at = self.place(&root.path, side_of(&root.side), root.line, cx);
+                if at.is_none() {
+                    missed(&root.path);
+                }
+                add(format!("t:{}", root.id), at, None, card);
             }
         }
         for draft in &review.state.comments {
-            add(format!("d:{}", draft.id), self.place(&draft.path, side_of(&draft.side), draft.line, cx), None, Card::Draft(draft.clone()));
+            let at = self.place(&draft.path, side_of(&draft.side), draft.line, cx);
+            if at.is_none() {
+                missed(&draft.path);
+            }
+            add(format!("d:{}", draft.id), at, None, Card::Draft(draft.clone()));
         }
         for note in &review.state.notes {
             let Some(path) = &note.path else { continue };
             match note.line {
-                Some(line) => add(format!("n:{}", note.id), self.place(path, side_of(note.side.as_deref().unwrap_or("RIGHT")), line, cx), None, Card::Note(note.clone())),
+                Some(line) => {
+                    let at = self.place(path, side_of(note.side.as_deref().unwrap_or("RIGHT")), line, cx);
+                    if at.is_none() {
+                        missed(path);
+                    }
+                    add(format!("n:{}", note.id), at, None, Card::Note(note.clone()))
+                }
                 None => add(format!("n:{}", note.id), None, first_of(path), Card::Note(note.clone())),
+            }
+        }
+        for (path, n) in beyond {
+            if let Some(key) = first_of(&path) {
+                add(format!("beyond:{key}"), None, Some(key), Card::Beyond(path, n));
             }
         }
         // Each hunk under its heading: where it starts, the function it's in, what it changes. Last of what sits
@@ -1563,6 +1604,27 @@ impl CodePane {
                                 save.update(cx, |this, cx| this.save_file_note(cx)).ok();
                             })),
                     )
+                    .into_any_element()
+            }
+            Card::Beyond(path, n) => {
+                let (pane, path) = (pane.clone(), path.clone());
+                div()
+                    .id(SharedString::from(format!("card:{id}")))
+                    .mx_2()
+                    .my_1()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
+                    .font_family(theme.font_family.clone())
+                    .text_sm()
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        pane.update(cx, |this, cx| this.show_all(path.clone(), cx)).ok();
+                    })
+                    .child(format!("◌ {n} comment{} on lines outside these changes  ·  Show {} →", if *n == 1 { "" } else { "s" }, if *n == 1 { "it" } else { "them" }))
                     .into_any_element()
             }
             Card::Outdated(n, resolved) => {
