@@ -3,7 +3,7 @@
 //! canvas of file viewers has no native equivalent yet, so files follow one another instead).
 use super::canvas::DiffCanvas;
 use super::code::{glyph, CodePane};
-use crate::api::{GEdge, GNode};
+use crate::api::GNode;
 use crate::model::{Changed, Review, DONE};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,6 +17,12 @@ pub struct DiffView {
     canvas: Entity<DiffCanvas>,
     /// The focused page's file, at the page level.
     one: Entity<CodePane>,
+    /// Where Details' file had scrolled to last frame: its pages, and its headings' places down its body. A change
+    /// is you scrolling, unless Bobby has just scrolled it (`quiet`).
+    scrolled: Option<(Vec<String>, Vec<(usize, i32)>)>,
+    quiet: Option<std::time::Instant>,
+    /// Reading the focus from a scroll of Details' file, a moment after the scroll stops.
+    reading: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -95,25 +101,76 @@ impl DiffView {
                             pane.reveal(&focus, cx);
                         }
                     });
+                    if !from_code {
+                        this.quiet = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+                    }
                 }
                 _ => {}
             }
             cx.notify();
         });
-        Self { review, canvas, one, _subscriptions: vec![subscription] }
+        Self { review, canvas, one, scrolled: None, quiet: None, reading: None, _subscriptions: vec![subscription] }
     }
 
-    fn rail(&self, heading: &'static str, empty: &'static str, edges: Vec<&GEdge>, upstream: bool, cx: &App) -> Div {
+    /// Details' pages in sight, by more than a sliver (28 px); every page before the code has been drawn.
+    fn in_view(&self, cx: &App) -> Vec<String> {
+        let pane = self.one.read(cx);
+        let pages = pane.pages();
+        let mut drawn = pane.drawn.borrow_mut();
+        if drawn.body.size.height <= px(0.) {
+            return pages.to_vec();
+        }
+        let (top, bottom) = (f32::from(drawn.body.top()), f32::from(drawn.body.bottom()));
+        drawn.spans(pages.len()).iter().zip(pages).filter(|((start, end), _)| *start < bottom - 28. && *end > top + 28.).map(|(_, pid)| pid.clone()).collect()
+    }
+
+    /// Tells a scroll of Details' file from where its headings were drawn last frame: moved, and not by Bobby, the
+    /// page you're reading becomes the focus 90 ms after the scroll stops (native/WEBAPP.md §4.1.7), and the rails
+    /// follow.
+    fn watch_scroll(&mut self, cx: &mut Context<Self>) {
+        let now = {
+            let pane = self.one.read(cx);
+            let drawn = pane.drawn.borrow();
+            let top = drawn.body.top();
+            (pane.pages().to_vec(), drawn.heads.iter().map(|(i, b)| (*i, f32::from(b.top() - top).round() as i32)).collect::<Vec<_>>())
+        };
+        let moved = self.scrolled.as_ref().is_some_and(|(pages, heads)| *pages == now.0 && *heads != now.1);
+        let quiet = self.quiet.is_some_and(|until| std::time::Instant::now() < until);
+        self.scrolled = Some(now);
+        if !moved {
+            return;
+        }
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(90)).await;
+            this.update(cx, |this, cx| {
+                if !quiet {
+                    let pane = this.one.read(cx);
+                    let pid = pane.drawn.borrow_mut().reading(pane.pages().len()).and_then(|i| pane.pages().get(i).cloned());
+                    if let Some(pid) = pid {
+                        this.one.update(cx, |pane, cx| pane.leave(&pid, cx));
+                        this.review.update(cx, |r, cx| {
+                            if r.focus != pid {
+                                r.focus_from_code(&pid, cx)
+                            }
+                        });
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn rail(&self, heading: &'static str, empty: &'static str, ties: Vec<(String, Option<String>)>, cx: &App) -> Div {
         let review = self.review.read(cx);
         let theme = cx.theme();
         let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.list_hover);
         let here = review.node_of(&review.focus).map(|n| n.path().to_string());
         let mut rail = v_flex().w_full().gap_2().p_3().child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(heading.to_uppercase()));
-        if edges.is_empty() {
+        if ties.is_empty() {
             return rail.child(div().text_sm().text_color(muted).child(empty));
         }
-        for edge in edges {
-            let pid = if upstream { edge.from.clone() } else { edge.to.clone() };
+        for (pid, label) in ties {
             let Some(placed) = review.get(&pid) else { continue };
             let node = review.node_of(&pid);
             let path = node.map(|n| n.path().to_string()).unwrap_or_default();
@@ -139,7 +196,7 @@ impl DiffView {
                             .when(review.is_reviewed(&pid), |row| row.child(div().text_color(theme.green).child("✓"))),
                     )
                     .child(div().text_xs().text_color(muted).truncate().child(if Some(&path) == here.as_ref() { "in this file".to_string() } else { path }))
-                    .children(edge.label.clone().filter(|l| !l.is_empty()).map(|label| div().text_xs().text_color(muted).child(label))),
+                    .children(label.map(|label| div().text_xs().text_color(muted).child(label))),
             );
         }
         rail
@@ -187,30 +244,34 @@ impl DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let review = self.review.read(cx);
-        if review.level < 2 {
+        if self.review.read(cx).level < 2 {
+            self.scrolled = None;
             return div().size_full().child(self.canvas.clone()).into_any_element();
         }
-        // What every section of the file relies on and affects, in whichever core, each named once.
-        let pages = file_pages(review);
-        let (mut up, mut down): (Vec<&GEdge>, Vec<&GEdge>) = (Vec::new(), Vec::new());
-        for page in &pages {
-            let (u, d) = review.neighbours(page);
-            up.extend(u.into_iter().filter(|e| !pages.contains(&review.canonical(&e.from))));
-            down.extend(d.into_iter().filter(|e| !pages.contains(&review.canonical(&e.to))));
+        self.watch_scroll(cx);
+        let review = self.review.read(cx);
+        // What the sections in view rely on and affect, in whichever core, each named once.
+        let seen: Vec<String> = self.in_view(cx).iter().map(|p| review.canonical(p)).collect();
+        let pairs = self.canvas.read(cx).pairs();
+        let (mut up, mut down): (Vec<(String, Option<String>)>, Vec<(String, Option<String>)>) = (Vec::new(), Vec::new());
+        for page in &seen {
+            for (from, to, label) in pairs.iter() {
+                if to == page && !up.iter().any(|(p, _)| p == from) {
+                    up.push((from.clone(), label.clone()));
+                }
+                if from == page && !down.iter().any(|(p, _)| p == to) {
+                    down.push((to.clone(), label.clone()));
+                }
+            }
         }
-        let mut seen = std::collections::HashSet::new();
-        up.retain(|e| seen.insert(review.canonical(&e.from)));
-        seen.clear();
-        down.retain(|e| seen.insert(review.canonical(&e.to)));
         let border = cx.theme().border;
         let head = self.file_header(cx);
         h_flex()
             .size_full()
             .items_start()
-            .child(div().w(px(240.)).flex_none().h_full().child(div().id("rail-up").size_full().overflow_y_scrollbar().child(self.rail("relies on", "nothing here relies on other code", up, true, cx))))
+            .child(div().w(px(240.)).flex_none().h_full().child(div().id("rail-up").size_full().overflow_y_scrollbar().child(self.rail("relies on", "nothing in view relies on other code", up, cx))))
             .child(v_flex().flex_1().min_w_0().h_full().border_l_1().border_r_1().border_color(border).children(head).child(div().flex_1().min_h_0().child(super::code::kept(&self.one))))
-            .child(div().w(px(240.)).flex_none().h_full().child(div().id("rail-down").size_full().overflow_y_scrollbar().child(self.rail("affects", "nothing here affects other code", down, false, cx))))
+            .child(div().w(px(240.)).flex_none().h_full().child(div().id("rail-down").size_full().overflow_y_scrollbar().child(self.rail("affects", "nothing in view affects other code", down, cx))))
             .into_any_element()
     }
 }

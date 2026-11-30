@@ -292,6 +292,11 @@ impl DiffCanvas {
     }
 
     /// Reads the files and their ties from the walk, and places them.
+    /// Ties between pages (from, to, label), across cores, each once.
+    pub fn pairs(&self) -> Rc<Vec<(String, String, Option<String>)>> {
+        self.pairs.clone()
+    }
+
     fn build(&mut self, cx: &mut Context<Self>) {
         let review = self.review.read(cx);
         let w = Self::width(review);
