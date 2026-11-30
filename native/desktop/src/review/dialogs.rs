@@ -978,7 +978,7 @@ impl Palette {
                 if !self.items.iter().any(|item| item.id == id) {
                     // A link is opened as it was typed: one to a commit of a PR opens that commit.
                     let what = format!("{owner}/{repo}#{n}");
-                    let arg = Some(query.trim().to_string()).filter(|q| q.starts_with("http") && q.contains("/pull/")).unwrap_or_else(|| what.clone());
+                    let arg = Some(query.trim().to_string()).filter(|q| q.starts_with("http") && q.contains("/pull/")).unwrap_or_else(|| format!("https://github.com/{owner}/{repo}/pull/{n}"));
                     rows.push(Row { item: Item { id: format!("open:{id}"), group: "pr", title: format!("Open {what}"), sub: "review this PR in Bobby".into(), keys: String::new(), tag: "", pin: false, run: Run::Other(None, json!({ "arg": arg }), what) }, title_hits: Vec::new(), sub_hits: Vec::new() });
                 }
             }
