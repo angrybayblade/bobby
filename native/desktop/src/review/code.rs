@@ -35,6 +35,17 @@ pub struct HunkHead {
     added: usize,
     removed: usize,
     after: Option<(DiffSide, u32)>,
+    /// That line on the old side too, when it's one both sides have: side by side, the heading is drawn across both.
+    across: Option<u32>,
+}
+
+/// How much of a hunk's heading a card draws: all of it, or side by side its old half (where it starts and what
+/// it's in) or its new half (what it changes).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Part {
+    Whole,
+    Old,
+    New,
 }
 
 /// What the composer writes: a draft comment, a question to Claude, or a private note.
@@ -94,7 +105,7 @@ enum Card {
     /// What to do with the lines you've selected: how many they are.
     Selection(usize),
     /// A hunk's heading.
-    Hunk(HunkHead),
+    Hunk(HunkHead, Part),
     /// A question to Claude and its answers; `follow` is the box for the next question, once it's answered.
     Ask { ask: crate::api::Ask, open: bool, follow: Option<Entity<TextareaState>> },
     /// One of Claude's findings, until you add it to your review or dismiss it.
@@ -256,7 +267,7 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
         };
         let mut heads: Vec<HunkHead> = Vec::new();
         if !whole.contains_key(file) {
-            let mut after = None;
+            let (mut after, mut across) = (None, None);
             for hunk in &hunks {
                 heads.push(HunkHead {
                     line: if hunk.new_start > 0 { hunk.new_start } else { hunk.old_start },
@@ -264,7 +275,9 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
                     added: hunk.lines.iter().filter(|l| l.t == "+").count(),
                     removed: hunk.lines.iter().filter(|l| l.t == "-").count(),
                     after,
+                    across,
                 });
+                across = hunk.lines.last().and_then(|l| l.n.and(l.o));
                 after = hunk.lines.last().and_then(|l| if l.t == "-" { l.o.map(|o| (DiffSide::Original, o)) } else { l.n.map(|n| (DiffSide::Modified, n)) });
             }
         }
@@ -1020,11 +1033,18 @@ impl CodePane {
         }
         // Each hunk under its heading: where it starts, the function it's in, what it changes. Last of what sits
         // over a hunk, so it's the nearest thing to its code.
+        let split = self.diff.read(cx).mode() == DiffMode::Split;
         for file in self.diff.read(cx).files() {
             let Some(section) = self.sections.get(file.path()) else { continue };
             for (i, head) in section.hunks.iter().enumerate() {
                 let at = head.after.map(|(side, line)| DiffLinePosition::new(section.key.clone(), side, line as usize));
-                add(format!("hunk:{}:{i}", section.key), at.clone(), at.is_none().then(|| section.key.clone()), Card::Hunk(head.clone()));
+                // Side by side a line's card sits on its own side: one on each, so the heading runs across.
+                let old = head.across.filter(|_| split).map(|line| DiffLinePosition::new(section.key.clone(), DiffSide::Original, line as usize));
+                let part = if old.is_some() { Part::New } else { Part::Whole };
+                if let Some(old) = old {
+                    add(format!("hunk:{}:{i}:old", section.key), Some(old), None, Card::Hunk(head.clone(), Part::Old));
+                }
+                add(format!("hunk:{}:{i}", section.key), at.clone(), at.is_none().then(|| section.key.clone()), Card::Hunk(head.clone(), part));
             }
         }
         if let (None, Some(range)) = (&self.composer, self.diff.read(cx).selected_lines()) {
@@ -1609,7 +1629,7 @@ impl CodePane {
                     .child(div().font_family(crate::ui::look(cx).prose).child(super::dialogs::claude_md(SharedString::from(format!("body:{id}")), note.body.clone(), &linked)))
                     .into_any_element()
             }
-            Card::Hunk(head) => {
+            Card::Hunk(head, part) => {
                 let l = crate::ui::look(cx);
                 h_flex()
                     .w_full()
@@ -1620,10 +1640,9 @@ impl CodePane {
                     .font_family(l.mono.clone())
                     .text_size(rems(0.7))
                     .text_color(l.muted)
-                    .child(div().flex_none().child(format!("L{}", head.line)))
-                    .child(div().flex_1().min_w_0().truncate().text_color(l.faint).child(if head.context.is_empty() { String::new() } else { format!("· {}", head.context) }))
-                    .child(div().flex_none().text_color(l.ok).child(format!("+{}", head.added)))
-                    .child(div().flex_none().text_color(l.risk).child(format!("−{}", head.removed)))
+                    .when(*part != Part::New, |row| row.child(div().flex_none().child(format!("L{}", head.line))))
+                    .child(div().flex_1().min_w_0().truncate().text_color(l.faint).child(if head.context.is_empty() || *part == Part::New { String::new() } else { format!("· {}", head.context) }))
+                    .when(*part != Part::Old, |row| row.child(div().flex_none().text_color(l.ok).child(format!("+{}", head.added))).child(div().flex_none().text_color(l.risk).child(format!("−{}", head.removed))))
                     .into_any_element()
             }
             Card::Selection(lines) => {
