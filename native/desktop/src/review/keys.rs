@@ -183,23 +183,34 @@ pub fn bind(settings: &Value, cx: &mut App) {
     let on = Some("Review && !Input");
     let mut keys: Vec<KeyBinding> = Vec::new();
     let taken: std::collections::HashSet<String> = ACTIONS.iter().flat_map(|a| keys_of(settings, a)).collect();
+    // A shifted named key that nothing is bound to (shift+enter) does what the key alone does.
+    let named = |k: &str| k == " " || (k.chars().count() > 1 && !k.contains('+'));
+    let shifted: Vec<(String, &Bound)> = ACTIONS.iter().flat_map(|a| keys_of(settings, a).into_iter().filter(|k| named(k)).map(move |k| (format!("Shift+{k}"), a))).filter(|(k, _)| !taken.contains(k)).collect();
+    let live: std::collections::HashSet<String> = taken.iter().cloned().chain(shifted.iter().map(|(k, _)| k.clone())).collect();
     // Every key bound since the app started, yours included: one that no action has any more is bound to nothing.
     thread_local! {
         static EVER: std::cell::RefCell<std::collections::BTreeSet<String>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
     }
     let ever: Vec<String> = EVER.with(|ever| {
         let mut ever = ever.borrow_mut();
-        ever.extend(taken.iter().cloned());
+        ever.extend(live.iter().cloned());
         ever.iter().cloned().collect()
     });
-    for key in ever.iter().filter(|k| !taken.contains(*k) && !ACTIONS.iter().any(|a| a.keys.contains(&k.as_str()))) {
+    for key in ever.iter().filter(|k| !live.contains(*k) && !ACTIONS.iter().any(|a| a.keys.contains(&k.as_str()))) {
         if let Ok(binding) = KeyBinding::load(&keystroke_of(key), Box::new(NoAction), on.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into()), false, None, &*cx) {
             keys.push(binding);
         }
     }
     for action in ACTIONS {
-        for key in action.keys.iter().filter(|k| !taken.contains(**k)) {
+        for key in action.keys.iter().filter(|k| !live.contains(**k)) {
             if let Ok(binding) = KeyBinding::load(&keystroke_of(key), Box::new(NoAction), on.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into()), false, None, &*cx) {
+                keys.push(binding);
+            }
+        }
+    }
+    for (key, action) in &shifted {
+        for context in ["Review && !Input", "Diff"].iter().take(if key.contains("Arrow") { 2 } else { 1 }) {
+            if let Ok(binding) = KeyBinding::load(&keystroke_of(key), (action.make)(), Some(KeyBindingContextPredicate::parse(context).unwrap().into()), false, None, &*cx) {
                 keys.push(binding);
             }
         }
