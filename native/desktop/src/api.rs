@@ -760,6 +760,10 @@ pub struct Check {
     pub status: String,
     pub url: Option<String>,
     pub description: Option<String>,
+    #[serde(rename = "startedAt")]
+    pub started_at: Option<String>,
+    #[serde(rename = "completedAt")]
+    pub completed_at: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]

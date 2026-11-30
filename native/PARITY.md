@@ -219,7 +219,7 @@ something this list missed; a line is never reworded to pass.
 - [~] The comment box clears once posted; a failed reply keeps its text and says why; a draft per thread
 - [~] ↑ ↓ and j k step over the description, comments, reviews and the box, from where you have scrolled
 - [~] Links out to GitHub: the PR, each comment and review, commits, each check's details
-- [~] The other checks, folded, and each check's duration
+- [x] The other checks, folded, and each check's duration
 - [~] Outdated threads' "Open in Conversation" opens and centres that thread
 - [~] Thread excerpts with line numbers, signs and colour; suggestions as before and after
 - [~] Esc cancels an edit; delete's second click expires; a failed edit stays open; resolving folds; the timeline in time order

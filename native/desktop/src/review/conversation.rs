@@ -452,7 +452,7 @@ impl ConversationView {
         block.child(footer).into_any_element()
     }
 
-    fn status(&self, data: &Conversation, cx: &App) -> Div {
+    fn status(&self, data: &Conversation, me: Entity<Self>, cx: &App) -> Div {
         let theme = cx.theme();
         let (muted, border, ok, danger, accent) = (theme.muted_foreground, theme.border, theme.green, theme.red, theme.blue);
         let section = |glyph: &'static str, colour: Hsla, title: String, sub: String| {
@@ -503,10 +503,38 @@ impl ConversationView {
             .join(" · ");
         // The ones that want you first; the rest only when none does (they'd bury what's failing).
         let is_loud = |c: &&Check| matches!(c.status.as_str(), "failure" | "running" | "queued" | "cancelled");
-        let mut loud: Vec<&Check> = data.checks.iter().filter(is_loud).collect();
-        if loud.is_empty() {
-            loud = data.checks.iter().collect();
-        }
+        let by = |statuses: &[&str]| -> Vec<&Check> { statuses.iter().flat_map(|status| data.checks.iter().filter(move |c| c.status == *status)).collect() };
+        let (loud, quiet) = (by(&["failure", "running", "queued", "cancelled"]), data.checks.iter().filter(|c| !is_loud(c)).collect::<Vec<_>>());
+        // The rest sit folded under the ones that want you; open when there are none of those.
+        let others_open = self.folds.get("checks").copied().unwrap_or(loud.is_empty());
+        let took = |c: &Check| {
+            let seconds = c.started_at.as_deref().and_then(crate::api::parse_iso).zip(c.completed_at.as_deref().and_then(crate::api::parse_iso)).map(|(from, to)| to - from).filter(|s| *s >= 0);
+            seconds.map(|s| if s < 60 { format!("{s}s") } else { format!("{}m {}s", s / 60, s % 60) })
+        };
+        let check_row = |c: &Check| {
+            let name = match &c.workflow {
+                Some(workflow) if !workflow.is_empty() => format!("{workflow} / {}", c.name),
+                _ => c.name.clone(),
+            };
+            let url = c.url.clone().filter(|u| !u.is_empty());
+            h_flex()
+                .pl(px(24.))
+                .gap_2()
+                .text_sm()
+                .child(div().text_color(match c.status.as_str() { "failure" => danger, "success" => ok, _ => muted }).child(match c.status.as_str() { "failure" => "✕", "running" => "●", "queued" => "○", "success" => "✓", _ => "⊘" }))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .children(took(c).map(|t| div().flex_none().text_xs().text_color(muted).child(t)))
+                .when_some(url, |row, url| row.child(div().id(SharedString::from(format!("check:{name}"))).flex_none().cursor_pointer().text_color(accent).child("Details").on_click(move |_, _, cx| crate::ui::open_url(&url, cx))))
+        };
+        let others = (!quiet.is_empty()).then(|| {
+            let n = quiet.len();
+            h_flex().id("other-checks").pl(px(24.)).gap_1().text_sm().text_color(muted).cursor_pointer().child(if others_open { "▾" } else { "▸" }).child(format!("{n} other check{}", if n == 1 { "" } else { "s" })).on_click(move |_, _, cx| {
+                me.update(cx, |this, cx| {
+                    this.folds.insert("checks".into(), !others_open);
+                    cx.notify();
+                })
+            })
+        });
         let (mglyph, mcolour, mtitle, msub) = match (data.state.as_str(), data.mergeable.as_str(), data.draft) {
             ("MERGED", _, _) => ("✓", accent, "Merged", ""),
             ("CLOSED", _, _) => ("✕", danger, "Closed", ""),
@@ -520,20 +548,7 @@ impl ConversationView {
             .border_1()
             .border_color(border)
             .child(section(glyph, colour, title.into(), parts.join(" · ")).children(people.map(|p| div().pl(px(24.)).text_sm().child(p))))
-            .child(div().border_t_1().border_color(border).child(section(cglyph, ccolour, ctitle.into(), csub).children(loud.into_iter().map(|c| {
-                let name = match &c.workflow {
-                    Some(workflow) if !workflow.is_empty() => format!("{workflow} / {}", c.name),
-                    _ => c.name.clone(),
-                };
-                let url = c.url.clone().filter(|u| !u.is_empty());
-                h_flex()
-                    .pl(px(24.))
-                    .gap_2()
-                    .text_sm()
-                    .child(div().text_color(match c.status.as_str() { "failure" => danger, "success" => ok, _ => muted }).child(match c.status.as_str() { "failure" => "✕", "running" => "●", "queued" => "○", "success" => "✓", _ => "⊘" }))
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                    .when_some(url, |row, url| row.child(div().id(SharedString::from(format!("check:{name}"))).flex_none().cursor_pointer().text_color(accent).child("Details").on_click(move |_, _, cx| crate::ui::open_url(&url, cx))))
-            }))))
+            .child(div().border_t_1().border_color(border).child(section(cglyph, ccolour, ctitle.into(), csub).children(loud.into_iter().map(check_row)).children(others).children(quiet.into_iter().filter(|_| others_open).map(check_row))))
             .child(div().border_t_1().border_color(border).child(section(mglyph, mcolour, mtitle.into(), msub.into())))
     }
 
@@ -658,7 +673,10 @@ impl ConversationView {
                     .into_any_element()
             }
             Row::StatusTitle => div().pt_4().text_lg().font_weight(FontWeight::SEMIBOLD).child("Status").into_any_element(),
-            Row::Status => self.status(&data, cx).into_any_element(),
+            Row::Status => {
+                let me = cx.entity();
+                self.status(&data, me, cx).into_any_element()
+            }
         };
         self.data = Some(data);
         element
