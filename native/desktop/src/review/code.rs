@@ -1242,7 +1242,7 @@ impl CodePane {
         let tag = |text: &'static str| div().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child(text);
         let mut card = v_flex().m_2().rounded_md().border_1().border_color(border).bg(theme.background).font_family(theme.font_family.clone()).text_sm();
         if !open {
-            let preview: String = root.body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+            let preview: String = unlinked(&root.body.split_whitespace().collect::<Vec<_>>().join(" ")).chars().take(140).collect();
             return card
                 .child(
                     h_flex()
@@ -1353,6 +1353,20 @@ impl CodePane {
                     let (save_pane, cancel_pane, save_review, id) = (pane.clone(), pane.clone(), review.clone(), c.id.clone());
                     v_flex()
                         .gap_1()
+                        // Esc cancels the edit, and goes no further.
+                        .on_key_down({
+                            let pane = cancel_pane.clone();
+                            move |event, _, cx| {
+                                if event.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    pane.update(cx, |this, cx| {
+                                        this.editing = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }
+                            }
+                        })
                         .child(Textarea::new(&input))
                         .child(
                             h_flex()
@@ -1436,7 +1450,19 @@ impl CodePane {
             match reply {
                 Some(input) => {
                     let (send, cancel) = (pane.clone(), pane.clone());
-                    footer = footer.items_end().child(div().flex_1().child(Textarea::new(&input))).child(
+                    footer = footer.items_end().on_key_down({
+                            let pane = cancel.clone();
+                            move |event, _, cx| {
+                                if event.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    pane.update(cx, |this, cx| {
+                                        this.reply = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }
+                            }
+                        }).child(div().flex_1().child(Textarea::new(&input))).child(
                         v_flex()
                             .gap_1()
                             .child(Button::new("reply-send").small().primary().label("Reply").on_click(move |_, _, cx| {
@@ -1608,6 +1634,19 @@ impl CodePane {
                 let (save, cancel) = (pane.clone(), pane.clone());
                 boxed(theme.magenta)
                     .gap_2()
+                    .on_key_down({
+                            let pane = cancel.clone();
+                            move |event, _, cx| {
+                                if event.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    pane.update(cx, |this, cx| {
+                                        this.file_note = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }
+                            }
+                        })
                     .child(div().text_xs().text_color(muted).child("Private note on this file"))
                     .child(Textarea::new(input))
                     .child(
@@ -2064,8 +2103,25 @@ pub fn suggestion_md(body: &str, hunks: &[crate::api::GHunk], path: &str, from: 
     format!("{}{block}{}", &body[..start], &rest[(close + 3).min(rest.len())..])
 }
 
+/// Text with each link as its words: `[L2](https://…)` as L2.
+fn unlinked(text: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some((words, after)) = rest[open + 1..].split_once("](") else { break };
+        let Some(close) = after.find(')') else { break };
+        plain.push_str(&rest[..open]);
+        plain.push_str(words);
+        rest = &after[close + 1..];
+    }
+    plain.push_str(rest);
+    plain
+}
+
 fn first_words(body: &str) -> String {
     let line = body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let plain = unlinked(line);
+    let line = plain.as_str();
     if line.chars().count() > 120 { format!("{}…", line.chars().take(120).collect::<String>()) } else { line.to_string() }
 }
 
