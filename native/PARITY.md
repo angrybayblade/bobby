@@ -66,7 +66,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Comments pill in the top bar: the count, and a click opens or collapses them all
 - [~] The PR title links to GitHub; a range reads `#N · title`
 - [~] The file tree opens the folder you are in and scrolls to the current file; folders close by their whole path
-- [~] File rows: the level by distance within the core, faint from another core; files by name; the total count
+- [x] File rows: the level by distance within the core, faint from another core; files by name; the total count
 - [~] Rabbit-hole and drift prompts with their buttons (flag and move on, keep going, park it)
 - [~] Welcome back after 8 minutes away by any input, with what came before; the break reminder counts active minutes and stays
 - [~] A lost server is said once; a review closed on the server reopens
@@ -198,7 +198,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Details' rails list what every section in view relies on and affects, across cores, and follow your reading
 - [~] At the core level the camera centres the file on each move
 - [x] While you are in a file, unrelated viewers show only their title bar; related means reached from the sections in view
-- [~] The Diff edges setting (focused only)
+- [x] The Diff edges setting (focused only)
 - [~] Shift-← → step back a file, to the section you were reading; nothing when the trail is empty
 - [x] The canvas opens with no file engaged
 - [ ] A section already in view is not scrolled again; a revisited one opens where you left it
@@ -264,7 +264,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Viewed files sent to GitHub
 - [x] Viewed state read from GitHub on load
 - [x] Theme: system, dark, light
-- [~] Palettes warm and silverpoint; fonts; text size; word spacing; motion
+- [x] Palettes warm and silverpoint; fonts; text size; word spacing; motion
 - [x] Onboarding / welcome
 - [~] Welcome: shown until both tools are settled or skipped; steps inline, each skippable; Start reviewing waits for both
 - [~] Motion follows the system's reduce-motion; the theme follows the system as it changes
