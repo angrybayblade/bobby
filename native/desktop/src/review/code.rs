@@ -1509,6 +1509,7 @@ impl CodePane {
             Card::Thread { comments, open, reply, edit, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), confirm.clone(), full, cx),
             Card::Draft(draft, open) => {
                 let (review, draft_id) = (review.clone(), draft.id.clone());
+                let linked = review.clone();
                 let me = review.read(cx).me.as_ref().map(|m| m.login.clone()).unwrap_or_else(|| "you".into());
                 let fold = fold_of(pane, id, *open);
                 if !*open {
@@ -1537,11 +1538,12 @@ impl CodePane {
                             })
                             .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().label("Delete").tooltip("Discard this draft").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_draft(&draft_id, cx)))),
                     )
-                    .child(div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{id}")), draft.body.clone())))
+                    .child(div().font_family(crate::ui::look(cx).prose).child(super::dialogs::claude_md(SharedString::from(format!("body:{id}")), draft.body.clone(), &linked)))
                     .into_any_element()
             }
             Card::Note(note, open) => {
                 let (review, note_id) = (review.clone(), note.id.clone());
+                let linked = review.clone();
                 let fold = fold_of(pane, id, *open);
                 if !*open {
                     return boxed(theme.magenta)
@@ -1558,7 +1560,7 @@ impl CodePane {
                             .child(div().flex_1())
                             .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().icon(IconName::Close).tooltip("Delete note").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_note(&note_id, cx)))),
                     )
-                    .child(div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{id}")), note.body.clone())))
+                    .child(div().font_family(crate::ui::look(cx).prose).child(super::dialogs::claude_md(SharedString::from(format!("body:{id}")), note.body.clone(), &linked)))
                     .into_any_element()
             }
             Card::Hunk(head) => {
