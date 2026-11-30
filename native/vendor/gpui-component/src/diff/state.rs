@@ -577,6 +577,11 @@ impl DiffState {
         (top.item_ix, top.offset_in_item)
     }
 
+    /// The row of a file's header, a [`DiffFile::path`]. (Bobby's addition.)
+    pub fn header_row(&self, path: &str) -> Option<usize> {
+        self.file_ix(path).and_then(|file| self.header_rows.get(file).copied())
+    }
+
     /// Scrolls the list to a row and an offset into it, as [`Self::scroll_top`] gave them. (Bobby's addition.)
     pub fn set_scroll_top(&mut self, row: usize, offset: Pixels, cx: &mut Context<Self>) {
         self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: offset });

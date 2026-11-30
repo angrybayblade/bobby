@@ -586,6 +586,7 @@ impl DiffCanvas {
         reveal.extend(up.iter().map(|e| review.canonical(&e.from)));
         reveal.extend(down.iter().map(|e| review.canonical(&e.to)));
         let review_focus = review.focus.clone();
+        let focus_at = self.at.get(&review.focus).map(|a| a.0);
         for pid in reveal {
             let Some(&(f, i)) = self.at.get(&pid) else { continue };
             let Some(pane) = self.panes.get(&self.files[f].path).cloned() else {
@@ -594,12 +595,14 @@ impl DiffCanvas {
             };
             // The page you've read before opens where you left it.
             if pid == review_focus {
-                if let Some((row, offset)) = pane.read(cx).left.get(&pid).copied() {
+                if pane.update(cx, |pane, cx| pane.come_back(&pid, cx)) {
                     self.revealed.insert(self.files[f].path.clone(), pid.clone());
                     self.quiet = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
-                    pane.update(cx, |pane, cx| pane.diff.update(cx, |diff, cx| diff.set_scroll_top(row, offset, cx)));
                     continue;
                 }
+            } else if Some(f) == focus_at {
+                // The viewer you're reading is yours: a neighbour in the same file doesn't scroll it away.
+                continue;
             }
             // A page already in sight stays where it is: another file's, or one new to you.
             {
@@ -1015,10 +1018,7 @@ impl DiffCanvas {
         let pid = file.sections[i].clone();
         self.revealed.insert(file.path.clone(), pid.clone());
         // Where its viewer stands now is where this page opens the next time you come to it.
-        pane.clone().update(cx, |pane, cx| {
-            let at = pane.diff.read(cx).scroll_top();
-            pane.left.insert(pid.clone(), at);
-        });
+        pane.clone().update(cx, |pane, cx| pane.leave(&pid, cx));
         self.review.update(cx, |r, cx| {
             if r.focus != pid {
                 r.focus_from_code(&pid, cx)

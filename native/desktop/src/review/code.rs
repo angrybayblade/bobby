@@ -141,8 +141,9 @@ pub struct CodePane {
     scrolled_to: Option<(String, u32)>,
     /// Where this frame drew the pages' headings: the canvas reads it back.
     pub drawn: Rc<std::cell::RefCell<Drawn>>,
-    /// Where the viewer was scrolled to when each page was last the one being read: a page you come back to opens there.
-    pub left: HashMap<String, (usize, Pixels)>,
+    /// Where the viewer was scrolled to when each page was last the one being read, as rows past the page's own
+    /// heading: a page you come back to opens there, wherever the rows above it have gone since.
+    pub left: HashMap<String, (i64, Pixels)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -461,8 +462,6 @@ impl CodePane {
     pub fn set_pages(&mut self, pids: Vec<String>, cx: &mut Context<Self>) {
         let (sections, files, _) = Self::build(self.review.read(cx), &pids, &self.whole);
         self.keep_draft(cx);
-        // The rows are about to change: where you left each page no longer names the same place.
-        self.left.clear();
         self.pids = pids;
         self.sections = Rc::new(sections);
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
@@ -511,6 +510,28 @@ impl CodePane {
         }
         self.reveal_all = true;
         self.toggle_whole(path, cx);
+    }
+
+    /// The row of a page's first heading in the viewer.
+    fn head_row(&self, pid: &str, cx: &App) -> Option<usize> {
+        let prefix = format!("{pid}/");
+        let diff = self.diff.read(cx);
+        diff.files().iter().map(|f| f.path().clone()).find(|path| path.starts_with(&prefix)).and_then(|key| diff.header_row(&key))
+    }
+
+    /// Remembers where the viewer stands as where `pid` was left.
+    pub fn leave(&mut self, pid: &str, cx: &App) {
+        let Some(head) = self.head_row(pid, cx) else { return };
+        let (row, offset) = self.diff.read(cx).scroll_top();
+        self.left.insert(pid.to_string(), (row as i64 - head as i64, offset));
+    }
+
+    /// Scrolls back to where `pid` was left; says whether it had been.
+    pub fn come_back(&mut self, pid: &str, cx: &mut Context<Self>) -> bool {
+        let (Some((past, offset)), Some(head)) = (self.left.get(pid).copied(), self.head_row(pid, cx)) else { return false };
+        let row = (head as i64 + past).max(0) as usize;
+        self.diff.update(cx, |diff, cx| diff.set_scroll_top(row, offset, cx));
+        true
     }
 
     /// Scrolls to a page's first section.
