@@ -164,7 +164,7 @@ something this list missed; a line is never reworded to pass.
 - [~] The Resolved threads setting (hidden)
 - [~] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
 - [~] Drafts and private notes collapse: one, a file's, the PR's
-- [ ] Private notes float beside the line, with their range; an unfinished one says so
+- [~] Private notes float beside the line, with their range; an unfinished one says so (here: under the line, as a card)
 - [~] A save that fails keeps what you typed, and says posting or saving meanwhile
 - [~] Editing a posted comment: ⌘↵ saves, esc cancels; a reply box per thread, and esc in it; the file note's ⌘↵ and esc
 - [~] A comment's link out to GitHub
@@ -204,7 +204,7 @@ something this list missed; a line is never reworded to pass.
 - [ ] A section already in view is not scrolled again; a revisited one opens where you left it
 - [~] Hover text on faint edges; a renamed file's old path
 - [~] A double-click in the file tree always fits the file
-- [ ] A viewer grows for a composer and the camera keeps it on stage; viewers re-measure for code size, font and spacing
+- [~] A viewer grows for a composer and the camera keeps it on stage; viewers re-measure for code size, font and spacing (here: the viewer scrolls its code to keep the composer in sight)
 - [~] Arrows pick the nearest linked file by distance both ways; ↑ ↓ keep the layout's column after a drag
 
 ## Conversation (§4.2)
@@ -233,7 +233,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Arrows follow the drawn tree (parent, child, same depth, else the nearest card); ← with nothing back zooms out
 - [x] At the overview ↑ ↓ move between concerns, → opens one
 - [~] A click on the card you are on zooms in a level; a drag that ends on a card is not a click
-- [ ] At the core level the focused card carries its code on the canvas
+- [~] At the core level the focused card carries its code on the canvas (here: in a pane under the canvas)
 - [x] The overview groups cores into concerns by module, the largest first
 - [~] The camera you set comes back after a page
 - [x] Folding keeps the path to the focus and its neighbours in sight

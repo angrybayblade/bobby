@@ -1562,6 +1562,7 @@ impl CodePane {
                             .gap_2()
                             .child(div().id(SharedString::from(format!("fold:{id}"))).text_color(muted).cursor_pointer().child("▾").on_click(fold))
                             .child(div().text_xs().text_color(muted).child(if note.line.is_some() { "private note" } else { "private note on this file" }))
+                            .children(note.start_line.zip(note.line).filter(|(from, to)| from != to).map(|(from, to)| div().text_xs().text_color(muted).child(format!("L{from}–L{to}"))))
                             .child(div().text_xs().text_color(muted).child(ago(&note.created_at)))
                             .child(div().flex_1())
                             .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().icon(IconName::Close).tooltip("Delete note").on_click(move |_, _, cx| review.update(cx, |r, cx| r.delete_note(&note_id, cx)))),
