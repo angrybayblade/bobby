@@ -201,7 +201,7 @@ something this list missed; a line is never reworded to pass.
 - [x] The Diff edges setting (focused only)
 - [~] Shift-← → step back a file, to the section you were reading; nothing when the trail is empty
 - [x] The canvas opens with no file engaged
-- [ ] A section already in view is not scrolled again; a revisited one opens where you left it
+- [x] A section already in view is not scrolled again; a revisited one opens where you left it
 - [~] Hover text on faint edges; a renamed file's old path
 - [~] A double-click in the file tree always fits the file
 - [~] A viewer grows for a composer and the camera keeps it on stage; viewers re-measure for code size, font and spacing (here: the viewer scrolls its code to keep the composer in sight)

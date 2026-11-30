@@ -141,6 +141,8 @@ pub struct CodePane {
     scrolled_to: Option<(String, u32)>,
     /// Where this frame drew the pages' headings: the canvas reads it back.
     pub drawn: Rc<std::cell::RefCell<Drawn>>,
+    /// Where the viewer was scrolled to when each page was last the one being read: a page you come back to opens there.
+    pub left: HashMap<String, (usize, Pixels)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -372,7 +374,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, in_file: false, editing: None, edit_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, in_file: false, editing: None, edit_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), _subscriptions: vec![subscription, selection, pointed] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -462,6 +464,8 @@ impl CodePane {
     pub fn set_pages(&mut self, pids: Vec<String>, cx: &mut Context<Self>) {
         let (sections, files, _) = Self::build(self.review.read(cx), &pids, &self.whole);
         self.keep_draft(cx);
+        // The rows are about to change: where you left each page no longer names the same place.
+        self.left.clear();
         self.pids = pids;
         self.sections = Rc::new(sections);
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));

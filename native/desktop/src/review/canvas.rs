@@ -592,15 +592,24 @@ impl DiffCanvas {
         let mut reveal: Vec<String> = if review.from_code { Vec::new() } else { vec![focus] };
         reveal.extend(up.iter().map(|e| review.canonical(&e.from)));
         reveal.extend(down.iter().map(|e| review.canonical(&e.to)));
-        let focus_at = self.at.get(&review.focus).map(|a| a.0);
+        let review_focus = review.focus.clone();
         for pid in reveal {
             let Some(&(f, i)) = self.at.get(&pid) else { continue };
             let Some(pane) = self.panes.get(&self.files[f].path).cloned() else {
                 self.revealed.insert(self.files[f].path.clone(), pid.clone());
                 continue;
             };
-            // Another file's page already in sight stays where it is.
-            if Some(f) != focus_at {
+            // The page you've read before opens where you left it.
+            if pid == review_focus {
+                if let Some((row, offset)) = pane.read(cx).left.get(&pid).copied() {
+                    self.revealed.insert(self.files[f].path.clone(), pid.clone());
+                    self.quiet = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+                    pane.update(cx, |pane, cx| pane.diff.update(cx, |diff, cx| diff.set_scroll_top(row, offset, cx)));
+                    continue;
+                }
+            }
+            // A page already in sight stays where it is: another file's, or one new to you.
+            {
                 let mut drawn = pane.read(cx).drawn.borrow_mut();
                 let (top, bottom) = (f32::from(drawn.body.top()), f32::from(drawn.body.bottom()));
                 if drawn.spans(self.files[f].sections.len()).get(i).is_some_and(|(start, end)| *start < bottom - 28. && *end > top + 28.) {
@@ -1012,6 +1021,11 @@ impl DiffCanvas {
         let Some(i) = pane.read(cx).drawn.borrow_mut().reading(file.sections.len()) else { return };
         let pid = file.sections[i].clone();
         self.revealed.insert(file.path.clone(), pid.clone());
+        // Where its viewer stands now is where this page opens the next time you come to it.
+        pane.clone().update(cx, |pane, cx| {
+            let at = pane.diff.read(cx).scroll_top();
+            pane.left.insert(pid.clone(), at);
+        });
         self.review.update(cx, |r, cx| {
             if r.focus != pid {
                 r.focus_from_code(&pid, cx)
