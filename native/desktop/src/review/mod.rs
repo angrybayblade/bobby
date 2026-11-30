@@ -135,6 +135,9 @@ impl ReviewView {
         focus_handle.focus(window, cx);
         let mut subscriptions = vec![
             cx.subscribe_in(&review, window, |this: &mut Self, _, change: &Changed, window, cx| {
+                if let Changed::Answered(ask) = change {
+                    this.tell_answer(ask.clone(), window, cx);
+                }
                 if let Changed::OpenPr(url) = change {
                     let number = url.rsplit('/').next().unwrap_or("").to_string();
                     let url = url.clone();
@@ -145,7 +148,6 @@ impl ReviewView {
                 match change {
                     Changed::Toast(text) => this.say(String::new(), text.clone(), 6, cx),
                     Changed::Release => this.tell_release(cx),
-                    Changed::Answered(ask) => this.tell_answer(ask.clone(), cx),
                     Changed::ClaudeReady => {
                         let key = keys::ACTIONS.iter().find(|a| a.id == "switchTree").and_then(|a| keys::keys_of(&review.read(cx).settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_else(|| "R".into());
                         this.say_lines(String::new(), vec![Line::plain(format!("Claude's tree is ready. {key} switches; you keep your place."))], 0, cx);
@@ -463,10 +465,12 @@ impl ReviewView {
 
     /// An answer from Claude came in: a notice in the corner, unless you're reading its page. It goes after 30 s, or
     /// when you look or dismiss it; three at most.
-    fn tell_answer(&mut self, ask: String, cx: &mut Context<Self>) {
+    fn tell_answer(&mut self, ask: String, window: &mut Window, cx: &mut Context<Self>) {
         let r = self.review.read(cx);
         let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return };
-        if r.level == 2 && r.pid_at(&a.path, Some(a.line)).is_some_and(|pid| pid == r.focus) {
+        // No notice only if you can see the answer now: Bobby in front, on the page it's on, its thread not folded.
+        let in_sight = window.is_window_active() && r.level == 2 && r.setting("comments", "open") != "collapsed" && r.pid_at(&a.path, Some(a.line)).is_some_and(|pid| pid == r.focus);
+        if in_sight {
             return;
         }
         self.notices.retain(|n| *n != ask);
@@ -475,8 +479,16 @@ impl ReviewView {
             self.notices.remove(0);
         }
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
+        // It stays for thirty seconds of Bobby being in front: time away doesn't count.
+        cx.spawn_in(window, async move |this, cx| {
+            let mut shown = 0;
+            while shown < 30 {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                match this.update_in(cx, |this, window, _| (this.notices.contains(&ask), window.is_window_active())) {
+                    Ok((true, front)) => shown += front as u32,
+                    _ => return,
+                }
+            }
             this.update(cx, |this, cx| {
                 this.notices.retain(|n| *n != ask);
                 cx.notify();
