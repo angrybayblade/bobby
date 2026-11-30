@@ -63,7 +63,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Toasts have a ✕, and the ones without a timeout stay until dismissed
 - [~] Key hints, pills, tooltips and toasts name your own keys, and drop what you have unbound
 - [~] A language server's chip opens its card: install, not now, never, copy the command, check again
-- [~] Comments pill in the top bar: the count, and a click opens or collapses them all
+- [x] Comments pill in the top bar: the count, and a click opens or collapses them all
 - [~] The PR title links to GitHub; a range reads `#N · title`
 - [~] The file tree opens the folder you are in and scrolls to the current file; folders close by their whole path
 - [x] File rows: the level by distance within the core, faint from another core; files by name; the total count
@@ -105,7 +105,7 @@ something this list missed; a line is never reworded to pass.
 - [x] N next unresolved; s M p , ?
 - [x] ⌘K palette
 - [x] Esc unwinding (closes what's open first; keeps a composer's text as an unfinished draft)
-- [~] Shift-← → outside Diff are the view's own ← →
+- [x] Shift-← → outside Diff are the view's own ← →
 - [~] A view's fill, opened folds and camera start afresh each time you come back to it
 - [~] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
 - [~] A custom key you remove or reset stops working at once
