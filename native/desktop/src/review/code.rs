@@ -1383,19 +1383,10 @@ impl CodePane {
                 }
                 None => {
                     // A suggestion reads as the change it asks for: the lines as they are, then as suggested.
-                    let mut body = c.body.clone();
-                    if let (Some(start), true) = (body.find("```suggestion"), root.side != "LEFT") {
-                        let (from, to) = (root.start_line.unwrap_or(root.line), root.line);
-                        let now: Vec<&str> = model.graph.hunks.iter().filter(|h| h.file == root.path).flat_map(|h| &h.lines).filter(|l| l.t != "-" && l.n.is_some_and(|n| n >= from && n <= to)).map(|l| l.s.as_str()).collect();
-                        let rest = &body[start..];
-                        let open_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
-                        let close = rest[open_end..].find("```").map(|i| open_end + i);
-                        if let (Some(close), false) = (close, now.is_empty()) {
-                            let suggested = rest[open_end..close].trim_end_matches('\n');
-                            let block = format!("**Suggested change**\n```diff\n{}\n{}\n```", now.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"), suggested.lines().map(|l| format!("+ {l}")).collect::<Vec<_>>().join("\n"));
-                            body = format!("{}{block}{}", &body[..start], &rest[(close + 3).min(rest.len())..]);
-                        }
-                    }
+                    let body = match (root.side != "LEFT", root.line) {
+                        (true, line) if line > 0 => suggestion_md(&c.body, &model.graph.hunks, &root.path, root.start_line.unwrap_or(line), line),
+                        _ => c.body.clone(),
+                    };
                     // A long comment shows its first lines, and the rest when asked.
                     let long = body.lines().count() > 14 || body.len() > 1200;
                     if long && !full.contains(&c.id) {
@@ -2060,6 +2051,19 @@ fn bytes_at(text: &str, col: usize) -> usize {
 }
 
 /// A comment's first words, for one that's folded.
+/// A comment's text with its suggestion as the change it asks for: lines `from..=to` of the new file as they are,
+/// then as suggested. The text as it is when it holds no suggestion, or the lines aren't in the diff.
+pub fn suggestion_md(body: &str, hunks: &[crate::api::GHunk], path: &str, from: u32, to: u32) -> String {
+    let Some(start) = body.find("```suggestion") else { return body.to_string() };
+    let now: Vec<&str> = hunks.iter().filter(|h| h.file == path).flat_map(|h| &h.lines).filter(|l| l.t != "-" && l.n.is_some_and(|n| n >= from && n <= to)).map(|l| l.s.as_str()).collect();
+    let rest = &body[start..];
+    let open_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
+    let Some(close) = rest[open_end..].find("```").map(|i| open_end + i).filter(|_| !now.is_empty()) else { return body.to_string() };
+    let suggested = rest[open_end..close].trim_end_matches('\n');
+    let block = format!("\n\n**Suggested change**\n```diff\n{}\n{}\n```", now.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"), suggested.lines().map(|l| format!("+ {l}")).collect::<Vec<_>>().join("\n"));
+    format!("{}{block}{}", &body[..start], &rest[(close + 3).min(rest.len())..])
+}
+
 fn first_words(body: &str) -> String {
     let line = body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     if line.chars().count() > 120 { format!("{}…", line.chars().take(120).collect::<String>()) } else { line.to_string() }

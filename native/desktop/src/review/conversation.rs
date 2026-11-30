@@ -423,7 +423,14 @@ impl ConversationView {
                     .border_t_1()
                     .border_color(border)
                     .child(h_flex().gap_2().text_sm().child(self.avatar(&c.author.login, &c.author.avatar, 20., cx)).child(div().font_weight(FontWeight::SEMIBOLD).child(c.author.login.clone())).child(div().text_xs().text_color(muted).child(ago(&c.created_at))).child(div().flex_1()).children(self.own_actions("review", &c.id, &c.author.login, &c.body, cx)))
-                    .child(self.body_of("review", &c.id, &c.body, cx))
+                    .child({
+                        // A suggestion reads as the change it asks for, when its lines are in the diff.
+                        let shown = match (thread.side != "LEFT", thread.line) {
+                            (true, Some(line)) => super::code::suggestion_md(&c.body, &self.review.read(cx).graph.hunks, &thread.path, thread.start_line.unwrap_or(line), line),
+                            _ => c.body.clone(),
+                        };
+                        self.body_of("review", &c.id, &shown, cx)
+                    })
                     .child(self.reactions(&c.id, &c.node, &c.reactions, cx)),
             );
         }
