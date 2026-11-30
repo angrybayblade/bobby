@@ -280,7 +280,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Toast when Claude's tree comes ready
 - [x] Ask from the composer's ✦ Ask, the selection's button or q; starter chips ask at once
 - [x] An ask's thread on its lines: questions and answers, follow-up box, Comment from it, Save as note
-- [~] An answer filling in as it's written; Stop; Delete
+- [x] An answer filling in as it's written; Stop; Delete
 - [x] A notice in the corner when an answer comes in while you're elsewhere
 - [~] The notice's Show answer goes to its thread
 - [x] Claude's references open a window: the code, the PR's changes marked, Show in diff, GitHub
