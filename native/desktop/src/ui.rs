@@ -166,3 +166,29 @@ impl<V: 'static> Render for Island<V> {
         self.owner.update(cx, |owner, cx| draw(owner, cx)).unwrap_or_else(|_| div().into_any_element())
     }
 }
+
+/// Whether things glide, for the Motion setting: on, off, or as the system asks (macOS: Accessibility › Display ›
+/// Reduce motion), looked up each time so a change there is followed.
+pub fn moves(setting: &str) -> bool {
+    match setting {
+        "off" => false,
+        "on" => true,
+        _ => !reduce_motion(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)] // the objc macros ask after a feature of their own
+fn reduce_motion() -> bool {
+    use objc::{class, msg_send, sel, sel_impl};
+    unsafe {
+        let workspace: *mut objc::runtime::Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let reduce: objc::runtime::BOOL = msg_send![workspace, accessibilityDisplayShouldReduceMotion];
+        reduce != objc::runtime::NO
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reduce_motion() -> bool {
+    false
+}

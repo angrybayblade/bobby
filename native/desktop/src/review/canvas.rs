@@ -492,7 +492,7 @@ impl DiffCanvas {
         let from = self.camera;
         // Wherever it's sent, it rests on a step, about the middle of the stage.
         let to = self.rested(to, None);
-        if !glide || self.review.read(cx).setting("motion", "system") == "off" || from == to {
+        if !glide || !crate::ui::moves(&self.review.read(cx).setting("motion", "system")) || from == to {
             self.camera = to;
             self.glide = None;
         } else {
