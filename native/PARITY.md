@@ -132,14 +132,14 @@ something this list missed; a line is never reworded to pass.
 - [~] Inspector is a window with a trail: opens at once, ⌘-click inside goes deeper, esc steps back
 - [x] Inspector shows the types / imports badge, GitHub ↗, line numbers, coloured code up to 300 lines, and why a name was not found
 - [~] Uses grouped in the diff / in the PR / elsewhere, with filters, call and import, the code in place, and keys
-- [~] A click on a line's code selects it; a second opens the composer with the kind last used; shift-click extends
-- [~] [ ] { } step through every row on screen, across hunks and sides, from the first in view
+- [x] A click on a line's code selects it; a second opens the composer with the kind last used; shift-click extends
+- [x] [ ] { } step through every row on screen, across hunks and sides, from the first in view
 - [~] More above / below on each hunk, 12 lines a click; e adds 10 around every hunk; an untouched page shows its line ± 6
 - [~] High-risk badge on a page and dot on a section
 - [x] The end-of-walk page: all reviewed, what is left, what you flagged
 - [~] ⌘-click on a removed line says why it can't be inspected; a failed lookup falls back to the graph's definitions
 - [~] Reference window: more lines above and below, coloured, ⌘-click inside, o; Show in diff switches view and selects the line
-- [~] Esc clears a line selection before zooming out
+- [x] Esc clears a line selection before zooming out
 
 ## Comments (§6)
 - [x] GitHub threads under their lines, Markdown, avatars, time

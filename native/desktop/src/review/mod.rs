@@ -1647,7 +1647,7 @@ impl Render for ReviewView {
                             down.update(cx, |this, cx| this.touched(cx)).ok();
                         }
                     });
-                    window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, cx| {
+                    window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
                             wheel.update(cx, |this, cx| this.touched(cx)).ok();
                         }

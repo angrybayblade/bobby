@@ -31,6 +31,8 @@ pub struct HomeView {
     author: String,
     search: Entity<InputState>,
     selected: usize,
+    /// Where the selected row was last drawn, for its menu to open at from the keyboard.
+    selected_at: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
     /// Bumped by each filter change; the list load it started waits 400 ms and runs only if it's still the latest.
     typing: usize,
     focus_handle: FocusHandle,
@@ -67,6 +69,7 @@ impl HomeView {
             author: String::new(),
             search,
             selected: usize::MAX,
+            selected_at: Default::default(),
             typing: 0,
             focus_handle: cx.focus_handle(),
             gh: None,
@@ -473,7 +476,10 @@ impl Render for HomeView {
                 .py_2()
                 .rounded_md()
                 .cursor_pointer()
-                .when(chosen, |row| row.bg(accent))
+                .when(chosen, |row| {
+                    let slot = self.selected_at.clone();
+                    row.bg(accent).relative().child(canvas(move |bounds, _, _| slot.set(Some(bounds.origin)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                })
                 .hover(|row| row.bg(hover))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_row(at, window, cx)))
                 .context_menu({
@@ -644,6 +650,17 @@ impl Render for HomeView {
                     "o" if !this.search.read(cx).focus_handle(cx).is_focused(window) => {
                         if let Some(url) = this.rows(cx).get(this.selected).and_then(|at| this.url_of(*at, cx)) {
                             crate::ui::open_url(&url, cx);
+                        }
+                    }
+                    // The selected row's menu, as a right-click on it would open.
+                    "f10" if event.keystroke.modifiers.shift && !typing && this.selected != usize::MAX => {
+                        if let Some(origin) = this.selected_at.get() {
+                            let position = origin + point(px(48.), px(24.));
+                            window.defer(cx, move |window, cx| {
+                                let modifiers = Modifiers::default();
+                                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, modifiers, click_count: 1, first_mouse: false }), cx);
+                                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers, click_count: 1 }), cx);
+                            });
                         }
                     }
                     "down" if rows > 0 => this.selected = this.selected.wrapping_add(1).min(rows - 1),
