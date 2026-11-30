@@ -79,8 +79,9 @@ enum Card {
     Stack(String, Vec<String>, Vec<u64>),
     /// `edit`: the comment of yours being edited, and its text; `confirm`: the one a second click deletes.
     Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, confirm: Option<String>, full: std::collections::HashSet<String> },
-    Draft(Comment),
-    Note(PrivateNote),
+    /// A draft or a note, and whether it's open: folded, it's a line with its first words.
+    Draft(Comment, bool),
+    Note(PrivateNote, bool),
     Composer { kind: Kind, range: Option<String>, input: Entity<TextareaState>, suggest: Option<String> },
     /// Threads on lines this diff no longer has: how many, and how many of them are resolved.
     Outdated(usize, usize),
@@ -970,19 +971,22 @@ impl CodePane {
             if at.is_none() {
                 missed(&draft.path);
             }
-            add(format!("d:{}", draft.id), at, None, Card::Draft(draft.clone()));
+            // An unfinished one stays open till you fold it: it's waiting on you.
+            let open = self.folds.get(&format!("d:{}", draft.id)).copied().unwrap_or(draft.wip || (!self.quiet && review.setting("comments", "open") != "collapsed"));
+            add(format!("d:{}", draft.id), at, None, Card::Draft(draft.clone(), open));
         }
         for note in &review.state.notes {
             let Some(path) = &note.path else { continue };
+            let open = self.folds.get(&format!("n:{}", note.id)).copied().unwrap_or(!self.quiet && review.setting("comments", "open") != "collapsed");
             match note.line {
                 Some(line) => {
                     let at = self.place(path, side_of(note.side.as_deref().unwrap_or("RIGHT")), line, cx);
                     if at.is_none() {
                         missed(path);
                     }
-                    add(format!("n:{}", note.id), at, None, Card::Note(note.clone()))
+                    add(format!("n:{}", note.id), at, None, Card::Note(note.clone(), open))
                 }
-                None => add(format!("n:{}", note.id), None, first_of(path), Card::Note(note.clone())),
+                None => add(format!("n:{}", note.id), None, first_of(path), Card::Note(note.clone(), open)),
             }
         }
         for (path, n) in beyond {
@@ -1503,13 +1507,20 @@ impl CodePane {
             }
             Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(crate::ui::look(cx).prose).child(why.clone()).into_any_element(),
             Card::Thread { comments, open, reply, edit, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), confirm.clone(), full, cx),
-            Card::Draft(draft) => {
+            Card::Draft(draft, open) => {
                 let (review, draft_id) = (review.clone(), draft.id.clone());
                 let me = review.read(cx).me.as_ref().map(|m| m.login.clone()).unwrap_or_else(|| "you".into());
+                let fold = fold_of(pane, id, *open);
+                if !*open {
+                    return boxed(theme.yellow)
+                        .child(h_flex().id(SharedString::from(format!("unfold:{id}"))).gap_2().cursor_pointer().on_click(fold).child(div().text_color(muted).child("▸")).child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(me)).child(div().flex_none().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child(if draft.wip { "unfinished" } else { "draft" })).child(div().flex_1().min_w_0().truncate().text_color(muted).child(first_words(&draft.body))))
+                        .into_any_element();
+                }
                 boxed(theme.yellow)
                     .child(
                         h_flex()
                             .gap_2()
+                            .child(div().id(SharedString::from(format!("fold:{id}"))).text_color(muted).cursor_pointer().child("▾").on_click(fold))
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(me))
                             .child(div().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child(match (draft.wip, draft.kind.as_deref()) {
                                 (true, Some("note")) => "unfinished note",
@@ -1529,12 +1540,19 @@ impl CodePane {
                     .child(div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{id}")), draft.body.clone())))
                     .into_any_element()
             }
-            Card::Note(note) => {
+            Card::Note(note, open) => {
                 let (review, note_id) = (review.clone(), note.id.clone());
+                let fold = fold_of(pane, id, *open);
+                if !*open {
+                    return boxed(theme.magenta)
+                        .child(h_flex().id(SharedString::from(format!("unfold:{id}"))).gap_2().cursor_pointer().on_click(fold).child(div().text_color(muted).child("▸")).child(div().flex_none().text_xs().text_color(muted).child("private note")).child(div().flex_1().min_w_0().truncate().text_color(muted).child(first_words(&note.body))))
+                        .into_any_element();
+                }
                 boxed(theme.magenta)
                     .child(
                         h_flex()
                             .gap_2()
+                            .child(div().id(SharedString::from(format!("fold:{id}"))).text_color(muted).cursor_pointer().child("▾").on_click(fold))
                             .child(div().text_xs().text_color(muted).child(if note.line.is_some() { "private note" } else { "private note on this file" }))
                             .child(div().text_xs().text_color(muted).child(ago(&note.created_at)))
                             .child(div().flex_1())
@@ -2018,6 +2036,24 @@ fn bytes_at(text: &str, col: usize) -> usize {
         units += c.len_utf16();
     }
     text.len()
+}
+
+/// A comment's first words, for one that's folded.
+fn first_words(body: &str) -> String {
+    let line = body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    if line.chars().count() > 120 { format!("{}…", line.chars().take(120).collect::<String>()) } else { line.to_string() }
+}
+
+/// A click that folds a card, or opens it again.
+fn fold_of(pane: &WeakEntity<CodePane>, key: &SharedString, open: bool) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let (pane, key) = (pane.clone(), key.to_string());
+    move |_, _, cx| {
+        pane.update(cx, |this, cx| {
+            this.folds.insert(key.clone(), !open);
+            cx.notify();
+        })
+        .ok();
+    }
 }
 
 fn placeholder(kind: Kind) -> &'static str {

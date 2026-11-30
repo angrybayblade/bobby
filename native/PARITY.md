@@ -163,7 +163,7 @@ something this list missed; a line is never reworded to pass.
 - [~] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
 - [~] The Resolved threads setting (hidden)
 - [~] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
-- [ ] Drafts and private notes collapse: one, a file's, the PR's
+- [~] Drafts and private notes collapse: one, a file's, the PR's
 - [ ] Private notes float beside the line, with their range; an unfinished one says so
 - [~] A save that fails keeps what you typed, and says posting or saving meanwhile
 - [~] Editing a posted comment: ⌘↵ saves, esc cancels; a reply box per thread, and esc in it; the file note's ⌘↵ and esc
