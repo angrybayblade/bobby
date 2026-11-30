@@ -33,6 +33,9 @@ pub struct HomeView {
     selected: usize,
     /// Where the selected row was last drawn, for its menu to open at from the keyboard.
     selected_at: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
+    scroll: ScrollHandle,
+    /// Set by a key that moved the selection: the next paint scrolls it into sight.
+    reveal: std::rc::Rc<std::cell::Cell<bool>>,
     /// Bumped by each filter change; the list load it started waits 400 ms and runs only if it's still the latest.
     typing: usize,
     focus_handle: FocusHandle,
@@ -70,6 +73,8 @@ impl HomeView {
             search,
             selected: usize::MAX,
             selected_at: Default::default(),
+            scroll: ScrollHandle::new(),
+            reveal: Default::default(),
             typing: 0,
             focus_handle: cx.focus_handle(),
             gh: None,
@@ -477,8 +482,31 @@ impl Render for HomeView {
                 .rounded_md()
                 .cursor_pointer()
                 .when(chosen, |row| {
-                    let slot = self.selected_at.clone();
-                    row.bg(accent).relative().child(canvas(move |bounds, _, _| slot.set(Some(bounds.origin)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                    let (slot, reveal, scroll) = (self.selected_at.clone(), self.reveal.clone(), self.scroll.clone());
+                    row.bg(accent).relative().child(
+                        canvas(
+                            move |bounds, window, _| {
+                                slot.set(Some(bounds.origin));
+                                if reveal.take() {
+                                    let (view, mut offset) = (scroll.bounds(), scroll.offset());
+                                    if bounds.top() < view.top() {
+                                        offset.y += view.top() - bounds.top();
+                                    } else if bounds.bottom() > view.bottom() {
+                                        offset.y -= bounds.bottom() - view.bottom();
+                                    } else {
+                                        return;
+                                    }
+                                    scroll.set_offset(offset);
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
                 })
                 .hover(|row| row.bg(hover))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_row(at, window, cx)))
@@ -667,6 +695,7 @@ impl Render for HomeView {
                     "up" if this.selected != usize::MAX => this.selected = this.selected.saturating_sub(1),
                     _ => return,
                 }
+                this.reveal.set(true);
                 cx.notify();
             }))
             .child(
@@ -718,7 +747,7 @@ impl Render for HomeView {
                     )
                     .children(self.error.clone().map(|error| div().px_3().text_color(danger).child(error))),
             )
-            .child(div().id("lists").flex_1().min_h_0().w_full().overflow_y_scrollbar().child(list))
+            .child(div().id("lists").flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&self.scroll).child(list))
             .child(
                 div().w_full().px_6().py_2().border_t_1().border_color(border).text_xs().text_color(muted).child("/ search or paste a link · ↑ ↓ or j k move · enter open · o on GitHub · right-click: more"),
             )
