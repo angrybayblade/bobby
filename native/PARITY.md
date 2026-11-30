@@ -71,7 +71,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Welcome back after 8 minutes away by any input, with what came before; the break reminder counts active minutes and stays
 - [~] A lost server is said once; a review closed on the server reopens
 - [~] Refresh keeps your place: the graph swaps under you
-- [ ] Opening another review from a review stays put until it is ready, and says so if it fails
+- [x] Opening another review from a review stays put until it is ready, and says so if it fails
 - [ ] The tour as callouts on the page, with your keys; what's new one chip a launch, with its actions
 
 ## Dialogs (§3.7, §3.10)

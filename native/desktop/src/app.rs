@@ -97,7 +97,17 @@ impl Bobby {
         self.turn += 1;
         let (turn, client) = (self.turn, self.client.clone());
         let from_home = matches!(self.screen, Screen::Home(_));
-        self.screen = Screen::Opening { id: None, title: title.clone(), building: Building::default(), error: None };
+        // From a review, you stay in it until the other is ready to show: a note says it's on its way.
+        let from_review = match &self.screen {
+            Screen::Review(view) => {
+                view.update(cx, |view, cx| view.tell(title.clone(), 0, cx));
+                true
+            }
+            _ => false,
+        };
+        if !from_review {
+            self.screen = Screen::Opening { id: None, title: title.clone(), building: Building::default(), error: None };
+        }
         cx.notify();
         let body_again = body.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -105,6 +115,20 @@ impl Bobby {
             this.update_in(cx, |this, window, cx| {
                 if this.turn != turn {
                     return;
+                }
+                // Still in the review it was asked from: what went wrong is said there, and you keep your place.
+                let stayed = match (&this.screen, &opened) {
+                    (Screen::Review(view), Err(failed)) if from_review => Some((view.clone(), failed.clone())),
+                    _ => None,
+                };
+                if let Some((view, OpenError { error, ask, setup })) = stayed {
+                    let what = title.trim_start_matches("Opening ").trim_end_matches('…').to_string();
+                    if setup.as_deref() == Some("gh") {
+                        view.update(cx, |view, cx| view.tell(format!("Couldn't open {what}: GitHub's CLI isn't set up."), 10, cx));
+                        return crate::gh::offer(this.client.clone(), true, window, cx);
+                    }
+                    let how = if ask.as_deref() == Some("ssh") { " Open it from the home page to try SSH." } else { "" };
+                    return view.update(cx, |view, cx| view.tell(format!("Couldn't open {what}: {error}{how}"), 10, cx));
                 }
                 match opened {
                     Ok(id) => this.open_id(id, title, window, cx),
