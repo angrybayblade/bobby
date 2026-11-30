@@ -2,7 +2,7 @@
 use crate::api::{ago, Comment, Discussion, PendingReview};
 use crate::model::{Changed, Review};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -680,8 +680,6 @@ fn typed_pr(query: &str, owner: &str, repo: &str) -> Option<(String, String, u64
 pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
     use crate::api::GNode;
     use crate::model::{DONE, LOW};
-    use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-    let state = cx.new(|cx| CommandState::new(window, cx));
     let mut groups: Vec<(&'static str, Vec<(String, String, Run)>)> = Vec::new();
     {
         let r = review.read(cx);
@@ -772,140 +770,370 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
                 .collect(),
         ));
     }
-    {
+    // One list: commands, cores, files and pages, then the other reviews you've opened.
+    let mut items: Vec<Item> = Vec::new();
+    for (name, list) in groups {
+        let group = match name {
+            "Commands" => "command",
+            "Cores" => "core",
+            "Files" => "file",
+            _ => "page",
+        };
+        for (title, sub, run) in list {
+            let keyed = matches!(run, Run::Action(_));
+            let (sub, keys) = if keyed { (String::new(), sub) } else { (sub, String::new()) };
+            items.push(Item { id: format!("{group}:{title}"), group, title, sub, keys, tag: "", pin: false, run });
+        }
+    }
+    let (here, here_id, client) = {
         let r = review.read(cx);
-        groups.push((
-            "Reviews",
-            r.recents
-                .iter()
-                .map(|x| {
-                    let local = x.kind == "local";
-                    let title = if local { format!("⎇ {}", x.branch.clone().unwrap_or_default()) } else { format!("#{} {}", x.number, x.title) };
-                    let progress = x.progress.as_ref().map(|p| format!(" · {}/{} reviewed", p.done, p.total)).unwrap_or_default();
-                    let sub = if local { format!("local · {} vs {}", x.repo, x.base_ref.clone().unwrap_or_default()) } else { format!("{}/{} · {}{progress}{}", x.owner, x.repo, x.author.clone().unwrap_or_default(), if x.open { " · open" } else { "" }) };
-                    let body = if local { json!({ "repo": x.repo_dir, "base": x.base_ref }) } else { json!({ "arg": x.arg, "repo": x.repo_dir }) };
-                    (title.clone(), sub, Run::Other(x.open.then(|| x.id.clone()), body, title))
-                })
-                .collect(),
-        ));
-    }
-    // What you ran last comes first.
-    let ran: Vec<(String, String, Run)> = RAN.with(|ran| ran.borrow().iter().filter_map(|title| groups.iter().flat_map(|g| &g.1).find(|item| &item.0 == title).cloned()).collect());
-    if !ran.is_empty() {
-        groups.insert(0, ("Recent", ran));
-    }
-    let here = {
-        let pr = &review.read(cx).graph.pr;
-        if pr.local() { (String::new(), String::new(), 0) } else { (pr.owner.clone(), pr.repo.clone(), pr.number) }
+        for x in &r.recents {
+            let local = x.kind == "local";
+            let at = x.commit.as_ref().map(|c| format!(" @ {}", c.sha.chars().take(7).collect::<String>())).unwrap_or_default();
+            let title = if local { format!("⎇ {}", x.branch.clone().unwrap_or_default()) } else { format!("#{}{at} {}", x.number, x.title) };
+            let progress = x.progress.as_ref().filter(|p| p.total > 0).map(|p| format!(" · {}/{} reviewed", p.done, p.total)).unwrap_or_default();
+            let sub = if local { format!("local · {}{}", x.repo, x.base_ref.as_ref().map(|b| format!(" vs {b}")).unwrap_or_default()) } else { format!("{}/{}{}{progress}", x.owner, x.repo, x.author.as_ref().map(|a| format!(" · {a}")).unwrap_or_default()) };
+            let body = if local { json!({ "repo": x.repo_dir, "base": x.base_ref }) } else { json!({ "arg": x.arg, "repo": x.repo_dir }) };
+            let what = if local { x.branch.clone().unwrap_or_default() } else { format!("#{}", x.number) };
+            items.push(Item { id: format!("pr:{}", x.id), group: "pr", title, sub, keys: String::new(), tag: if x.open { "open" } else { "" }, pin: x.open, run: Run::Other(x.open.then(|| x.id.clone()), body, what) });
+        }
+        let pr = &r.graph.pr;
+        (if pr.local() { (String::new(), String::new(), 0) } else { (pr.owner.clone(), pr.repo.clone(), pr.number) }, r.id.clone(), r.client.clone())
     };
-    let runs: std::rc::Rc<Vec<Vec<Run>>> = std::rc::Rc::new(groups.iter().map(|g| g.1.iter().map(|x| x.2.clone()).collect()).collect());
-    let groups = std::rc::Rc::new(groups);
+    let view = cx.new(|cx| {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search commands, cores, files, pages, PRs…"));
+        let _subscription = cx.subscribe_in(&input, window, |this: &mut Palette, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                this.active = 0;
+                this.refresh(cx);
+                this.scroll.scroll_to_item(0);
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.run(this.active, window, cx),
+            _ => {}
+        });
+        // GitHub's lists come when gh answers: added in place, keeping the row you're on.
+        cx.spawn(async move |this, cx| {
+            let Ok(lists) = cx.background_spawn(async move { client.pr_lists("", "", "", "") }).await else { return };
+            this.update(cx, |this: &mut Palette, cx| {
+                let on = this.rows.get(this.active).map(|row| row.item.id.clone());
+                for (list, why) in [(&lists.review, "review requested"), (&lists.mine, "yours"), (&lists.all, "involves you")] {
+                    for x in list {
+                        let id = format!("{}/{}/{}", x.owner, x.repo, x.number);
+                        if id == this.here_id || this.items.iter().any(|item| item.id == format!("pr:{id}")) {
+                            continue;
+                        }
+                        this.items.push(Item { id: format!("pr:{id}"), group: "pr", title: format!("#{} {}", x.number, x.title), sub: format!("{}/{} · {} · {why}", x.owner, x.repo, x.author), keys: String::new(), tag: if x.draft { "draft" } else { "" }, pin: false, run: Run::Other(None, json!({ "arg": x.url }), format!("#{}", x.number)) });
+                    }
+                }
+                this.refresh(cx);
+                if let Some(at) = on.and_then(|on| this.rows.iter().position(|row| row.item.id == on)) {
+                    this.active = at;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        let mut palette = Palette { review, bobby, items, rows: Vec::new(), more: 0, active: 0, input, scroll: ScrollHandle::new(), here, here_id, _subscription };
+        palette.refresh(cx);
+        palette
+    });
     let first = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first.replace(false) {
-            state.update(cx, |state, cx| state.focus(window, cx));
+            view.read(cx).input.clone().update(cx, |input, cx| input.focus(window, cx));
         }
-        let (state, groups, runs, review, bobby) = (state.clone(), groups.clone(), runs.clone(), review.clone(), bobby.clone());
-        let here = here.clone();
-        dialog.close_button(false).w(px(680.)).p_0().content(move |content, _, cx| {
-            let (runs, review, bobby) = (runs.clone(), review.clone(), bobby.clone());
-            // A PR named by what's typed, that isn't this one or already listed: offered first.
-            let query = state.read(cx).query(cx).to_string();
-            let typed = typed_pr(&query, &here.0, &here.1).filter(|t| *t != here).filter(|t| !groups.iter().flat_map(|g| &g.1).any(|item| matches!(&item.2, Run::Other(Some(id), ..) if *id == format!("{}/{}/{}", t.0, t.1, t.2))));
-            let typed_at = groups.len();
-            let (titles, typed_run) = (groups.clone(), typed.clone());
-            // A link is opened as it was typed: one to a commit of a PR opens that commit.
-            let typed_link = Some(query.trim().to_string()).filter(|q| q.starts_with("http") && q.contains("/pull/"));
-            let mut command = Command::new(&state).bordered(false).placeholder("Search commands, cores, files, pages, PRs…").max_h(px(520.));
-            for (name, items) in groups.iter() {
-                command = command.group(CommandGroup::new().label(*name).items(items.iter().map(|(title, sub, _)| {
-                    let (title, sub) = (title.clone(), sub.clone());
-                    CommandItem::new().label(title.clone()).keywords([sub.clone()]).child(move |_, cx| h_flex().w_full().gap_3().child(div().flex_none().max_w(relative(0.6)).truncate().child(title.clone())).child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(sub.clone())))
-                })));
+        dialog.close_button(false).w(px(680.)).p_0().child(view.clone())
+    });
+}
+
+/// One thing the palette can run.
+#[derive(Clone)]
+struct Item {
+    /// What it is, which the last-run list remembers it by.
+    id: String,
+    /// command, core, file, page or pr.
+    group: &'static str,
+    title: String,
+    sub: String,
+    /// The keys you have for it, if it's an action.
+    keys: String,
+    tag: &'static str,
+    /// Listed before anything's typed: a review open in this Bobby.
+    pin: bool,
+    run: Run,
+}
+
+/// A row as listed: the item, and which letters of its title and subtitle matched.
+struct Row {
+    item: Item,
+    title_hits: Vec<usize>,
+    sub_hits: Vec<usize>,
+}
+
+/// How many rows are drawn at once; the rest is a few more letters away.
+const PALETTE_MAX: usize = 80;
+
+/// How well one query word matches text: a substring beats a scattered match, and starting at a word boundary or
+/// right after the previous hit counts extra. The score and the letters hit, or None for no match.
+fn word_match(word: &[char], text: &str) -> Option<(f32, Vec<usize>)> {
+    let t: Vec<char> = text.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+    let boundary = |c: char| c.is_whitespace() || "/._-:·()".contains(c);
+    if t.len() >= word.len() {
+        if let Some(at) = (0..=t.len() - word.len()).find(|&i| t[i..i + word.len()] == *word) {
+            let score = 100. + word.len() as f32 * 4. - at.min(40) as f32 + if at == 0 || boundary(t[at - 1]) { 40. } else { 0. };
+            return Some((score, (at..at + word.len()).collect()));
+        }
+    }
+    let (mut hits, mut score): (Vec<usize>, f32) = (Vec::new(), 0.);
+    for (k, c) in t.iter().enumerate() {
+        if hits.len() == word.len() {
+            break;
+        }
+        if *c != word[hits.len()] {
+            continue;
+        }
+        score += 1. + if hits.last().is_some_and(|h| h + 1 == k) { 4. } else { 0. } + if k == 0 || boundary(t[k - 1]) { 6. } else { 0. };
+        hits.push(k);
+    }
+    (hits.len() == word.len()).then_some((score, hits))
+}
+
+/// Every word must match the title or the subtitle; the title counts more.
+fn palette_score(words: &[Vec<char>], item: &Item) -> Option<(f32, Vec<usize>, Vec<usize>)> {
+    let (mut score, mut title_hits, mut sub_hits) = (0., Vec::new(), Vec::new());
+    for word in words {
+        let (a, b) = (word_match(word, &item.title), if item.sub.is_empty() { None } else { word_match(word, &item.sub) });
+        match (a, b) {
+            (None, None) => return None,
+            (Some(a), b) if b.as_ref().is_none_or(|b| a.0 >= b.0 * 0.6) => {
+                score += a.0;
+                title_hits.extend(a.1);
             }
-            if let Some((owner, repo, n)) = &typed {
-                let title = format!("Open {owner}/{repo}#{n}");
-                command = command.group(CommandGroup::new().label("Open").items([CommandItem::new().label(title.clone()).keywords([query.clone()]).child(move |_, cx| h_flex().w_full().gap_3().child(title.clone()).child(div().flex_1().text_xs().text_color(crate::ui::look(cx).muted).child("review this PR in Bobby")))]));
+            (_, Some(b)) => {
+                score += b.0 * 0.6;
+                sub_hits.extend(b.1);
             }
-            content.child(command.on_confirm(move |index, window, cx| {
-                if let (true, Some((owner, repo, n))) = (index.section == typed_at, &typed_run) {
-                    window.close_dialog(cx);
+            (Some(a), None) => {
+                score += a.0;
+                title_hits.extend(a.1);
+            }
+        }
+    }
+    let weight = match item.group {
+        "command" => 12.,
+        "core" => 8.,
+        "pr" => 6.,
+        "file" => 4.,
+        _ => 0.,
+    };
+    Some((score + weight, title_hits, sub_hits))
+}
+
+/// Text with the letters a query hit marked.
+fn marked(text: &str, hits: &[usize], color: Hsla) -> StyledText {
+    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+    let mut hits: Vec<usize> = hits.iter().copied().filter(|h| h + 1 < starts.len()).collect();
+    hits.sort_unstable();
+    hits.dedup();
+    StyledText::new(text.to_string()).with_highlights(hits.into_iter().map(|h| (starts[h]..starts[h + 1], HighlightStyle { color: Some(color), font_weight: Some(FontWeight::BOLD), ..Default::default() })))
+}
+
+/// ⌘K's list: what you typed, matched against everything it can run.
+pub struct Palette {
+    review: Entity<Review>,
+    bobby: WeakEntity<crate::app::Bobby>,
+    items: Vec<Item>,
+    rows: Vec<Row>,
+    /// How many matches aren't drawn.
+    more: usize,
+    active: usize,
+    input: Entity<InputState>,
+    scroll: ScrollHandle,
+    /// This review's PR, and its id: neither is offered.
+    here: (String, String, u64),
+    here_id: String,
+    _subscription: Subscription,
+}
+
+impl Palette {
+    /// Lists what matches the query. Nothing typed: what you ran last, the other reviews open in this Bobby, then
+    /// every command and core; files, pages and other PRs wait for a query.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).value().to_string();
+        let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.to_lowercase().chars().collect()).collect();
+        let plain = |item: &Item| Row { item: item.clone(), title_hits: Vec::new(), sub_hits: Vec::new() };
+        let mut rows: Vec<Row> = Vec::new();
+        if words.is_empty() {
+            let last: Vec<&Item> = RAN.with(|ran| ran.borrow().iter().filter_map(|id| self.items.iter().find(|item| &item.id == id)).collect());
+            let rest: Vec<&Item> = self.items.iter().filter(|item| (item.pin || item.group == "command" || item.group == "core") && !last.iter().any(|l| l.id == item.id)).collect();
+            rows.extend(last.iter().map(|item| plain(item)));
+            rows.extend(rest.iter().filter(|item| item.pin).map(|item| plain(item)));
+            rows.extend(rest.iter().filter(|item| !item.pin).map(|item| plain(item)));
+        } else {
+            // A PR's link or number, typed: opening it comes first.
+            if let Some((owner, repo, n)) = typed_pr(&query, &self.here.0, &self.here.1).filter(|t| *t != self.here) {
+                let id = format!("pr:{owner}/{repo}/{n}");
+                if !self.items.iter().any(|item| item.id == id) {
+                    // A link is opened as it was typed: one to a commit of a PR opens that commit.
                     let what = format!("{owner}/{repo}#{n}");
-                    let arg = typed_link.clone().unwrap_or_else(|| what.clone());
-                    bobby.update(cx, |bobby, cx| bobby.open(json!({ "arg": arg }), format!("Opening {what}…"), window, cx)).ok();
-                    return;
+                    let arg = Some(query.trim().to_string()).filter(|q| q.starts_with("http") && q.contains("/pull/")).unwrap_or_else(|| what.clone());
+                    rows.push(Row { item: Item { id: format!("open:{id}"), group: "pr", title: format!("Open {what}"), sub: "review this PR in Bobby".into(), keys: String::new(), tag: "", pin: false, run: Run::Other(None, json!({ "arg": arg }), what) }, title_hits: Vec::new(), sub_hits: Vec::new() });
                 }
-                let Some(run) = runs.get(index.section).and_then(|g| g.get(index.row)).cloned() else { return };
-                if let Some(title) = titles.get(index.section).and_then(|g| g.1.get(index.row)).map(|item| item.0.clone()) {
-                    RAN.with(|ran| {
-                        let mut ran = ran.borrow_mut();
-                        ran.retain(|t| *t != title);
-                        ran.insert(0, title);
-                        ran.truncate(8);
-                    });
-                }
-                window.close_dialog(cx);
-                match run {
-                    Run::Focus(pid, level) => review.update(cx, |r, cx| {
-                        let level = level.unwrap_or(r.level.max(1));
-                        r.set_focus(&pid, Some(level), cx)
-                    }),
-                    Run::View(id) => review.update(cx, |r, cx| r.set_view(id, cx)),
-                    Run::Level(level) => review.update(cx, |r, cx| r.set_level(level, cx)),
-                    Run::Setting(key, value) => {
-                        review.update(cx, |r, cx| r.save_settings(json!({ key: value }), cx));
-                        if ["theme", "size", "palette", "font", "spacing"].contains(&key) {
-                            crate::theme::look(&review.read(cx).settings.clone(), None, Some(window), cx);
+            }
+            let mut scored: Vec<(f32, Row)> = self.items.iter().filter_map(|item| palette_score(&words, item).map(|(score, title_hits, sub_hits)| (score, Row { item: item.clone(), title_hits, sub_hits }))).collect();
+            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            rows.extend(scored.into_iter().map(|x| x.1));
+        }
+        self.more = rows.len().saturating_sub(PALETTE_MAX);
+        rows.truncate(PALETTE_MAX);
+        self.active = self.active.min(rows.len().saturating_sub(1));
+        self.rows = rows;
+    }
+
+    fn run(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.rows.get(at).map(|row| row.item.clone()) else { return };
+        RAN.with(|ran| {
+            let mut ran = ran.borrow_mut();
+            ran.retain(|id| *id != item.id);
+            ran.insert(0, item.id.clone());
+            ran.truncate(8);
+        });
+        window.close_dialog(cx);
+        run_it(item.run, &self.review, &self.bobby, window, cx);
+    }
+}
+
+impl Render for Palette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = crate::ui::look(cx);
+        let query = self.input.read(cx).value().trim().to_string();
+        let active = self.active;
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let item = &row.item;
+                h_flex()
+                    .id(("palette-row", i))
+                    .gap_3()
+                    .px_3()
+                    .py_1p5()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(i == active, |row| row.bg(l.signal_soft))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.active != i {
+                            this.active = i;
+                            cx.notify();
                         }
-                    }
-                    // As its key would: once the palette has closed and the review has the keyboard back.
-                    Run::Action(id) => window.defer(cx, move |window, cx| {
-                        window.defer(cx, move |window, cx| {
-                            if let Some(action) = super::keys::make(id) {
-                                window.dispatch_action(action, cx);
-                            }
-                        })
-                    }),
-                    Run::Other(id, body, title) => {
-                        bobby
-                            .update(cx, |bobby, cx| match id {
-                                Some(id) => bobby.open_id(id, title, window, cx),
-                                None => bobby.open(body, format!("Opening {title}…"), window, cx),
-                            })
-                            .ok();
-                    }
-                    Run::Commits => {
-                        let (review, bobby) = (review.clone(), bobby.clone());
-                        window.defer(cx, move |window, cx| Commits::open(review, bobby, window, cx));
-                    }
-                    Run::Since => open_since(&review, &bobby, window, cx),
-                    Run::Keys => {
-                        let review = review.clone();
-                        window.defer(cx, move |window, cx| super::keys::KeysEditor::open(review, window, cx));
-                    }
-                    Run::Tour => window.defer(cx, |window, cx| Tour::open(window, cx)),
-                    Run::SwitchTree => review.update(cx, |r, cx| r.switch_tree(cx)),
-                    Run::AgentTools => {
-                        let review = review.clone();
-                        window.defer(cx, move |window, cx| super::agent::Ask::open(review, true, window, cx));
-                    }
-                    Run::Findings => {
-                        let review = review.clone();
-                        window.defer(cx, move |window, cx| super::agent::next_finding(review, window, cx));
-                    }
-                    Run::Gh => crate::gh::offer(review.read(cx).client.clone(), true, window, cx),
-                    Run::Claude => crate::claude::offer(review.read(cx).client.clone(), true, window, cx),
-                    Run::Stack => {
-                        let (review, bobby) = (review.clone(), bobby.clone());
-                        window.defer(cx, move |window, cx| open_stack(review, bobby, window, cx));
-                    }
-                    Run::Home => {
-                        bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
-                    }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(i, window, cx)))
+                    .child(div().flex_none().max_w(relative(0.6)).truncate().child(marked(&item.title, &row.title_hits, l.signal)))
+                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(l.muted).child(marked(&item.sub, &row.sub_hits, l.text)))
+                    .when(!item.tag.is_empty(), |row| row.child(div().flex_none().px_1p5().rounded_full().border_1().border_color(l.line).text_xs().text_color(l.muted).child(item.tag)))
+                    .child(if item.keys.is_empty() { div().flex_none().text_xs().text_color(l.faint).child(item.group) } else { div().flex_none().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(item.keys.clone()) })
+            })
+            .collect();
+        let none = rows.is_empty();
+        let hint = |keys: &'static str, what: &'static str| h_flex().gap_1().child(div().font_family(l.mono.clone()).child(keys)).child(what);
+        v_flex()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                let by: i32 = match key.key.as_str() {
+                    "down" => 1,
+                    "up" => -1,
+                    "n" if key.modifiers.control => 1,
+                    "p" if key.modifiers.control => -1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                let n = this.rows.len() as i32;
+                if n > 0 {
+                    this.active = (this.active as i32 + by).rem_euclid(n) as usize;
+                    this.scroll.scroll_to_item(this.active);
+                    cx.notify();
                 }
             }))
-        })
-    });
+            .child(div().px_2().py_1p5().border_b_1().border_color(l.line).child(Input::new(&self.input).appearance(false)))
+            .child(
+                v_flex()
+                    .id("palette-rows")
+                    .max_h(px(460.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .py_1()
+                    .children(rows)
+                    .when(self.more > 0, |list| list.child(div().px_3().py_2().text_xs().text_color(l.muted).child(format!("{} more. Keep typing to narrow it down", self.more))))
+                    .when(none, |list| list.child(div().px_3().py_2().text_sm().text_color(l.muted).child(format!("Nothing matches “{query}”")))),
+            )
+            .child(h_flex().gap_4().px_3().py_1p5().border_t_1().border_color(l.line).text_xs().text_color(l.faint).child(hint("↑ ↓", "choose")).child(hint("enter", "run")).child(hint("esc", "close")))
+    }
+}
+
+/// Does what a row of the palette stands for.
+fn run_it(run: Run, review: &Entity<Review>, bobby: &WeakEntity<crate::app::Bobby>, window: &mut Window, cx: &mut App) {
+    let (review, bobby) = (review.clone(), bobby.clone());
+    match run {
+        Run::Focus(pid, level) => review.update(cx, |r, cx| {
+            let level = level.unwrap_or(r.level.max(1));
+            r.set_focus(&pid, Some(level), cx)
+        }),
+        Run::View(id) => review.update(cx, |r, cx| r.set_view(id, cx)),
+        Run::Level(level) => review.update(cx, |r, cx| r.set_level(level, cx)),
+        Run::Setting(key, value) => {
+            review.update(cx, |r, cx| r.save_settings(json!({ key: value }), cx));
+            if ["theme", "size", "palette", "font", "spacing"].contains(&key) {
+                crate::theme::look(&review.read(cx).settings.clone(), None, Some(window), cx);
+            }
+        }
+        // As its key would: once the palette has closed and the review has the keyboard back.
+        Run::Action(id) => window.defer(cx, move |window, cx| {
+            window.defer(cx, move |window, cx| {
+                if let Some(action) = super::keys::make(id) {
+                    window.dispatch_action(action, cx);
+                }
+            })
+        }),
+        Run::Other(id, body, title) => {
+            bobby
+                .update(cx, |bobby, cx| match id {
+                    Some(id) => bobby.open_id(id, title, window, cx),
+                    None => bobby.open(body, format!("Opening {title}…"), window, cx),
+                })
+                .ok();
+        }
+        Run::Commits => {
+            let (review, bobby) = (review.clone(), bobby.clone());
+            window.defer(cx, move |window, cx| Commits::open(review, bobby, window, cx));
+        }
+        Run::Since => open_since(&review, &bobby, window, cx),
+        Run::Keys => {
+            let review = review.clone();
+            window.defer(cx, move |window, cx| super::keys::KeysEditor::open(review, window, cx));
+        }
+        Run::Tour => window.defer(cx, |window, cx| Tour::open(window, cx)),
+        Run::SwitchTree => review.update(cx, |r, cx| r.switch_tree(cx)),
+        Run::AgentTools => {
+            let review = review.clone();
+            window.defer(cx, move |window, cx| super::agent::Ask::open(review, true, window, cx));
+        }
+        Run::Findings => {
+            let review = review.clone();
+            window.defer(cx, move |window, cx| super::agent::next_finding(review, window, cx));
+        }
+        Run::Gh => crate::gh::offer(review.read(cx).client.clone(), true, window, cx),
+        Run::Claude => crate::claude::offer(review.read(cx).client.clone(), true, window, cx),
+        Run::Stack => {
+            let (review, bobby) = (review.clone(), bobby.clone());
+            window.defer(cx, move |window, cx| open_stack(review, bobby, window, cx));
+        }
+        Run::Home => {
+            bobby.update(cx, |bobby, cx| bobby.go_home(window, cx)).ok();
+        }
+    }
 }
 
 /// Opens a review of just the commits since your last review on GitHub.

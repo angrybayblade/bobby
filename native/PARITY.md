@@ -88,8 +88,8 @@ something this list missed; a line is never reworded to pass.
 - [x] Command palette: other PRs, recent items first, typed PR links
 - [x] Help sheet lists every action with your keys, the ⌘-click rows, and Got it / Customize keys / Take the tour
 - [x] Palette lists every action with its key
-- [ ] Palette offers GitHub's PR lists, and recents with their commit
-- [ ] Palette with nothing typed shows last-run, open reviews, commands and cores; matches are ranked, marked and capped at 80
+- [~] Palette offers GitHub's PR lists, and recents with their commit
+- [x] Palette with nothing typed shows last-run, open reviews, commands and cores; matches are ranked, marked and capped at 80
 - [~] A commit link typed into the palette opens that commit
 - [~] Notes: delete on a code note. Submit: the posted link opens, drafts listed in full, local says what it has
 
