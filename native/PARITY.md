@@ -300,6 +300,6 @@ something this list missed; a line is never reworded to pass.
 - [~] Map: opening the view reads the map again and starts at layer 1, after, fitted
 - [~] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
 - [~] Map: the drawing card's clock ticks each second
-- [ ] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
+- [~] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
 - [ ] The answered notice holds off only when the thread is open and in sight, and counts its time while the app is in front
 

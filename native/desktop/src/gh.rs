@@ -43,7 +43,11 @@ impl GhSetup {
             view.poll(cx);
             view
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("GitHub").w(px(560.)).child(view.clone()));
+        // While it installs it stays: esc and a click outside wait for it.
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let free = view.read(cx).step() != "installing";
+            dialog.title("GitHub").w(px(560.)).overlay_closable(free).keyboard(free).close_button(free).child(view.clone())
+        });
     }
 
     fn step(&self) -> &str {
@@ -70,6 +74,7 @@ impl GhSetup {
                     this.status = status;
                 }
                 cx.notify();
+                cx.refresh_windows();
                 this.poll(cx);
             })
             .ok();
@@ -91,6 +96,7 @@ impl GhSetup {
                     Err(error) => this.status["error"] = json!(error),
                 }
                 cx.notify();
+                cx.refresh_windows();
                 this.poll(cx);
             })
             .ok();

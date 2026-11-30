@@ -46,7 +46,8 @@ pub fn offer(client: Client, force: bool, window: &mut Window, cx: &mut App) {
 }
 
 /// What a review offers a moment after it opens: GitHub's CLI if it isn't set up and you haven't said not to ask,
-/// else Claude Code on the same terms. Waits while another dialog is open, as long as five minutes.
+/// then, once that has closed, Claude Code on the same terms. Waits while another dialog is open, as long as five
+/// minutes.
 pub fn offer_setup(client: Client, window: &mut Window, cx: &mut App) {
     if crate::ui::shot() {
         return;
@@ -63,8 +64,17 @@ pub fn offer_setup(client: Client, window: &mut Window, cx: &mut App) {
             let asked = client.clone();
             let gh = cx.background_spawn(async move { asked.global("gh", None) }).await.unwrap_or_default();
             if gh["ask"].as_bool().unwrap_or(false) {
-                cx.update(|window, cx| crate::gh::GhSetup::open(client, gh, window, cx)).ok();
-                return;
+                let shown = client.clone();
+                cx.update(|window, cx| crate::gh::GhSetup::open(shown, gh, window, cx)).ok();
+                // Claude's turn comes when GitHub's setup has closed, however long that takes.
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(1000)).await;
+                    match cx.update(|window, cx| window.has_active_dialog(cx)) {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(_) => return,
+                    }
+                }
             }
             let asked = client.clone();
             let Ok(status) = cx.background_spawn(async move { asked.global("claude", None) }).await else { return };
@@ -88,7 +98,11 @@ impl ClaudeSetup {
             view.poll(cx);
             view
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.w(px(560.)).child(view.clone()));
+        // While it installs, or checks a code, it stays: esc and a click outside wait for it.
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let free = !matches!(view.read(cx).step(), "installing" | "verifying");
+            dialog.w(px(560.)).overlay_closable(free).keyboard(free).close_button(free).child(view.clone())
+        });
     }
 
     fn step(&self) -> &str {
@@ -113,6 +127,7 @@ impl ClaudeSetup {
                     this.status = status;
                 }
                 cx.notify();
+                cx.refresh_windows();
                 this.poll(cx);
             })
             .ok();
@@ -137,6 +152,7 @@ impl ClaudeSetup {
                     }
                 }
                 cx.notify();
+                cx.refresh_windows();
                 this.poll(cx);
             })
             .ok();
@@ -152,6 +168,7 @@ impl ClaudeSetup {
         self.status["step"] = json!("verifying");
         self.status["error"] = Value::Null;
         cx.notify();
+        cx.refresh_windows();
         self.act("claude/code", json!({ "code": code }), cx);
     }
 }
