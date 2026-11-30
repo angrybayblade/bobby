@@ -10,3 +10,7 @@ license = "MIT"
 [profile.release]
 lto = "thin"
 strip = true
+
+# The code viewer, with two additions of ours: reading and setting where it is scrolled to (diff/state.rs).
+[patch.crates-io]
+gpui-component = { path = "vendor/gpui-component" }
