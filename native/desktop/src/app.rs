@@ -31,13 +31,15 @@ pub struct Bobby {
     turn: usize,
     /// What the next review to open should say first: what a refresh came to.
     pub told: Option<String>,
+    _appearance: Subscription,
 }
 
 impl Bobby {
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let client = Client::new(&launch.server);
         let home = Self::home_view(&client, window, cx);
-        let mut bobby = Self { client, launch, screen: Screen::Home(home), turn: 0, told: None };
+        let _appearance = cx.observe_window_appearance(window, |_, window, cx| crate::theme::follow_system(window, cx));
+        let mut bobby = Self { client, launch, screen: Screen::Home(home), turn: 0, told: None, _appearance };
         if let Some(id) = bobby.launch.review.clone() {
             bobby.open_id(id.clone(), id, window, cx);
         } else if crate::ui::shot() {

@@ -33,6 +33,8 @@ pub struct Look {
     pub prose: Option<SharedString>,
     pub spacing: String,
     forced: Option<String>,
+    /// The settings last applied: what a change of the system's light or dark is applied to again.
+    settings: Value,
 }
 
 impl Global for Look {}
@@ -53,6 +55,12 @@ pub fn install(cx: &mut App) {
     }
     cx.set_global(Look { palette: "github".into(), ..Default::default() });
     look(&Value::Null, None, None, cx);
+}
+
+/// The system went light or dark: the look is applied again, which follows it unless the theme is set to one.
+pub fn follow_system(window: &mut Window, cx: &mut App) {
+    let settings = current(cx).settings;
+    look(&settings, None, Some(window), cx);
 }
 
 fn setting<'a>(settings: &'a Value, key: &str, default: &'a str) -> String {
@@ -113,6 +121,7 @@ pub fn look(settings: &Value, forced: Option<&str>, window: Option<&mut Window>,
     };
     now.palette = palette;
     now.spacing = setting(settings, "spacing", "normal");
+    now.settings = settings.clone();
     cx.set_global(now);
     cx.refresh_windows();
 }
