@@ -509,6 +509,10 @@ pub struct Commits {
     hi: usize,
     /// The commit a first click chose: a second click makes a range with it.
     anchor: Option<usize>,
+    /// The commit the keyboard is on: ↑ ↓ move it, enter chooses it as a click does.
+    cursor: usize,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 /// A range as the crumb says it: `abcd`, or `abcd...ef01`.
@@ -527,8 +531,21 @@ impl Commits {
             return review.update(cx, |_, cx| cx.emit(Changed::Toast("Couldn't read this PR's commits.".into())));
         }
         let (lo, hi) = span.unwrap_or((0, n - 1));
-        let view = cx.new(|_| Self { review, bobby, lo, hi, anchor: None });
-        open("Commits", 680., view, None, window, cx);
+        let (focus, scroll) = (cx.focus_handle(), ScrollHandle::new());
+        scroll.scroll_to_item(lo);
+        let view = cx.new(|_| Self { review, bobby, lo, hi, anchor: None, cursor: lo, focus: focus.clone(), scroll });
+        // Enter is the dialog's own key (it confirms): here it chooses the commit the keyboard is on.
+        let first = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                focus.focus(window, cx);
+            }
+            let chosen = view.clone();
+            dialog.title("Commits").w(px(680.)).child(view.clone()).on_ok(move |_, _, cx| {
+                chosen.update(cx, |this, cx| this.pick(this.cursor, false, cx));
+                false
+            })
+        });
     }
 
     fn pick(&mut self, i: usize, shift: bool, cx: &mut Context<Self>) {
@@ -562,10 +579,27 @@ impl Render for Commits {
         let same = r.span() == Some((self.lo, self.hi));
         let n = r.commits.len();
         let label = format!("Review {}", range_text(&r.commits[self.lo].sha, &r.commits[self.hi].sha));
+        let cursor = self.cursor;
         v_flex()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let by = match event.keystroke.key.as_str() {
+                    "down" => 1,
+                    "up" => -1,
+                    "space" => {
+                        cx.stop_propagation();
+                        return this.pick(this.cursor, event.keystroke.modifiers.shift, cx);
+                    }
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.cursor = (this.cursor as i32 + by).clamp(0, n as i32 - 1) as usize;
+                this.scroll.scroll_to_item(this.cursor);
+                cx.notify();
+            }))
             .gap_3()
             .child(div().text_sm().text_color(l.muted).child("Click a commit to review it alone. Click another to review everything between the two."))
-            .child(v_flex().id("commits").max_h(px(420.)).overflow_y_scrollbar().children(r.commits.iter().enumerate().map(|(i, c)| {
+            .child(v_flex().id("commits").max_h(px(420.)).overflow_y_scroll().track_scroll(&self.scroll).children(r.commits.iter().enumerate().map(|(i, c)| {
                 let on = i >= self.lo && i <= self.hi;
                 h_flex()
                     .id(("commit", i))
@@ -575,10 +609,14 @@ impl Render for Commits {
                     .border_l_2()
                     .border_color(if on { l.signal } else { l.bg })
                     .when(on, |row| row.bg(l.signal_soft))
+                    .when(i == cursor, |row| row.border_1().border_l_2().border_color(l.signal))
                     .hover(|row| row.bg(l.raised))
                     .cursor_pointer()
                     .text_sm()
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.pick(i, event.modifiers().shift, cx)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.cursor = i;
+                        this.pick(i, event.modifiers().shift, cx)
+                    }))
                     .child(div().flex_none().font_family(l.mono.clone()).text_xs().text_color(l.muted).child(c.sha.chars().take(4).collect::<String>()))
                     .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
                     .when(c.merge, |row| row.child(div().flex_none().px_1p5().rounded_full().border_1().border_color(l.line).text_xs().text_color(l.muted).child("merge")))
