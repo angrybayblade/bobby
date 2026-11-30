@@ -1708,6 +1708,10 @@ impl Render for ReviewView {
                 // Esc first takes the keyboard back from the code it was clicked into, to move between pages again.
                 if !this.focus_handle.is_focused(window) && this.focus_handle.contains_focused(window, cx) {
                     this.focus_handle.focus(window, cx);
+                    // And lets go of the lines you'd selected there, in the same press.
+                    if let Some(pane) = this.pane(cx) {
+                        pane.update(cx, |pane, cx| pane.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx)));
+                    }
                     return cx.notify();
                 }
                 if this.review.read(cx).view == "map" {
