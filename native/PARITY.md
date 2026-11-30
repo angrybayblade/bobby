@@ -107,7 +107,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Esc unwinding (closes what's open first; keeps a composer's text as an unfinished draft)
 - [x] Shift-← → outside Diff are the view's own ← →
 - [~] A view's fill, opened folds and camera start afresh each time you come back to it
-- [~] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
+- [x] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
 - [~] A custom key you remove or reset stops working at once
 - [~] Keys editor: an unbindable key keeps recording; Reset all only when something is changed; ⌫ del tab names; the web's action titles
 - [~] Keys in the uses list (↑ ↓ j k enter o), the reference window (o) and the commits dialog (↑ ↓, opening on the selected commit)
