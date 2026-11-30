@@ -163,7 +163,7 @@ something this list missed; a line is never reworded to pass.
 - [~] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
 - [~] The Resolved threads setting (hidden)
 - [~] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
-- [~] Drafts and private notes collapse: one, a file's, the PR's
+- [x] Drafts and private notes collapse: one, a file's, the PR's
 - [~] Private notes float beside the line, with their range; an unfinished one says so (here: under the line, as a card)
 - [~] A save that fails keeps what you typed, and says posting or saving meanwhile
 - [~] Editing a posted comment: ⌘↵ saves, esc cancels; a reply box per thread, and esc in it; the file note's ⌘↵ and esc
@@ -297,7 +297,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Map zooms (native: in steps of about 1.5%); a part opens its code; crumbs, layer meter, slider; ← → enter esc
 - [~] Map's banners (redrawing, failed, stale) and Redraw
 - [x] Map in the view switcher, Ctrl+2, the tour and the help sheet
-- [~] Map: opening the view reads the map again and starts at layer 1, after, fitted
+- [x] Map: opening the view reads the map again and starts at layer 1, after, fitted
 - [~] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
 - [~] Map: the drawing card's clock ticks each second
 - [~] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
