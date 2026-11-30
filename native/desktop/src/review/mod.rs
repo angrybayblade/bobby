@@ -116,6 +116,8 @@ pub struct ReviewView {
     on_page: (String, u32),
     /// Minutes since you last pressed a key or moved on, and the page the drift prompt was last shown on.
     idle: u32,
+    /// The pages you were last on, newest last, as many as four.
+    trail: Vec<String>,
     drifted: String,
     _subscriptions: Vec<Subscription>,
 }
@@ -180,6 +182,13 @@ impl ReviewView {
                     Changed::Focus => {
                         let r = review.read(cx);
                         let (focus, before) = (r.focus.clone(), this.seen.clone());
+                        // The last few pages you were on, newest last: what a welcome back recalls.
+                        if r.get(&focus).is_some() {
+                            this.trail.retain(|pid| *pid != focus);
+                            this.trail.push(focus.clone());
+                            let over = this.trail.len().saturating_sub(4);
+                            this.trail.drain(..over);
+                        }
                         let same_file = r.view == "diff" && r.node_of(&before).map(|n| n.path()) == r.node_of(&focus).map(|n| n.path());
                         // Entering another core: say which, and what to look for in it.
                         let (core, was) = (r.get(&focus).map(|p| p.ci), r.get(&before).map(|p| p.ci));
@@ -260,15 +269,7 @@ impl ReviewView {
         // Count each key you use, so its hint can go once you know it: saved when a count reaches five.
         let counted = review.clone();
         let uses = cx.observe_keystrokes(move |this: &mut Self, event, _, cx| {
-            // Back after a while away: where you were.
-            if this.idle >= 8 {
-                let r = this.review.read(cx);
-                if let Some(placed) = r.get(&r.focus) {
-                    let text = format!("You were on {} · core {}, {}{}", placed.pl.title, placed.ci + 1, r.graph.cores[placed.ci].title, r.state.note.clone().filter(|n| !n.trim().is_empty()).map(|n| format!(" · 📌 {n}")).unwrap_or_default());
-                    this.say("Welcome back".into(), text, 15, cx);
-                }
-            }
-            this.idle = 0;
+            this.touched(cx);
             let Some(id) = event.action.as_deref().and_then(keys::id_of) else { return };
             counted.update(cx, |r, cx| {
                 let n = r.settings.get("hintUses").and_then(|u| u.get(id)).and_then(|n| n.as_u64()).unwrap_or(0) + 1;
@@ -335,28 +336,53 @@ impl ReviewView {
         }));
         let news = dialogs::unseen_news(review.read(cx));
         let seen_view = review.read(cx).view.clone();
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
     }
 
-    /// A minute of reviewing has passed: the break reminder and the rabbit-hole nudge, by their settings.
+    /// A key, a click or a scroll: you're here. After more than eight minutes without one, it says where you were,
+    /// the pages before it, your parked thought, and what to look for in this core.
+    fn touched(&mut self, cx: &mut Context<Self>) {
+        let away = std::mem::take(&mut self.idle) >= 8;
+        if !away {
+            return;
+        }
+        let r = self.review.read(cx);
+        let Some(placed) = r.get(&r.focus) else { return };
+        let core = &r.graph.cores[placed.ci];
+        let mut lines = vec![Line::plain(format!("You were on {} · core {}, {}", placed.pl.title, placed.ci + 1, core.title))];
+        // Pages of a tree you've since switched from are gone.
+        let before: Vec<String> = self.trail.iter().filter(|pid| **pid != r.focus).filter_map(|pid| r.get(pid)).map(|p| p.pl.title.clone()).collect();
+        if !before.is_empty() {
+            lines.push(Line::muted(format!("Before that: {}", before[before.len().saturating_sub(2)..].join(" → "))));
+        }
+        lines.extend(r.state.note.clone().filter(|n| !n.trim().is_empty()).map(|n| Line::plain(format!("📌 {n}"))));
+        lines.extend(core.hook.clone().filter(|h| !h.trim().is_empty()).map(Line::muted));
+        self.say_lines("Welcome back".into(), lines, 15, cx);
+    }
+
+    /// A minute with the window in front has passed: the break reminder and the rabbit-hole nudge, by their settings.
+    /// Only minutes with input in the last two count towards either.
     fn minute(&mut self, cx: &mut Context<Self>) {
-        self.minutes += 1;
+        let active = self.idle < 2;
+        if active {
+            self.minutes += 1;
+        }
         let r = self.review.read(cx);
         let number = |key: &str, default: u32| r.settings.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).map_or(default, |n| n as u32);
         let (timebox, rabbit) = (number("timebox", 0), number("rabbit", 12));
         let (focus, level, done) = (r.focus.clone(), r.level, r.progress().done);
         let title = r.get(&focus).map(|p| p.pl.title.clone());
-        if self.on_page.0 == focus {
+        if self.on_page.0 != focus {
+            self.on_page = (focus.clone(), 0);
+        }
+        if active {
             self.on_page.1 += 1;
-        } else {
-            self.on_page = (focus.clone(), 1);
         }
         self.idle += 1;
         let drift = r.setting("drift", "on") != "off" && self.idle == 2 && level >= 1 && self.drifted != focus;
-        if timebox > 0 && self.minutes - self.break_at >= timebox {
+        if active && timebox > 0 && self.minutes - self.break_at >= timebox {
             self.break_at = self.minutes;
-            let minutes = self.minutes;
-            return self.say(String::new(), format!("{minutes} min in, {done} pages reviewed. A good moment for a break; your place is saved."), 12, cx);
+            return self.say(String::new(), format!("{timebox} min in, {done} pages reviewed. A good moment for a break; your place is saved."), 0, cx);
         }
         // Gone quiet on a page: a thought worth keeping before it goes?
         if drift {
@@ -367,7 +393,7 @@ impl ReviewView {
             }
             return;
         }
-        if let (true, true, Some(title)) = (rabbit > 0 && self.on_page.1 == rabbit, level >= 1, title) {
+        if let (true, true, Some(title)) = (active && rabbit > 0 && self.on_page.1 == rabbit, level >= 1, title) {
             self.say(format!("{rabbit} minutes on {title}"), format!("Still the right place to be? You can flag it ({}) and come back.", keys::cap(&self.review.read(cx).settings, "flag")), 0, cx);
             if let Some(toast) = self.toast.as_mut() {
                 toast.act = Some(("Flag & move on".into(), ToastAct::FlagOn));
@@ -1450,6 +1476,25 @@ impl Render for ReviewView {
             .size_full()
             .key_context("Review")
             .track_focus(&self.focus_handle)
+            // Any click or scroll in the window says you're here, whatever it lands on.
+            .child({
+                let me = cx.weak_entity();
+                canvas(|_, _, _| {}, move |_, _, window, _| {
+                    let (down, wheel) = (me.clone(), me.clone());
+                    window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            down.update(cx, |this, cx| this.touched(cx)).ok();
+                        }
+                    });
+                    window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            wheel.update(cx, |this, cx| this.touched(cx)).ok();
+                        }
+                    });
+                })
+                .absolute()
+                .size_full()
+            })
             .on_action(cx.listener(|this, _: &Next, _, cx| this.walk(1, cx)))
             .on_action(cx.listener(|this, _: &Prev, _, cx| this.walk(-1, cx)))
             .on_action(cx.listener(|this, _: &Left, window, cx| if this.review.read(cx).view == "map" { this.map.update(cx, |m, cx| m.slide(0., window, cx)) } else { this.arrow(-1, 0, cx) }))
