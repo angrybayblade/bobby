@@ -258,6 +258,14 @@ impl ConversationView {
         let (id, saved) = (id.to_string(), input.clone());
         v_flex()
             .gap_1()
+            // Esc cancels the edit, and goes no further.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.editing = None;
+                    cx.notify();
+                }
+            }))
             .child(Textarea::new(&input))
             .child(
                 h_flex()
@@ -423,7 +431,17 @@ impl ConversationView {
         let mut footer = h_flex().gap_2().px_3().py_2().border_t_1().border_color(border).bg(panel).rounded_b_md();
         match self.reply.as_ref().filter(|r| r.0 == first) {
             Some((_, input)) => {
-                footer = footer.items_end().child(div().flex_1().child(Textarea::new(input))).child(
+                footer = footer
+                    .items_end()
+                    // Esc closes the reply box, and goes no further.
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.reply = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(div().flex_1().child(Textarea::new(input))).child(
                     v_flex().gap_1().child(Button::new("reply-send").small().primary().label("Reply").on_click(cx.listener(|this, _, _, cx| this.post_reply(cx)))).child(Button::new("reply-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
                         this.reply = None;
                         cx.notify();
