@@ -107,6 +107,8 @@ pub struct CodePane {
     folds: HashMap<String, bool>,
     /// Files shown whole: their lines at the head commit, fetched when you ask for one.
     whole: HashMap<String, Arc<Vec<String>>>,
+    /// How many more unchanged lines show around each change of a file shown whole: ten more for each `e`.
+    more: usize,
     /// Inside a file's own viewer: its sections needn't each name the file.
     in_file: bool,
     /// A posted comment of yours being edited.
@@ -363,7 +365,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), in_file: false, editing: None, edit_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, in_file: false, editing: None, edit_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -463,6 +465,10 @@ impl CodePane {
     /// Shows a file whole (its hunks in place, the code between them folded), or goes back to its hunks alone.
     fn toggle_whole(&mut self, path: String, cx: &mut Context<Self>) {
         if self.whole.remove(&path).is_some() {
+            if self.whole.is_empty() {
+                self.more = 0;
+                self.diff.update(cx, |diff, cx| diff.set_context_lines(Some(3), cx));
+            }
             let pids = self.pids.clone();
             return self.set_pages(pids, cx);
         }
@@ -852,7 +858,8 @@ impl CodePane {
         }
     }
 
-    /// `e`: the page's file whole, or back to its changed lines.
+    /// `e`: opens what's folded; then ten more lines around every change of the page's file, each time. The rest of
+    /// the file stays folded between them, a click away (its header's button goes back to the changed lines).
     pub fn expand(&mut self, pid: &str, cx: &mut Context<Self>) {
         // Open what's folded first; more context after.
         if self.unfold(pid, cx) {
@@ -862,7 +869,17 @@ impl CodePane {
         let path = review.node_of(pid).map(|n| n.path().to_string());
         let can = review.caps.files && path.as_ref().is_some_and(|p| review.graph.files.iter().find(|f| &f.path == p).is_none_or(|f| f.status != "deleted" && !f.binary));
         if let (true, Some(path)) = (can, path) {
-            self.toggle_whole(path, cx);
+            let shown = self.whole.contains_key(&path);
+            self.more = if shown { self.more + 10 } else { self.more.max(10) };
+            let lines = 3 + self.more;
+            self.diff.update(cx, |diff, cx| diff.set_context_lines(Some(lines), cx));
+            if shown {
+                // The viewer lays its rows out again only for new files: hand it the same ones.
+                let pids = self.pids.clone();
+                self.set_pages(pids, cx);
+            } else {
+                self.toggle_whole(path, cx);
+            }
         }
     }
 
