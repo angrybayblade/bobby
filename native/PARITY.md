@@ -196,10 +196,10 @@ something this list missed; a line is never reworded to pass.
 - [x] Double-click a viewer's header for details
 - [x] Details has the file's header: path, band, +/−, Mark viewed, layout, comments, note, back to all files
 - [x] Details' rails list what every section in view relies on and affects, across cores, and follow your reading
-- [~] At the core level the camera centres the file on each move
+- [x] At the core level the camera centres the file on each move
 - [x] While you are in a file, unrelated viewers show only their title bar; related means reached from the sections in view
 - [x] The Diff edges setting (focused only)
-- [~] Shift-← → step back a file, to the section you were reading; nothing when the trail is empty
+- [x] Shift-← → step back a file, to the section you were reading; nothing when the trail is empty
 - [x] The canvas opens with no file engaged
 - [x] A section already in view is not scrolled again; a revisited one opens where you left it
 - [~] Hover text on faint edges; a renamed file's old path
