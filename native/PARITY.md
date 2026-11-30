@@ -110,7 +110,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Shift-↑ ↓ as ↑ ↓ (treeUp, treeDown); an unbound shift of a named key falls back to the plain key
 - [~] A custom key you remove or reset stops working at once
 - [~] Keys editor: an unbindable key keeps recording; Reset all only when something is changed; ⌫ del tab names; the web's action titles
-- [ ] Keys in the uses list (↑ ↓ j k enter o), the reference window (o) and the commits dialog (↑ ↓, opening on the selected commit)
+- [~] Keys in the uses list (↑ ↓ j k enter o), the reference window (o) and the commits dialog (↑ ↓, opening on the selected commit)
 
 ## Code page (§5)
 - [x] Sections per page with title, stat, reviewed box
@@ -138,7 +138,7 @@ something this list missed; a line is never reworded to pass.
 - [~] High-risk badge on a page and dot on a section
 - [x] The end-of-walk page: all reviewed, what is left, what you flagged
 - [~] ⌘-click on a removed line says why it can't be inspected; a failed lookup falls back to the graph's definitions
-- [ ] Reference window: more lines above and below, coloured, ⌘-click inside, o; Show in diff switches view and selects the line
+- [~] Reference window: more lines above and below, coloured, ⌘-click inside, o; Show in diff switches view and selects the line
 - [~] Esc clears a line selection before zooming out
 
 ## Comments (§6)

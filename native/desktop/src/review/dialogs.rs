@@ -962,11 +962,28 @@ pub fn open_welcome_back(review: Entity<Review>, window: &mut Window, cx: &mut A
 /// ⌘-click on a name: where it's declared, its type, and its code. With `uses`, ⌘⇧-click: everywhere it's used.
 pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word: String, uses: bool, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
-        let mut view = Inspector { review, trail: Vec::new(), only: 0 };
+        let mut view = Inspector { review, trail: Vec::new(), only: 0, sel: None, focus: cx.focus_handle(), scroll: ScrollHandle::new(), reveal: Default::default(), rows: Default::default() };
         view.look(Looked { path, line, col, word, uses, answer: None, code: Vec::new(), from: 1 }, cx);
         view
     });
-    window.open_dialog(cx, move |dialog, _, _| dialog.w(px(900.)).child(view.clone()));
+    // Enter is the dialog's own key (it confirms): here it opens the use the keyboard is on, if there is one.
+    let (first, focus) = (Cell::new(true), view.read(cx).focus.clone());
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first.replace(false) {
+            focus.focus(window, cx);
+        }
+        let chosen = view.clone();
+        dialog.w(px(900.)).child(view.clone()).on_ok(move |_, window, cx| {
+            let inspector = chosen.read(cx);
+            let (review, at) = (inspector.review.clone(), inspector.sel.and_then(|i| inspector.rows.borrow().get(i).cloned()));
+            if let Some((path, line, shown)) = at {
+                window.close_dialog(cx);
+                go_use(review, path, line, shown, window, cx);
+                return false;
+            }
+            true
+        })
+    });
 }
 
 /// One thing looked up in the inspector: a name where it was clicked, and what the server said of it.
@@ -989,6 +1006,23 @@ pub struct Inspector {
     trail: Vec<Looked>,
     /// Which uses are listed: all, or one group (1 in the diff, 2 in the PR's files, 3 elsewhere).
     only: usize,
+    /// The use the keyboard is on, among those listed: ↑ ↓ (or j k) move it, enter opens it, o shows it in the diff.
+    sel: Option<usize>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// Set by a key that moved the selection: the next paint scrolls it into sight.
+    reveal: std::rc::Rc<Cell<bool>>,
+    /// The uses as listed: file, line, and whether the review shows that line.
+    rows: std::rc::Rc<std::cell::RefCell<Vec<(String, u32, bool)>>>,
+}
+
+/// Opens a use: in the review, at its line; elsewhere, its code in a window of its own.
+fn go_use(review: Entity<Review>, path: String, line: u32, shown: bool, window: &mut Window, cx: &mut App) {
+    if shown {
+        review.update(cx, |r, cx| r.go_to_line(&path, Some(line), 2, cx))
+    } else {
+        window.defer(cx, move |window, cx| open_ref(review, path, false, line, line, window, cx));
+    }
 }
 
 impl Inspector {
@@ -1002,6 +1036,7 @@ impl Inspector {
         let (uses, at) = (entry.uses, self.trail.len());
         self.trail.push(entry);
         self.only = 0;
+        self.sel = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (c, i) = (client.clone(), id.clone());
@@ -1057,7 +1092,40 @@ impl Render for Inspector {
                     cx.notify();
                 })))
         }));
-        let mut body = v_flex().id("inspect").max_h(px(600.)).overflow_y_scrollbar().gap_3().child(crumbs);
+        let rows = self.rows.clone();
+        rows.borrow_mut().clear();
+        let mut body = v_flex()
+            .id("inspect")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let n = this.rows.borrow().len();
+                if n == 0 {
+                    return;
+                }
+                let by: i32 = match event.keystroke.key.as_str() {
+                    "down" | "j" => 1,
+                    "up" | "k" => -1,
+                    "o" => {
+                        let at = this.sel.and_then(|i| this.rows.borrow().get(i).cloned());
+                        if let Some((path, line, true)) = at {
+                            cx.stop_propagation();
+                            window.close_dialog(cx);
+                            this.review.update(cx, |r, cx| r.go_to_line(&path, Some(line), 2, cx));
+                        }
+                        return;
+                    }
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.sel = Some(this.sel.map_or(0, |i| (i as i32 + by).clamp(0, n as i32 - 1) as usize));
+                this.reveal.set(true);
+                cx.notify();
+            }))
+            .max_h(px(600.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .gap_3()
+            .child(crumbs);
         let answer = match &entry.answer {
             None => return body.child(muted("looking…".into())).into_any_element(),
             Some(Err(error)) => return body.child(div().text_sm().text_color(l.risk).child(format!("Couldn't look it up: {error}"))).into_any_element(),
@@ -1108,6 +1176,7 @@ impl Render for Inspector {
                 div().id(("only", g)).px_2().py_0p5().rounded_full().border_1().border_color(if only == g { l.signal } else { l.line }).text_xs().text_color(if n == 0 { l.faint } else if only == g { l.text } else { l.muted }).when(n > 0, |c| c.cursor_pointer()).child(format!("{name} {n}")).on_click(cx.listener(move |this, _, _, cx| {
                     if n > 0 {
                         this.only = g;
+                        this.sel = None;
                         cx.notify();
                     }
                 }))
@@ -1128,6 +1197,9 @@ impl Render for Inspector {
                     )));
                 }
                 let (model, go, shown) = (self.review.clone(), path.clone(), review.pid_at(&path, Some(line)).is_some());
+                rows.borrow_mut().push((path.clone(), line, shown));
+                let on = self.sel == Some(i);
+                let (scroll, reveal) = (self.scroll.clone(), self.reveal.clone());
                 let row = h_flex()
                     .id(("use", i))
                     .gap_3()
@@ -1137,15 +1209,33 @@ impl Render for Inspector {
                     .text_xs()
                     .cursor_pointer()
                     .hover(|row| row.bg(l.raised))
+                    .when(on, |row| {
+                        // The one the keyboard is on: marked, and brought into sight when a key moved it there.
+                        row.bg(l.signal_soft).relative().child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    if reveal.replace(false) {
+                                        let (view, mut offset) = (scroll.bounds(), scroll.offset());
+                                        if bounds.top() < view.top() {
+                                            offset.y += view.top() - bounds.top() + px(8.);
+                                        } else if bounds.bottom() > view.bottom() {
+                                            offset.y -= bounds.bottom() - view.bottom() + px(8.);
+                                        } else {
+                                            return;
+                                        }
+                                        scroll.set_offset(offset);
+                                        window.refresh();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                    })
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
-                        // In the review: to the line. Elsewhere: its code, in a window of its own.
-                        if shown {
-                            model.update(cx, |r, cx| r.go_to_line(&go, Some(line), 2, cx))
-                        } else {
-                            let (model, go) = (model.clone(), go.clone());
-                            window.defer(cx, move |window, cx| open_ref(model, go, false, line, line, window, cx));
-                        }
+                        go_use(model.clone(), go.clone(), line, shown, window, cx);
                     })
                     .child(div().w(px(44.)).flex_none().text_right().text_color(l.faint).child(line.to_string()))
                     .child(div().flex_1().min_w_0().truncate().child(code))
@@ -1155,7 +1245,7 @@ impl Render for Inspector {
                 }
             }
             cards.extend(card.map(|c| c.2));
-            body = body.children(cards);
+            body = body.children(cards).child(div().text_xs().text_color(l.faint).child("↑ ↓ to move · enter to open · o to show it in the diff · esc to close"));
             let listed = count(only).min(200);
             if count(only) > listed {
                 body = body.child(muted(format!("and {} more", count(only) - listed)));
@@ -1856,16 +1946,52 @@ pub fn open_ref(review: Entity<Review>, path: String, base: bool, from: u32, to:
                 where_.push_str(if base { " · removed lines highlighted" } else { " · added lines highlighted" });
             }
             let (review, path) = (review.clone(), path.clone());
-            window.open_dialog(cx, move |dialog, _, cx| {
+            // How far it shows: 8 lines either side to begin with, 20 more a click.
+            let total = lines.as_ref().map_or(0, |all| all.len() as u32);
+            let shown = std::rc::Rc::new(Cell::new((from.saturating_sub(8).max(1), (to + 8).min(total))));
+            let (first_time, focus) = (Cell::new(true), cx.focus_handle());
+            window.open_dialog(cx, move |dialog, window, cx| {
+                if first_time.replace(false) {
+                    focus.focus(window, cx);
+                }
                 let l = crate::ui::look(cx);
-                let mut body = v_flex().gap_2().child(div().text_xs().text_color(l.muted).child(where_.clone()));
+                let in_diff = pid.clone().map(|_| {
+                    let (review, path) = (review.clone(), path.clone());
+                    move |window: &mut Window, cx: &mut App| {
+                        window.close_dialog(cx);
+                        review.update(cx, |r, cx| {
+                            if r.settings["view"] != "diff" {
+                                r.set_view("diff", cx);
+                            }
+                            r.go_to_line(&path, Some(from), 2, cx)
+                        });
+                    }
+                });
+                let by_key = in_diff.clone();
+                let mut body = v_flex()
+                    .track_focus(&focus)
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if let ("o", Some(go)) = (event.keystroke.key.as_str(), &by_key) {
+                            cx.stop_propagation();
+                            go(window, cx);
+                        }
+                    })
+                    .gap_2()
+                    .child(div().text_xs().text_color(l.muted).child(where_.clone()));
                 body = match &lines {
                     None => body.child(div().text_sm().text_color(l.muted).child("This code can't be read here.")),
                     Some(all) => {
-                        let first = from.saturating_sub(8).max(1);
-                        let last = (to + 8).min(all.len() as u32).min(from + 300);
+                        let (first, last) = shown.get();
+                        let more = |id: &'static str, text: String, up: bool| {
+                            let shown = shown.clone();
+                            div().id(id).px_2().py_0p5().text_color(l.muted).cursor_pointer().hover(|row| row.text_color(l.text)).child(text).on_click(move |_, window, _| {
+                                let (first, last) = shown.get();
+                                shown.set(if up { (first.saturating_sub(20).max(1), last) } else { (first, (last + 20).min(total)) });
+                                window.refresh();
+                            })
+                        };
                         body.child(
-                            v_flex().id("ref-code").max_h(px(460.)).overflow_y_scrollbar().rounded_md().border_1().border_color(l.line).bg(l.raised).font_family(l.mono.clone()).text_xs().py_1().children((first..=last).filter_map(|k| {
+                            v_flex().id("ref-code").max_h(px(460.)).overflow_y_scrollbar().rounded_md().border_1().border_color(l.line).bg(l.raised).font_family(l.mono.clone()).text_xs().py_1().when(first > 1, |code| code.child(more("ref-up", format!("⋯ {} lines above", first - 1), true))).children((first..=last).filter_map(|k| {
                                 let text = all.get(k as usize - 1)?.clone();
                                 let (at, chg) = (k >= from && k <= to, changed.contains(&k));
                                 Some(
@@ -1877,21 +2003,16 @@ pub fn open_ref(review: Entity<Review>, path: String, base: bool, from: u32, to:
                                         .child(div().w(px(10.)).flex_none().text_color(if base { l.risk } else { l.ok }).child(if chg { mark } else { "" }))
                                         .child(div().flex_1().min_w_0().whitespace_nowrap().child(if text.is_empty() { " ".to_string() } else { text })),
                                 )
-                            })),
+                            }))
+                            .when(last < total, |code| code.child(more("ref-down", format!("⋯ {} lines below", total - last), false))),
                         )
                     }
                 };
                 let actions = h_flex()
                     .gap_2()
-                    .children(pid.clone().map(|pid| {
-                        let review = review.clone();
-                        Button::new("ref-diff").small().outline().label("Show in diff").on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            review.update(cx, |r, cx| r.set_focus(&pid, Some(2), cx));
-                        })
-                    }))
+                    .children(in_diff.map(|go| Button::new("ref-diff").small().outline().label("Show in diff").tooltip("Show it in the diff (o)").on_click(move |_, window, cx| go(window, cx))))
                     .children(github.clone().map(|url| Button::new("ref-github").small().ghost().label("GitHub ↗").on_click(move |_, _, cx| crate::ui::open_url(&url, cx))));
-                let _ = &path;
+                let actions = actions.child(div().flex_1()).child(div().text_xs().text_color(l.faint).child(if pid.is_some() { "o to show it in the diff · esc to close" } else { "esc to close" }));
                 dialog.title(h_flex().gap_2().child(div().font_family(l.mono.clone()).child(name.clone())).child(div().px_1p5().rounded_full().border_1().border_color(l.line).text_xs().text_color(l.muted).child(if base { "before" } else { "code" }))).w(px(760.)).child(body.child(actions))
             });
         })
