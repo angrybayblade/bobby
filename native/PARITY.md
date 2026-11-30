@@ -232,7 +232,7 @@ something this list missed; a line is never reworded to pass.
 - [x] At a core or a page the canvas keeps the whole map: the PR card, the concerns, the open concern's cores, Low-signal
 - [x] Arrows follow the drawn tree (parent, child, same depth, else the nearest card); ← with nothing back zooms out
 - [x] At the overview ↑ ↓ move between concerns, → opens one
-- [~] A click on the card you are on zooms in a level; a drag that ends on a card is not a click
+- [x] A click on the card you are on zooms in a level; a drag that ends on a card is not a click
 - [~] At the core level the focused card carries its code on the canvas (here: in a pane under the canvas)
 - [x] The overview groups cores into concerns by module, the largest first
 - [~] The camera you set comes back after a page
