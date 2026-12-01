@@ -429,7 +429,7 @@ impl ConversationView {
                     .py_2()
                     .border_t_1()
                     .border_color(border)
-                    .child(h_flex().gap_2().text_sm().child(self.avatar(&c.author.login, &c.author.avatar, 20., cx)).child(div().font_weight(FontWeight::SEMIBOLD).child(c.author.login.clone())).child(div().text_xs().text_color(muted).child(ago(&c.created_at))).child(div().flex_1()).children(self.own_actions("review", &c.id, &c.author.login, &c.body, cx)))
+                    .child(h_flex().gap_2().text_sm().child(self.avatar(&c.author.login, &c.author.avatar, 20., cx)).child(div().font_weight(FontWeight::SEMIBOLD).child(c.author.login.clone())).child(div().text_xs().text_color(muted).child(ago(&c.created_at))).child(div().flex_1()).children(self.own_actions("review", &c.id, &c.author.login, &c.body, cx)).children(out(format!("out:{}", c.id), &c.url, muted)))
                     .child({
                         // A suggestion reads as the change it asks for, when its lines are in the diff.
                         let shown = match (thread.side != "LEFT", thread.line) {
@@ -645,7 +645,8 @@ impl ConversationView {
                     .child(event("⎔", muted, format!("{} added {} commit{} {}", who.join(", "), commits.len(), if commits.len() == 1 { "" } else { "s" }, ago(&commits[commits.len() - 1].created_at))))
                     .children(commits.iter().map(|c| {
                         let sha = c.sha.clone().unwrap_or_default();
-                        h_flex().pl(px(32.)).gap_2().text_sm().child(div().flex_1().min_w_0().truncate().child(c.subject.clone().unwrap_or_default())).child(div().flex_none().font_family(mono.clone()).text_xs().text_color(muted).child(sha[..sha.len().min(7)].to_string()))
+                        let url = c.url.clone();
+                        h_flex().id(SharedString::from(format!("commit:{sha}"))).pl(px(32.)).gap_2().text_sm().when(!url.is_empty(), |row| row.cursor_pointer().hover(|row| row.text_color(accent)).on_click(move |_, _, cx| crate::ui::open_url(&url, cx))).child(div().flex_1().min_w_0().truncate().child(c.subject.clone().unwrap_or_default())).child(div().flex_none().font_family(mono.clone()).text_xs().text_color(muted).child(sha[..sha.len().min(7)].to_string()))
                     }))
                     .into_any_element()
             }
@@ -663,7 +664,7 @@ impl ConversationView {
                             .rounded_md()
                             .border_1()
                             .border_color(border)
-                            .child(h_flex().gap_1p5().px_3().py_2().bg(panel).rounded_t_md().border_b_1().border_color(border).text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(item.author.login.clone())).child(div().text_color(muted).child(format!("commented {}", ago(&item.created_at)))).child(div().flex_1()).children(actions))
+                            .child(h_flex().gap_1p5().px_3().py_2().bg(panel).rounded_t_md().border_b_1().border_color(border).text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(item.author.login.clone())).child(div().text_color(muted).child(format!("commented {}", ago(&item.created_at)))).child(div().flex_1()).children(actions).children(out(format!("out:{}", item.id), &item.url, muted)))
                             .child(v_flex().gap_2().px_3().py_2().child(text).child(self.reactions(&item.id, &item.node, &item.reactions, cx))),
                     )
                     .into_any_element()
@@ -676,7 +677,7 @@ impl ConversationView {
                     "DISMISSED" => ("◌", muted, "reviewed (dismissed)"),
                     _ => ("◉", muted, "reviewed"),
                 };
-                event(glyph, colour, format!("{} {verb} {}", item.author.login, ago(&item.created_at))).into_any_element()
+                event(glyph, colour, format!("{} {verb} {}", item.author.login, ago(&item.created_at))).children(out(format!("out:{}", item.id), &item.url, muted)).into_any_element()
             }
             Row::ReviewBody(i) => {
                 let item = &data.timeline[i];
@@ -765,6 +766,12 @@ enum Row {
     Composer,
     StatusTitle,
     Status,
+}
+
+/// The way out to GitHub from a comment or a review: a small arrow; nothing without an address.
+fn out(id: String, url: &str, colour: Hsla) -> Option<Stateful<Div>> {
+    let url = url.to_string();
+    (!url.is_empty()).then(|| div().id(SharedString::from(id)).flex_none().px_1().cursor_pointer().text_color(colour).child("↗").on_click(move |_, _, cx| crate::ui::open_url(&url, cx)))
 }
 
 /// The thread's items, in order: what the list counts.
