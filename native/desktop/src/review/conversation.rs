@@ -69,8 +69,15 @@ impl ConversationView {
 
     /// j and k: to the next or previous item of the thread, its top at the top.
     pub fn step(&mut self, by: i32, cx: &mut Context<Self>) {
-        let last = self.list.item_count().saturating_sub(1);
-        self.item = (self.item as i32 + by).clamp(0, last as i32) as usize;
+        // The description, each comment and review, and the comment box are the stops; the next one down from the
+        // top of where you've scrolled to, or the one before the one you're in.
+        let stops: Vec<usize> = self.rows.iter().enumerate().filter(|(_, row)| matches!(row, Row::Description | Row::Comment(_) | Row::Verdict(_) | Row::Pending | Row::Composer)).map(|(i, _)| i).collect();
+        if stops.is_empty() {
+            return;
+        }
+        let top = self.list.logical_scroll_top().item_ix;
+        let below = stops.iter().position(|row| *row > top).unwrap_or(stops.len()) as i32;
+        self.item = stops[(if by > 0 { below } else { below - 2 }).clamp(0, stops.len() as i32 - 1) as usize];
         self.list.scroll_to(ListOffset { item_ix: self.item, offset_in_item: px(0.) });
         cx.notify();
     }
