@@ -1190,8 +1190,8 @@ pub fn open_welcome_back(review: Entity<Review>, window: &mut Window, cx: &mut A
 /// ⌘-click on a name: where it's declared, its type, and its code. With `uses`, ⌘⇧-click: everywhere it's used.
 pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word: String, uses: bool, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
-        let mut view = Inspector { review, trail: Vec::new(), only: 0, sel: None, focus: cx.focus_handle(), scroll: ScrollHandle::new(), reveal: Default::default(), rows: Default::default() };
-        view.look(Looked { path, line, col, word, uses, answer: None, code: Vec::new(), from: 1 }, cx);
+        let mut view = Inspector { review, trail: Vec::new(), only: 0, sel: None, focus: cx.focus_handle(), scroll: ScrollHandle::new(), reveal: Default::default(), rows: Default::default(), held: Default::default() };
+        view.look(Looked { path, line, col, word, uses, answer: None, code: Vec::new(), from: 1, styles: None }, cx);
         view
     });
     // Enter is the dialog's own key (it confirms): here it opens the use the keyboard is on, if there is one.
@@ -1200,7 +1200,19 @@ pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word
         if first.replace(false) {
             focus.focus(window, cx);
         }
-        let chosen = view.clone();
+        let (chosen, stepped) = (view.clone(), view.clone());
+        // Esc steps back along the trail; from its start it closes the window, as the ✕ and a click outside always do.
+        let dialog = dialog.on_cancel(move |event, _, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) || stepped.read(cx).trail.len() < 2 {
+                return true;
+            }
+            stepped.update(cx, |this, cx| {
+                this.trail.pop();
+                (this.only, this.sel) = (0, None);
+                cx.notify();
+            });
+            false
+        });
         dialog.w(px(900.)).child(view.clone()).on_ok(move |_, window, cx| {
             let inspector = chosen.read(cx);
             let (review, at) = (inspector.review.clone(), inspector.sel.and_then(|i| inspector.rows.borrow().get(i).cloned()));
@@ -1226,6 +1238,43 @@ struct Looked {
     /// The declaration's lines, and the line the first is.
     code: Vec<String>,
     from: usize,
+    /// The code's colours, line by line: worked out once, when it's first drawn.
+    styles: Option<Vec<Vec<(std::ops::Range<usize>, HighlightStyle)>>>,
+}
+
+/// A piece of code's colours, split by line: each line's own byte ranges.
+fn colours(code: &[String], lang: &str, cx: &App) -> Vec<Vec<(std::ops::Range<usize>, HighlightStyle)>> {
+    let text = code.join("\n");
+    let mut highlighter = gpui_kit::component::highlighter::SyntaxHighlighter::new(lang);
+    highlighter.update(None, &gpui_kit::component::Rope::from_str(&text), None);
+    let all = highlighter.styles(&(0..text.len()), &*cx.theme().highlight_theme);
+    let mut start = 0;
+    code.iter()
+        .map(|line| {
+            let (from, to) = (start, start + line.len());
+            start = to + 1;
+            all.iter().filter(|(r, _)| r.start < to && r.end > from).map(|(r, style)| (r.start.max(from) - from..r.end.min(to) - from, *style)).filter(|(r, _)| line.is_char_boundary(r.start) && line.is_char_boundary(r.end)).collect()
+        })
+        .collect()
+}
+
+/// The names in a line of code: where each starts and ends.
+fn names(line: &str) -> Vec<std::ops::Range<usize>> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let (mut out, mut at) = (Vec::new(), None);
+    for (i, c) in line.char_indices() {
+        match (is_word(c), at) {
+            (true, None) => at = Some(i),
+            (false, Some(start)) => {
+                out.push(start..i);
+                at = None;
+            }
+            _ => {}
+        }
+    }
+    out.extend(at.map(|start| start..line.len()));
+    out.retain(|r| !line[r.clone()].starts_with(|c: char| c.is_ascii_digit()));
+    out
 }
 
 /// The inspector: a trail of the names you've looked up, the last one shown.
@@ -1242,6 +1291,8 @@ pub struct Inspector {
     reveal: std::rc::Rc<Cell<bool>>,
     /// The uses as listed: file, line, and whether the review shows that line.
     rows: std::rc::Rc<std::cell::RefCell<Vec<(String, u32, bool)>>>,
+    /// What was held as the button last went down on the code: the click itself doesn't say.
+    held: std::rc::Rc<Cell<Modifiers>>,
 }
 
 /// Opens a use: in the review, at its line; elsewhere, its code in a window of its own.
@@ -1305,6 +1356,12 @@ impl Inspector {
 impl Render for Inspector {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = crate::ui::look(cx);
+        if let Some(entry) = self.trail.last_mut().filter(|e| e.styles.is_none() && !e.code.is_empty()) {
+            let lang = entry.answer.as_ref().and_then(|a| a.as_ref().ok()).and_then(|a| a["to"]["path"].as_str()).and_then(|p| p.rsplit('.').next()).unwrap_or("").to_string();
+            let shown = entry.code.len().min(300);
+            entry.styles = Some(colours(&entry.code[..shown], &lang, cx));
+        }
+        let me = cx.entity().downgrade();
         let review = self.review.read(cx);
         let Some(entry) = self.trail.last() else { return div().into_any_element() };
         let muted = |t: String| div().text_sm().text_color(l.muted).child(t);
@@ -1497,22 +1554,28 @@ impl Render for Inspector {
             }
             if !entry.code.is_empty() {
                 let shown = entry.code.len().min(300);
-                let lang = to.and_then(|t| t["path"].as_str()).and_then(|p| p.rsplit('.').next()).unwrap_or("").to_string();
-                let numbers = (entry.from..entry.from + shown).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
-                body = body.child(
+                let file = to.and_then(|t| t["path"].as_str()).unwrap_or("").to_string();
+                let from = entry.from;
+                let held = self.held.clone();
+                // Each line its own text: coloured, and its names take a ⌘-click, which looks them up in turn.
+                let lines = entry.code[..shown].iter().enumerate().map(|(i, line)| {
+                    let styles = entry.styles.as_ref().and_then(|s| s.get(i)).cloned().unwrap_or_default();
+                    let (ranges, text, me, file) = (names(line), line.clone(), me.clone(), file.clone());
+                    let spots = ranges.clone();
+                    let (held, down) = (held.clone(), held.clone());
                     h_flex()
                         .items_start()
                         .gap_3()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(l.line)
-                        .bg(l.raised)
-                        .font_family(l.mono.clone())
-                        .text_xs()
-                        .child(div().flex_none().text_right().text_color(l.faint).whitespace_nowrap().child(gpui_kit::component::text::TextView::markdown("numbers", format!("```\n{numbers}\n```"))))
-                        .child(div().flex_1().min_w_0().child(gpui_kit::component::text::TextView::markdown("code", format!("```{lang}\n{}\n```", entry.code[..shown].join("\n"))).selectable(true))),
-                );
+                        .child(div().w(px(36.)).flex_none().text_right().text_color(l.faint).child((from + i).to_string()))
+                        .child(div().flex_none().whitespace_nowrap().on_mouse_down(MouseButton::Left, move |event, _, _| down.set(event.modifiers)).child(InteractiveText::new(("code", i), StyledText::new(line.clone()).with_highlights(styles)).on_click(ranges, move |at, _, cx| {
+                            let held = held.get();
+                            let Some(range) = spots.get(at).filter(|_| held.platform && !file.is_empty()) else { return };
+                            let col = text[..range.start].encode_utf16().count();
+                            let entry = Looked { path: file.clone(), line: (from + i) as u32, col, word: text[range.clone()].to_string(), uses: held.shift, answer: None, code: Vec::new(), from: 1, styles: None };
+                            me.update(cx, |this, cx| this.look(entry, cx)).ok();
+                        })))
+                });
+                body = body.child(v_flex().id("declared").overflow_x_scroll().p_3().rounded_md().border_1().border_color(l.line).bg(l.raised).font_family(l.mono.clone()).text_xs().children(lines));
                 if entry.code.len() > shown {
                     body = body.child(muted(format!("⋯ {} more lines", entry.code.len() - shown)));
                 }
