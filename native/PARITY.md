@@ -217,7 +217,7 @@ something this list missed; a line is never reworded to pass.
 - [x] j / k step between items
 - [x] Refreshes every 30 s
 - [~] The comment box clears once posted; a failed reply keeps its text and says why; a draft per thread
-- [~] ↑ ↓ and j k step over the description, comments, reviews and the box, from where you have scrolled
+- [x] ↑ ↓ and j k step over the description, comments, reviews and the box, from where you have scrolled
 - [~] Links out to GitHub: the PR, each comment and review, commits, each check's details
 - [x] The other checks, folded, and each check's duration
 - [~] Outdated threads' "Open in Conversation" opens and centres that thread
