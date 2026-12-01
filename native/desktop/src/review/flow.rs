@@ -31,7 +31,6 @@ pub struct FlowView {
     filled: bool,
     /// The camera before a page's details, and whether you had set it; the level last seen.
     before_page: Option<((f32, f32, f32), bool)>,
-    was_mine: bool,
     last_level: u8,
 }
 
@@ -90,6 +89,7 @@ impl FlowView {
                 this.page.update(cx, |page, cx| page.set_pages(vec![focus], cx));
             }
             // The camera frames what's shown again, unless you've moved it and nothing has changed since.
+            let had = this.mine;
             if matches!(change, Changed::Focus | Changed::Graph | Changed::Level) {
                 this.mine = false;
             }
@@ -97,7 +97,7 @@ impl FlowView {
             if matches!(change, Changed::Level) {
                 let level = review.read(cx).level;
                 match (std::mem::replace(&mut this.last_level, level), level) {
-                    (1, 2) => this.before_page = Some((this.camera, this.was_mine)),
+                    (1, 2) => this.before_page = Some((this.camera, had)),
                     (2, 1) => {
                         if let Some((camera, true)) = this.before_page.take() {
                             (this.camera, this.mine) = (camera, true);
@@ -106,13 +106,12 @@ impl FlowView {
                     _ => this.before_page = None,
                 }
             }
-            this.was_mine = this.mine;
             if matches!(change, Changed::Level) && review.read(cx).level != 1 {
                 this.filled = false;
             }
             cx.notify();
         });
-        Self { review, page, expanded: Default::default(), camera: (0., 0., 1.), mine: false, stage: None, drag: None, filled: false, before_page: None, was_mine: false, last_level: 1, _subscription: subscription }
+        Self { review, page, expanded: Default::default(), camera: (0., 0., 1.), mine: false, stage: None, drag: None, filled: false, before_page: None, last_level: 1, _subscription: subscription }
     }
 
     /// The arrows: along the tree first (→ ← on its edges, ↑ ↓ down a column); ← with nothing back goes out a level;
