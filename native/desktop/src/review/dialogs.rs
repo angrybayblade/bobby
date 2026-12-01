@@ -1190,7 +1190,7 @@ pub fn open_welcome_back(review: Entity<Review>, window: &mut Window, cx: &mut A
 /// ⌘-click on a name: where it's declared, its type, and its code. With `uses`, ⌘⇧-click: everywhere it's used.
 pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word: String, uses: bool, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
-        let mut view = Inspector { review, trail: Vec::new(), only: 0, sel: None, focus: cx.focus_handle(), scroll: ScrollHandle::new(), reveal: Default::default(), rows: Default::default(), held: Default::default() };
+        let mut view = Inspector { review, trail: Vec::new(), only: 0, sel: None, focus: cx.focus_handle(), scroll: ScrollHandle::new(), reveal: Default::default(), rows: Default::default(), held: Default::default(), kind: None, open: None, files: Default::default(), spans: Default::default() };
         view.look(Looked { path, line, col, word, uses, answer: None, code: Vec::new(), from: 1, styles: None }, cx);
         view
     });
@@ -1216,9 +1216,9 @@ pub fn inspect(review: Entity<Review>, path: String, line: u32, col: usize, word
         dialog.w(px(900.)).child(view.clone()).on_ok(move |_, window, cx| {
             let inspector = chosen.read(cx);
             let (review, at) = (inspector.review.clone(), inspector.sel.and_then(|i| inspector.rows.borrow().get(i).cloned()));
-            if let Some((path, line, shown)) = at {
-                window.close_dialog(cx);
-                go_use(review, path, line, shown, window, cx);
+            let _ = (review, &window);
+            if let Some((path, line, _)) = at {
+                chosen.update(cx, |this, cx| this.toggle(path, line, cx));
                 return false;
             }
             true
@@ -1293,16 +1293,37 @@ pub struct Inspector {
     rows: std::rc::Rc<std::cell::RefCell<Vec<(String, u32, bool)>>>,
     /// What was held as the button last went down on the code: the click itself doesn't say.
     held: std::rc::Rc<Cell<Modifiers>>,
+    /// Only the uses that call the name, or import it; none for every kind.
+    kind: Option<&'static str>,
+    /// The use whose code is open in place under it: its file and line.
+    open: Option<(String, u32)>,
+    /// Files read for uses opened in place: none while one is on its way.
+    files: std::collections::HashMap<String, Option<Vec<String>>>,
+    /// How far each opened use shows: its first and last line.
+    spans: std::collections::HashMap<(String, u32), (u32, u32)>,
 }
 
-/// Opens a use: in the review, at its line; elsewhere, its code in a window of its own.
-fn go_use(review: Entity<Review>, path: String, line: u32, shown: bool, window: &mut Window, cx: &mut App) {
-    if shown {
-        review.update(cx, |r, cx| r.go_to_line(&path, Some(line), 2, cx))
+/// Whether a use imports the name or calls it (directly, or a method reached through it), from the code around it
+/// (public/app/code.js useKind).
+fn use_kind(text: &str, col: usize, name: &str, scope: &str) -> Option<&'static str> {
+    use std::sync::LazyLock;
+    static IMPORT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\s*(import\b|from\s+\S+\s+import\b|export\s*(\{|\*))").unwrap());
+    static REQUIRE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"\brequire\(\s*['"]?$"#).unwrap());
+    static CALL: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\s*(<[^>()]*>)?\s*\(|^\s*\??\.\w+\s*\(").unwrap());
+    // The server counts columns in UTF-16 units.
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let cut = |n: usize| String::from_utf16_lossy(&units[..n.min(units.len())]);
+    let before = cut(col);
+    let after = String::from_utf16_lossy(&units[(col + name.encode_utf16().count()).min(units.len())..]);
+    if scope == "import" || scope.ends_with(" › import") || IMPORT.is_match(text) || REQUIRE.is_match(&before) {
+        Some("import")
+    } else if CALL.is_match(&after) {
+        Some("call")
     } else {
-        window.defer(cx, move |window, cx| open_ref(review, path, false, line, line, window, cx));
+        None
     }
 }
+
 
 impl Inspector {
     /// Looks a name up, and shows it at the end of the trail once the server answers.
@@ -1341,6 +1362,65 @@ impl Inspector {
         .detach();
     }
 
+    /// Opens a use's code in place under it, or closes it again; the file is read the first time.
+    fn toggle(&mut self, path: String, line: u32, cx: &mut Context<Self>) {
+        if self.open.as_ref() == Some(&(path.clone(), line)) {
+            self.open = None;
+            return cx.notify();
+        }
+        self.open = Some((path.clone(), line));
+        cx.notify();
+        if self.files.contains_key(&path) {
+            return;
+        }
+        self.files.insert(path.clone(), None);
+        let (client, id) = {
+            let r = self.review.read(cx);
+            (r.client.clone(), r.id.clone())
+        };
+        cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let lines = cx.background_spawn(async move { client.file(&id, &file, false) }).await;
+            this.update(cx, |this, cx| {
+                match lines {
+                    Ok(lines) => this.files.insert(path, Some(lines)),
+                    // Not read: asked for again the next time it's opened.
+                    Err(_) => this.files.remove(&path).flatten().map(Some),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Lines of code, each its own text: coloured, numbered, and its names take a ⌘-click, which looks them up in turn.
+    fn code_lines(&self, file: &str, from: usize, code: &[String], styles: &[Vec<(std::ops::Range<usize>, HighlightStyle)>], at: Option<usize>, cx: &Context<Self>) -> Vec<Div> {
+        let l = crate::ui::look(cx);
+        let me = cx.entity().downgrade();
+        code.iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let styles = styles.get(i).cloned().unwrap_or_default();
+                let (ranges, text, me, file) = (names(line), line.clone(), me.clone(), file.to_string());
+                let spots = ranges.clone();
+                let (held, down) = (self.held.clone(), self.held.clone());
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .when(at == Some(from + i), |row| row.bg(l.signal_soft))
+                    .child(div().w(px(36.)).flex_none().text_right().text_color(l.faint).child((from + i).to_string()))
+                    .child(div().flex_none().whitespace_nowrap().on_mouse_down(MouseButton::Left, move |event, _, _| down.set(event.modifiers)).child(InteractiveText::new(("code", from + i), StyledText::new(line.clone()).with_highlights(styles)).on_click(ranges, move |at, _, cx| {
+                        let held = held.get();
+                        let Some(range) = spots.get(at).filter(|_| held.platform && !file.is_empty()) else { return };
+                        let col = text[..range.start].encode_utf16().count();
+                        let entry = Looked { path: file.clone(), line: (from + i) as u32, col, word: text[range.clone()].to_string(), uses: held.shift, answer: None, code: Vec::new(), from: 1, styles: None };
+                        me.update(cx, |this, cx| this.look(entry, cx)).ok();
+                    })))
+            })
+            .collect()
+    }
+
     /// Which group a use is in: 1 in the diff, 2 in one of the PR's files, 3 elsewhere.
     fn group(review: &Review, path: &str, line: u32) -> usize {
         if review.graph.hunks.iter().any(|h| h.file == path && h.lines.iter().any(|l| l.t != "-" && l.n == Some(line))) {
@@ -1361,7 +1441,6 @@ impl Render for Inspector {
             let shown = entry.code.len().min(300);
             entry.styles = Some(colours(&entry.code[..shown], &lang, cx));
         }
-        let me = cx.entity().downgrade();
         let review = self.review.read(cx);
         let Some(entry) = self.trail.last() else { return div().into_any_element() };
         let muted = |t: String| div().text_sm().text_color(l.muted).child(t);
@@ -1441,9 +1520,13 @@ impl Render for Inspector {
             let refs = answer["refs"].as_array().cloned().unwrap_or_default();
             let total = answer["total"].as_u64().unwrap_or(refs.len() as u64) as usize;
             // In the diff first, then the PR's files, then the rest; the file you clicked in first of each.
-            let mut uses: Vec<(usize, String, u32, String, String)> = refs.iter().map(|r| {
+            let mut uses: Vec<(usize, String, u32, String, String, Option<&'static str>)> = refs.iter().map(|r| {
                 let (path, line) = (r["path"].as_str().unwrap_or("").to_string(), r["line"].as_u64().unwrap_or(0) as u32);
-                (Self::group(review, &path, line), path, line, r["scope"].as_str().unwrap_or("").to_string(), r["text"].as_str().unwrap_or("").trim().to_string())
+                let (scope, text) = (r["scope"].as_str().unwrap_or(""), r["text"].as_str().unwrap_or(""));
+                let kind = use_kind(text, r["col"].as_u64().unwrap_or(0) as usize, &entry.word, scope);
+                // "import" as a scope's last part says what the kind chip already does.
+                let scope = scope.strip_suffix(" › import").unwrap_or(if scope == "import" { "" } else { scope }).to_string();
+                (Self::group(review, &path, line), path, line, scope, text.trim().to_string(), kind)
             }).collect();
             uses.sort_by(|a, b| (a.0, a.1 != entry.path, &a.1, a.2).cmp(&(b.0, b.1 != entry.path, &b.1, b.2)));
             uses.dedup_by(|a, b| a.1 == b.1 && a.2 == b.2);
@@ -1455,7 +1538,17 @@ impl Render for Inspector {
                 return body.child(h_flex().gap_2().children(badge).child(muted(format!("No uses found{why}.")))).into_any_element();
             }
             body = body.child(h_flex().gap_2().children(badge).child(muted(format!("Used {total} time{} in {files} file{}", if total == 1 { "" } else { "s" }, if files == 1 { "" } else { "s" }))));
-            let only = self.only;
+            let (only, kind) = (self.only, self.kind);
+            let kinds = ["call", "import"].map(|k| (k, uses.iter().filter(|u| u.5 == Some(k)).count()));
+            let kind_chips = kinds.into_iter().map(|(k, n)| {
+                div().id(k).px_2().py_0p5().rounded_full().border_1().border_color(if kind == Some(k) { l.signal } else { l.line }).text_xs().text_color(if n == 0 { l.faint } else if kind == Some(k) { l.text } else { l.muted }).when(n > 0, |c| c.cursor_pointer()).child(format!("{k} {n}")).on_click(cx.listener(move |this, _, _, cx| {
+                    if n > 0 {
+                        this.kind = if this.kind == Some(k) { None } else { Some(k) };
+                        this.sel = None;
+                        cx.notify();
+                    }
+                }))
+            }).collect::<Vec<_>>();
             body = body.child(h_flex().gap_1().children([(0, "All"), (1, "In the diff"), (2, "In the PR"), (3, "Elsewhere")].into_iter().map(|(g, name)| {
                 let n = count(g);
                 div().id(("only", g)).px_2().py_0p5().rounded_full().border_1().border_color(if only == g { l.signal } else { l.line }).text_xs().text_color(if n == 0 { l.faint } else if only == g { l.text } else { l.muted }).when(n > 0, |c| c.cursor_pointer()).child(format!("{name} {n}")).on_click(cx.listener(move |this, _, _, cx| {
@@ -1465,11 +1558,11 @@ impl Render for Inspector {
                         cx.notify();
                     }
                 }))
-            })));
+            })).child(div().w(px(6.))).children(kind_chips));
             // A card per file and group, its uses a row each.
             let mut card: Option<(usize, String, Div)> = None;
             let mut cards: Vec<Div> = Vec::new();
-            for (i, (group, path, line, scope, code)) in uses.into_iter().filter(|u| only == 0 || u.0 == only).take(200).enumerate() {
+            for (i, (group, path, line, scope, code, _)) in uses.into_iter().filter(|u| (only == 0 || u.0 == only) && (kind.is_none() || u.5 == kind)).take(200).enumerate() {
                 if card.as_ref().is_none_or(|c| c.0 != group || c.1 != path) {
                     cards.extend(card.take().map(|c| c.2));
                     let (dir, name) = path.rsplit_once('/').map(|(d, n)| (format!("{d}/"), n.to_string())).unwrap_or((String::new(), path.clone()));
@@ -1518,19 +1611,56 @@ impl Render for Inspector {
                             .size_full(),
                         )
                     })
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        go_use(model.clone(), go.clone(), line, shown, window, cx);
-                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(go.clone(), line, cx)))
                     .child(div().w(px(44.)).flex_none().text_right().text_color(l.faint).child(line.to_string()))
                     .child(div().flex_1().min_w_0().truncate().child(code))
                     .when(!scope.is_empty(), |row| row.child(div().flex_none().max_w(px(240.)).truncate().text_color(l.faint).child(scope)));
+                // Its code, in place under it: the lines around it, more on request, and the ways on from here.
+                let opened = (self.open.as_ref() == Some(&(path.clone(), line))).then(|| {
+                    let view = v_flex().gap_1().px_2().py_2().border_t_1().border_b_1().border_color(l.line).font_family(l.mono.clone()).text_xs();
+                    let Some(Some(lines)) = self.files.get(&path) else {
+                        return view.child(div().text_color(l.muted).child("loading…"));
+                    };
+                    let key = (path.clone(), line);
+                    let around = (line.saturating_sub(6).max(1), line + 6);
+                    let (from, to) = self.spans.get(&key).copied().unwrap_or(around);
+                    let to = to.min(lines.len() as u32).max(from);
+                    let slice = &lines[(from as usize - 1).min(lines.len())..(to as usize).min(lines.len())];
+                    let styles = colours(slice, path.rsplit('.').next().unwrap_or(""), cx);
+                    let more = |id: &'static str, text: &'static str, up: bool, key: (String, u32)| {
+                        div().id((id, i)).text_color(l.muted).cursor_pointer().hover(|row| row.text_color(l.text)).child(text).on_click(cx.listener(move |this, _, _, cx| {
+                            let span = this.spans.entry(key.clone()).or_insert(around);
+                            *span = if up { (span.0.saturating_sub(12).max(1), span.1) } else { (span.0, span.1 + 12) };
+                            cx.notify();
+                        }))
+                    };
+                    let pr = &review.graph.pr;
+                    let github = (!pr.local()).then(|| format!("https://github.com/{}/{}/blob/{}/{}#L{}", pr.owner, pr.repo, pr.head_sha, path, line));
+                    let (go_path, model) = (path.clone(), model.clone());
+                    view.when(from > 1, |view| view.child(more("above", "▲ more above", true, key.clone())))
+                        .child(v_flex().id(("opened", i)).overflow_x_scroll().children(self.code_lines(&path, from as usize, slice, &styles, Some(line as usize), cx)))
+                        .when((to as usize) < lines.len(), |view| view.child(more("below", "▼ more below", false, key.clone())))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .pt_1()
+                                .font_family(l.sans.clone())
+                                .when(shown && group < 3, |row| {
+                                    row.child(Button::new(("open-in-diff", i)).xsmall().label("Open in diff").tooltip("Close this and focus its diff node · o").on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        model.update(cx, |r, cx| r.go_to_line(&go_path, Some(line), 2, cx));
+                                    }))
+                                })
+                                .when_some(github, |row, url| row.child(Button::new(("use-github", i)).xsmall().label("GitHub ↗").on_click(move |_, _, cx| crate::ui::open_url(&url, cx))))
+                                .child(div().text_color(l.faint).child("⌘-click a name here to inspect it")),
+                        )
+                });
                 if let Some(card) = card.as_mut() {
-                    card.2 = std::mem::replace(&mut card.2, div()).child(row);
+                    card.2 = std::mem::replace(&mut card.2, div()).child(row).children(opened);
                 }
             }
             cards.extend(card.map(|c| c.2));
-            body = body.children(cards).child(div().text_xs().text_color(l.faint).child("↑ ↓ to move · enter to open · o to show it in the diff · esc to close"));
+            body = body.children(cards).child(div().text_xs().text_color(l.faint).child("Click a use to read it here · ↑ ↓ to move, enter to open, o for its diff node · esc to go back"));
             let listed = count(only).min(200);
             if count(only) > listed {
                 body = body.child(muted(format!("and {} more", count(only) - listed)));
@@ -1556,25 +1686,7 @@ impl Render for Inspector {
                 let shown = entry.code.len().min(300);
                 let file = to.and_then(|t| t["path"].as_str()).unwrap_or("").to_string();
                 let from = entry.from;
-                let held = self.held.clone();
-                // Each line its own text: coloured, and its names take a ⌘-click, which looks them up in turn.
-                let lines = entry.code[..shown].iter().enumerate().map(|(i, line)| {
-                    let styles = entry.styles.as_ref().and_then(|s| s.get(i)).cloned().unwrap_or_default();
-                    let (ranges, text, me, file) = (names(line), line.clone(), me.clone(), file.clone());
-                    let spots = ranges.clone();
-                    let (held, down) = (held.clone(), held.clone());
-                    h_flex()
-                        .items_start()
-                        .gap_3()
-                        .child(div().w(px(36.)).flex_none().text_right().text_color(l.faint).child((from + i).to_string()))
-                        .child(div().flex_none().whitespace_nowrap().on_mouse_down(MouseButton::Left, move |event, _, _| down.set(event.modifiers)).child(InteractiveText::new(("code", i), StyledText::new(line.clone()).with_highlights(styles)).on_click(ranges, move |at, _, cx| {
-                            let held = held.get();
-                            let Some(range) = spots.get(at).filter(|_| held.platform && !file.is_empty()) else { return };
-                            let col = text[..range.start].encode_utf16().count();
-                            let entry = Looked { path: file.clone(), line: (from + i) as u32, col, word: text[range.clone()].to_string(), uses: held.shift, answer: None, code: Vec::new(), from: 1, styles: None };
-                            me.update(cx, |this, cx| this.look(entry, cx)).ok();
-                        })))
-                });
+                let lines = self.code_lines(&file, from, &entry.code[..shown], entry.styles.as_deref().unwrap_or(&[]), None, cx);
                 body = body.child(v_flex().id("declared").overflow_x_scroll().p_3().rounded_md().border_1().border_color(l.line).bg(l.raised).font_family(l.mono.clone()).text_xs().children(lines));
                 if entry.code.len() > shown {
                     body = body.child(muted(format!("⋯ {} more lines", entry.code.len() - shown)));
