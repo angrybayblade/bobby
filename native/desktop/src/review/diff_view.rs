@@ -235,9 +235,9 @@ impl DiffView {
                 .when(changed, |row| row.child(h_flex().flex_none().gap(px(5.)).child(div().text_color(l.ok).child(format!("+{added}"))).child(div().text_color(l.risk).child(format!("−{removed}")))))
                 .child(div().id("viewed-file").font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_click(move |_, _, cx| mark.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
                 .when(talk > 0, |row| row.child(Button::new("talk-file").xsmall().ghost().label(format!("◂ {talk}")).when(quiet, |b| b.opacity(0.5)).tooltip(if quiet { "Show the comments in this file" } else { "Collapse the comments in this file" }).on_click(move |_, _, cx| talk_pane.update(cx, |pane, cx| pane.toggle_comments(cx)))))
-                .child(Button::new("layout-file").xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(if split { "Show this file inline · l for every file" } else { "Show this file split · l for every file" }).on_click(move |_, _, cx| layout_pane.update(cx, |pane, cx| pane.toggle_layout(cx))))
+                .child(Button::new("layout-file").xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(super::keys::layout_tip(split, cx)).on_click(move |_, _, cx| layout_pane.update(cx, |pane, cx| pane.toggle_layout(cx))))
                 .child(Button::new("note-file").xsmall().ghost().label("✎").tooltip("Private note on this file · only you see it").on_click(move |_, window, cx| note_pane.update(cx, |pane, cx| pane.note_on_file(window, cx))))
-                .child(Button::new("back-file").xsmall().ghost().icon(gpui_kit::assets::IconName::Minimize).tooltip("Back to all files · or g").on_click(move |_, _, cx| back.update(cx, |r, cx| r.set_level(1, cx)))),
+                .child(Button::new("back-file").xsmall().ghost().icon(gpui_kit::assets::IconName::Minimize).tooltip("Back to all files · esc").on_click(move |_, _, cx| back.update(cx, |r, cx| r.set_level(1, cx)))),
         )
     }
 }

@@ -864,14 +864,14 @@ impl DiffCanvas {
             })
             .when_some(pane.clone(), |row, pane| {
                 let split = pane.read(cx).is_split(cx);
-                row.child(Button::new(("layout", f)).xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(if split { "Show this file inline · l for every file" } else { "Show this file split · l for every file" }).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_layout(cx))))
+                row.child(Button::new(("layout", f)).xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(super::keys::layout_tip(split, cx)).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_layout(cx))))
             })
             .when_some(pane.clone(), |row, pane| {
                 row.child(Button::new(("note", f)).xsmall().ghost().label("✎").tooltip("Private note on this file · only you see it").on_click(move |_, window, cx| pane.update(cx, |pane, cx| pane.note_on_file(window, cx))))
             })
             .when(with_code, |row| {
                 let first = first.clone();
-                row.child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or g").on_click(move |_, _, cx| {
+                row.child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or double-click the header").on_click(move |_, _, cx| {
                     details_review.update(cx, |r, cx| match first.as_ref().filter(|_| !active) {
                         Some(pid) => r.set_focus(pid, Some(2), cx),
                         None => r.set_level(2, cx),

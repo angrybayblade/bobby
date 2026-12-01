@@ -97,6 +97,18 @@ pub fn cap(settings: &Value, id: &str) -> String {
     caps(settings, id).into_iter().next().unwrap_or_default()
 }
 
+/// Your key for the layout of every file, as its cap reads: kept as the keys are bound, for tooltips drawn far from
+/// the settings.
+struct LayoutKey(String);
+impl Global for LayoutKey {}
+
+/// What a file's layout button says: what it does, and your key for doing it to every file, when you have one.
+pub fn layout_tip(split: bool, cx: &App) -> String {
+    let what = if split { "Show this file inline" } else { "Show this file split" };
+    let key = cx.try_global::<LayoutKey>().map(|k| k.0.clone()).unwrap_or_default();
+    if key.is_empty() { what.to_string() } else { format!("{what} · {key} for every file") }
+}
+
 /// The action with this id, to run.
 pub fn make(id: &str) -> Option<Box<dyn Action>> {
     ACTIONS.iter().find(|a| a.id == id).map(|a| (a.make)())
@@ -234,6 +246,7 @@ pub fn bind(settings: &Value, cx: &mut App) {
         KeyBinding::new("cmd--", CanvasOut, Some("Review")),
         KeyBinding::new("cmd-0", CanvasFrame, Some("Review")),
     ]);
+    cx.set_global(LayoutKey(cap(settings, "layout")));
     cx.bind_keys(keys);
 }
 
