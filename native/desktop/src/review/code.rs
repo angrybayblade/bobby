@@ -2014,11 +2014,22 @@ impl CodePane {
                     if !held.platform {
                         return false;
                     }
-                    if at.position().side() != DiffSide::Modified {
-                        gpui_kit::component::WindowExt::open_dialog(window, cx, |dialog, _, cx| dialog.w(px(480.)).child(div().text_sm().text_color(crate::ui::look(cx).muted).child("Removed lines can't be inspected yet: this code isn't at the PR's head.")));
-                        return true;
-                    }
                     let Some(section) = sections.get(at.position().path()) else { return false };
+                    // The old side's unchanged lines are at the PR's head too, a few lines up or down: looked up there.
+                    // Removed ones aren't.
+                    let mut line = at.position().line() as u32;
+                    if at.position().side() != DiffSide::Modified {
+                        let model = review.read(cx);
+                        let lines: Vec<_> = model.hunks_of(&section.pid).iter().flat_map(|h| h.lines.iter()).collect();
+                        let removed = lines.iter().any(|l| l.t == "-" && l.o == Some(line));
+                        // Outside the hunks (a file shown whole), as far from its new line as the nearest change above left it.
+                        let shift = lines.iter().filter(|l| l.o.is_some_and(|o| o <= line)).filter_map(|l| l.o.zip(l.n)).last().map_or(0, |(o, n)| n as i64 - o as i64);
+                        if removed {
+                            gpui_kit::component::WindowExt::open_dialog(window, cx, |dialog, _, cx| dialog.w(px(480.)).child(div().text_sm().text_color(crate::ui::look(cx).muted).child("Removed lines can't be inspected yet: this code isn't at the PR's head.")));
+                            return true;
+                        }
+                        line = (line as i64 + shift).max(1) as u32;
+                    }
                     // The server counts columns in UTF-16 units; the viewer, in bytes of the line.
                     let col = at.text().get(..at.offset()).map(|before| before.encode_utf16().count()).unwrap_or(0);
                     // The name under the pointer, for the window's title until the server names it.
@@ -2026,7 +2037,7 @@ impl CodePane {
                     let text = at.text();
                     let start = text[..at.offset().min(text.len())].rfind(|c: char| !is_word(c)).map_or(0, |i| i + 1);
                     let end = text[start..].find(|c: char| !is_word(c)).map_or(text.len(), |i| start + i);
-                    super::dialogs::inspect(review.clone(), section.path.clone(), at.position().line() as u32, col, text[start..end].to_string(), held.shift, window, cx);
+                    super::dialogs::inspect(review.clone(), section.path.clone(), line, col, text[start..end].to_string(), held.shift, window, cx);
                     true
                 }
             })
