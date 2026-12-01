@@ -192,7 +192,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Camera glides
 - [~] Every viewer's header works: Mark viewed, layout, comments, note, details, and dragging it
 - [x] A click on a viewer or an arrow at the overview keeps the level, and only pans if the file is off stage
-- [~] A click into a viewer engages it whatever the focus was, on the section showing there, without scrolling it
+- [x] A click into a viewer engages it whatever the focus was, on the section showing there, without scrolling it
 - [x] Double-click a viewer's header for details
 - [x] Details has the file's header: path, band, +/−, Mark viewed, layout, comments, note, back to all files
 - [x] Details' rails list what every section in view relies on and affects, across cores, and follow your reading
