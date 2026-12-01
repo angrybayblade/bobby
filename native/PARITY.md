@@ -129,7 +129,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Mark viewed per file, mirrored to GitHub
 - [x] Hovering a name lights up every use of the same symbol on screen; a hand over code while ⌘ is held
 - [~] Comments outside a hunk's shown lines: "N comments above / below", which opens the code down to them
-- [~] Inspector is a window with a trail: opens at once, ⌘-click inside goes deeper, esc steps back
+- [x] Inspector is a window with a trail: opens at once, ⌘-click inside goes deeper, esc steps back
 - [x] Inspector shows the types / imports badge, GitHub ↗, line numbers, coloured code up to 300 lines, and why a name was not found
 - [~] Uses grouped in the diff / in the PR / elsewhere, with filters, call and import, the code in place, and keys
 - [x] A click on a line's code selects it; a second opens the composer with the kind last used; shift-click extends
