@@ -214,6 +214,8 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
                     window.draw(cx).clear(cx);
                     window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }), cx);
+                    // A frame goes by while a real button is down: some elements only hear the release after one.
+                    window.draw(cx).clear(cx);
                     window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }), cx);
                 }
                 Step::RightClick(position) | Step::DoubleClick(position) => {
@@ -223,7 +225,9 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                     window.draw(cx).clear(cx);
                     for click_count in 1..=clicks {
                         window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false }), cx);
+                        window.draw(cx).clear(cx);
                         window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }), cx);
+                        window.draw(cx).clear(cx);
                     }
                 }
                 Step::Wait | Step::Idle => {}
