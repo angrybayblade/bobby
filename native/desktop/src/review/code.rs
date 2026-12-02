@@ -1298,8 +1298,13 @@ impl CodePane {
                         .py_1p5()
                         .cursor_pointer()
                         .on_click(fold)
-                        .child(img(model.client.avatar(root.avatar.as_deref().unwrap_or(&root.author))).size(px(18.)).rounded_full())
+                        // Who's in it: as many as three faces, each once.
+                        .children({
+                            let mut seen: Vec<&str> = Vec::new();
+                            comments.iter().filter(|c| !seen.contains(&c.author.as_str()) && { seen.push(c.author.as_str()); true }).take(3).map(|c| img(model.client.avatar(c.avatar.as_deref().unwrap_or(&c.author))).size(px(18.)).rounded_full()).collect::<Vec<_>>()
+                        })
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(root.author.clone()))
+                        .when(root.pending, |row| row.child(tag("pending")))
                         .when(resolved, |row| row.child(tag("resolved")))
                         .child(div().flex_1().min_w_0().truncate().text_color(muted).child(preview))
                         .when(comments.len() > 1, |row| row.child(div().flex_none().text_xs().text_color(muted).child(format!("{} comments", comments.len())))),
