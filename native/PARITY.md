@@ -161,7 +161,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Undo after deleting a draft or note
 - [x] New-comment toast
 - [~] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
-- [~] The Resolved threads setting (hidden)
+- [x] The Resolved threads setting (hidden)
 - [~] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
 - [x] Drafts and private notes collapse: one, a file's, the PR's
 - [~] Private notes float beside the line, with their range; an unfinished one says so (here: under the line, as a card)
