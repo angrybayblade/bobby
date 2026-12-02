@@ -146,6 +146,8 @@ pub struct CodePane {
     full: std::collections::HashSet<String>,
     /// A note being written on the file itself.
     file_note: Option<(SharedString, Entity<TextareaState>)>,
+    /// Hears ⌘↵ in the file note's box.
+    file_note_keys: Option<Subscription>,
     /// The box under each answered question here, for the next one: kept across redraws.
     follows: HashMap<String, (Entity<TextareaState>, Subscription)>,
     /// The line a jump last brought into view here.
@@ -388,7 +390,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, in_file: false, editing: None, edit_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, in_file: false, editing: None, edit_keys: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), _subscriptions: vec![subscription, selection, pointed] };
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -898,6 +900,12 @@ impl CodePane {
         let Some(key) = self.diff.read(cx).files().first().map(|f| f.path().clone()) else { return };
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10).placeholder("A private note on this file: only you see it"));
         input.update(cx, |state, cx| state.focus(window, cx));
+        // ⌘↵ saves it, as the button does.
+        self.file_note_keys = Some(cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                this.save_file_note(cx);
+            }
+        }));
         self.file_note = Some((key, input));
         cx.notify();
     }
