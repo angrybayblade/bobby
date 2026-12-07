@@ -39,6 +39,9 @@ pub struct HunkHead {
     after: Option<(DiffSide, u32)>,
     /// That line on the old side too, when it's one both sides have: side by side, the heading is drawn across both.
     across: Option<u32>,
+    /// Its last line in the new file, and the viewer's line it ends on: what's said about the comments below it.
+    end: u32,
+    tail: Option<(DiffSide, u32)>,
 }
 
 /// How much of a hunk's heading a card draws: all of it, or side by side its old half (where it starts and what
@@ -84,6 +87,33 @@ struct Reply {
     _subscription: Subscription,
 }
 
+/// Something on a line that isn't showing: its file, its line in the new file, how many comments, and whether it's
+/// a note.
+struct Away {
+    path: String,
+    line: u32,
+    n: usize,
+    note: bool,
+}
+
+/// A line's number in the new file: an old one (GitHub's LEFT) moved by what the hunks above it added and removed.
+fn new_line(review: &Review, path: &str, side: &str, line: u32) -> u32 {
+    if side != "LEFT" {
+        return line;
+    }
+    let shift: i64 = review
+        .graph
+        .hunks
+        .iter()
+        .filter(|h| h.file == path)
+        .filter_map(|h| {
+            let (old, new) = h.lines.iter().fold((0i64, 0i64), |(o, n), l| (o + (l.t != "+") as i64, n + (l.t != "-") as i64));
+            (h.old_start as i64 + old <= line as i64).then_some(new - old)
+        })
+        .sum();
+    (line as i64 + shift).max(1) as u32
+}
+
 /// What an annotation under a line (or a header) draws.
 #[derive(Clone)]
 enum Card {
@@ -110,6 +140,9 @@ enum Card {
     Hunk(HunkHead, Part, Option<(SharedString, String)>),
     /// Under a section's last hunk: more of the file below it, from this line on.
     Below(SharedString, String, u32),
+    /// Comments, drafts or notes on lines near a hunk that aren't showing: "2 comments below", and the lines that
+    /// open down to them; `open` when the server has the file to show them from.
+    Away { key: SharedString, path: String, label: String, lines: std::ops::Range<usize>, open: bool },
     /// A question to Claude and its answers; `follow` is the box for the next question, once it's answered.
     Ask { ask: crate::api::Ask, open: bool, follow: Option<Entity<TextareaState>> },
     /// One of Claude's findings, until you add it to your review or dismiss it.
@@ -277,6 +310,7 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
         if !whole.contains_key(file) {
             let (mut after, mut across) = (None, None);
             for hunk in &hunks {
+                let tail = hunk.lines.last().and_then(|l| if l.t == "-" { l.o.map(|o| (DiffSide::Original, o)) } else { l.n.map(|n| (DiffSide::Modified, n)) });
                 heads.push(HunkHead {
                     line: if hunk.new_start > 0 { hunk.new_start } else { hunk.old_start },
                     context: hunk.header.splitn(3, "@@").nth(2).unwrap_or("").trim().to_string(),
@@ -284,9 +318,11 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
                     removed: hunk.lines.iter().filter(|l| l.t == "-").count(),
                     after,
                     across,
+                    end: hunk.lines.iter().filter_map(|l| l.n).max().unwrap_or(hunk.new_start.saturating_sub(1)),
+                    tail,
                 });
                 across = hunk.lines.last().and_then(|l| l.n.and(l.o));
-                after = hunk.lines.last().and_then(|l| if l.t == "-" { l.o.map(|o| (DiffSide::Original, o)) } else { l.n.map(|n| (DiffSide::Modified, n)) });
+                after = tail;
             }
         }
         let last = (!whole.contains_key(file)).then(|| hunks.iter().filter_map(|h| h.lines.iter().rev().find_map(|l| l.n)).max()).flatten();
@@ -1027,12 +1063,10 @@ impl CodePane {
         // What's on a whole file sits under the file's first section here, not whichever the map gives first.
         let first_of = |path: &str| self.diff.read(cx).files().iter().map(|f| f.path().clone()).find(|key| self.sections.get(key).is_some_and(|s| s.path == path));
         let hide_resolved = review.setting("resolved", "collapsed") == "hidden";
-        // What's on a line that isn't showing can't sit in the code: counted, for a line over the file that opens it.
-        let mut beyond: Vec<(String, usize)> = Vec::new();
-        let mut missed = |path: &str| match beyond.iter_mut().find(|b| b.0 == path) {
-            Some(b) => b.1 += 1,
-            None => beyond.push((path.to_string(), 1)),
-        };
+        // What's on a line that isn't showing can't sit in the code: where it is in the new file, how many comments,
+        // and whether it's a note, for a line by the nearest hunk (or over the file) that opens the code down to it.
+        let mut away: Vec<Away> = Vec::new();
+        let mut missed = |path: &str, side: &str, line: u32, n: usize, note: bool| away.push(Away { path: path.to_string(), line: new_line(review, path, side, line), n, note });
         for thread in review.threads() {
             let root = thread[0];
             // Only what's still open, when resolved threads are set to hidden.
@@ -1048,7 +1082,7 @@ impl CodePane {
             } else {
                 let at = self.place(&root.path, side_of(&root.side), root.line, cx);
                 if at.is_none() {
-                    missed(&root.path);
+                    missed(&root.path, &root.side, root.line, thread.len(), false);
                 }
                 add(format!("t:{}", root.id), at, None, card);
             }
@@ -1056,7 +1090,7 @@ impl CodePane {
         for draft in &review.state.comments {
             let at = self.place(&draft.path, side_of(&draft.side), draft.line, cx);
             if at.is_none() {
-                missed(&draft.path);
+                missed(&draft.path, &draft.side, draft.line, 1, false);
             }
             // An unfinished one stays open till you fold it: it's waiting on you.
             let open = self.folds.get(&format!("d:{}", draft.id)).copied().unwrap_or(draft.wip || (!self.quiet && review.setting("comments", "open") != "collapsed"));
@@ -1069,11 +1103,20 @@ impl CodePane {
                 Some(line) => {
                     let at = self.place(path, side_of(note.side.as_deref().unwrap_or("RIGHT")), line, cx);
                     if at.is_none() {
-                        missed(path);
+                        missed(path, note.side.as_deref().unwrap_or("RIGHT"), line, 1, true);
                     }
                     add(format!("n:{}", note.id), at, None, Card::Note(note.clone(), open))
                 }
                 None => add(format!("n:{}", note.id), None, first_of(path), Card::Note(note.clone(), open)),
+            }
+        }
+        // Over a file whose sections have no hunks to sit by (shown whole, or an untouched page).
+        let by_hunks = |path: &str| self.sections.values().any(|s| s.path == path && !s.hunks.is_empty());
+        let mut beyond: Vec<(String, usize)> = Vec::new();
+        for a in away.iter().filter(|a| !by_hunks(&a.path)) {
+            match beyond.iter_mut().find(|b| b.0 == a.path) {
+                Some(b) => b.1 += a.n,
+                None => beyond.push((a.path.clone(), a.n)),
             }
         }
         for (path, n) in beyond {
@@ -1088,13 +1131,44 @@ impl CodePane {
             let Some(section) = self.sections.get(file.path()) else { continue };
             // More of the file around a hunk, when the server has it and there's more to show.
             let more = review.caps.files && review.graph.files.iter().find(|f| f.path == section.path).is_none_or(|f| f.status != "deleted" && !f.binary);
-            if let (true, Some(line)) = (more, section.last) {
-                let at = DiffLinePosition::new(section.key.clone(), DiffSide::Modified, line as usize);
-                add(format!("below:{}", section.key), Some(at), None, Card::Below(section.key.clone(), section.path.clone(), line));
-            }
+            // What's on lines of this file outside its hunks: between a hunk and the file's next one (wherever that's
+            // shown), or above the file's first.
+            let here: Vec<&Away> = away.iter().filter(|a| a.path == section.path).collect();
+            let starts: Vec<u32> = review.graph.hunks.iter().filter(|h| h.file == section.path && h.new_start > 0).map(|h| h.new_start).collect();
+            let marker = |above: bool, i: usize| -> Option<Card> {
+                let head = &section.hunks[i];
+                if above && starts.iter().any(|s| *s < head.line) {
+                    return None;
+                }
+                let next = starts.iter().copied().filter(|s| *s > head.end).min().unwrap_or(u32::MAX);
+                let near: Vec<&&Away> = here.iter().filter(|a| if above { a.line < head.line } else { a.line > head.end && a.line < next }).collect();
+                let n: usize = near.iter().map(|a| a.n).sum();
+                if n == 0 {
+                    return None;
+                }
+                let what = match (near.iter().all(|a| a.note), n) {
+                    (true, 1) => "note",
+                    (true, _) => "notes",
+                    (false, 1) => "comment",
+                    (false, _) => "comments",
+                };
+                // Down to them, and two lines past.
+                let lines = if above {
+                    let top = near.iter().map(|a| a.line).min().unwrap_or(head.line);
+                    (top.saturating_sub(2).max(1) as usize)..head.line as usize
+                } else {
+                    let bottom = near.iter().map(|a| a.line).max().unwrap_or(head.end);
+                    (head.end as usize + 1)..(bottom as usize + 3)
+                };
+                Some(Card::Away { key: section.key.clone(), path: section.path.clone(), label: format!("{n} {what} {}", if above { "above" } else { "below" }), lines, open: more })
+            };
             for (i, head) in section.hunks.iter().enumerate() {
                 let above = (more && head.line > 1).then(|| (section.key.clone(), section.path.clone()));
                 let at = head.after.map(|(side, line)| DiffLinePosition::new(section.key.clone(), side, line as usize));
+                // The comments below the hunk before sit under it, over this one's heading; above the first, over it.
+                if let Some(card) = if i == 0 { marker(true, 0) } else { marker(false, i - 1) } {
+                    add(format!("away:{}:{i}", section.key), at.clone(), at.is_none().then(|| section.key.clone()), card);
+                }
                 // Side by side a line's card sits on its own side: one on each, so the heading runs across.
                 let old = head.across.filter(|_| split).map(|line| DiffLinePosition::new(section.key.clone(), DiffSide::Original, line as usize));
                 let part = if old.is_some() { Part::New } else { Part::Whole };
@@ -1102,6 +1176,15 @@ impl CodePane {
                     add(format!("hunk:{}:{i}:old", section.key), Some(old), None, Card::Hunk(head.clone(), Part::Old, None));
                 }
                 add(format!("hunk:{}:{i}", section.key), at.clone(), at.is_none().then(|| section.key.clone()), Card::Hunk(head.clone(), part, above));
+            }
+            if let Some(last) = section.hunks.len().checked_sub(1) {
+                if let (Some(card), Some((side, line))) = (marker(false, last), section.hunks[last].tail) {
+                    add(format!("away:{}:end", section.key), Some(DiffLinePosition::new(section.key.clone(), side, line as usize)), None, card);
+                }
+            }
+            if let (true, Some(line)) = (more, section.last) {
+                let at = DiffLinePosition::new(section.key.clone(), DiffSide::Modified, line as usize);
+                add(format!("below:{}", section.key), Some(at), None, Card::Below(section.key.clone(), section.path.clone(), line));
             }
         }
         if let (None, Some(range)) = (&self.composer, self.diff.read(cx).selected_lines()) {
@@ -1713,6 +1796,26 @@ impl CodePane {
                     .when(*part != Part::Old, |row| row.child(div().flex_none().text_color(l.ok).child(format!("+{}", head.added))).child(div().flex_none().text_color(l.risk).child(format!("−{}", head.removed))))
                     .children(more)
                     .into_any_element()
+            }
+            Card::Away { key, path, label, lines, open } => {
+                let l = crate::ui::look(cx);
+                let row = h_flex().w_full().h(rems(1.5)).px(rems(0.75)).font_family(l.mono.clone()).text_size(rems(0.7)).text_color(l.muted);
+                if !*open {
+                    return row.child(format!("◌ {label}, outside the diff")).into_any_element();
+                }
+                let (pane, key, path, lines) = (pane.clone(), key.clone(), path.clone(), lines.clone());
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("card:{id}")))
+                        .flex_none()
+                        .cursor_pointer()
+                        .hover(move |t| t.text_color(l.signal))
+                        .on_click(move |_, _, cx| {
+                            pane.update(cx, |this, cx| this.more_at(key.clone(), path.clone(), lines.clone(), cx)).ok();
+                        })
+                        .child(format!("◌ {label}")),
+                )
+                .into_any_element()
             }
             Card::Below(key, path, line) => {
                 let l = crate::ui::look(cx);
