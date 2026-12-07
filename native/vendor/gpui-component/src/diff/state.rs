@@ -218,6 +218,9 @@ pub struct DiffState {
     expansion_lines: usize,
     min_collapsed_lines: usize,
     expanded: Vec<Vec<Range<usize>>>,
+    /// Unchanged files shown only in part: the source lines (one-based, end
+    /// exclusive) in view, the rest folded a click away.
+    windows: HashMap<SharedString, Range<usize>>,
     collapsed: HashSet<SharedString>,
     resolutions: HashMap<(SharedString, usize), DiffConflictResolution>,
     file_rows: Vec<FileRows>,
@@ -342,6 +345,7 @@ impl DiffState {
         let files = files.into_iter().collect::<Vec<_>>();
         let mut state = Self {
             expanded: vec![Vec::new(); files.len()],
+            windows: HashMap::new(),
             presentations: vec![None; files.len()],
             file_ixs: file_ixs(&files),
             files,
@@ -488,6 +492,24 @@ impl DiffState {
             return;
         }
         self.expansion_lines = lines;
+        cx.notify();
+    }
+
+    /// Shows only these source lines (one-based, end exclusive) of an
+    /// unchanged file, folding the rest behind disclosures; `None` shows it
+    /// all. Kept for the path while it stays among the files.
+    pub fn show_lines(&mut self, path: &SharedString, lines: Option<Range<usize>>, cx: &mut Context<Self>) {
+        let old = match lines {
+            Some(lines) => self.windows.insert(path.clone(), lines.clone()).filter(|old| *old == lines),
+            None => self.windows.remove(path).is_none().then(|| 0..0),
+        };
+        if old.is_some() {
+            return;
+        }
+        if let Some(&ix) = self.file_ixs.get(path) {
+            self.expanded[ix].clear();
+        }
+        self.rebuild_at_anchor();
         cx.notify();
     }
 
@@ -638,6 +660,8 @@ impl DiffState {
         self.file_ixs = file_ixs(&self.files);
         self.collapsed
             .retain(|path| self.file_ixs.contains_key(path));
+        self.windows
+            .retain(|path, _| self.file_ixs.contains_key(path));
         self.resolutions.clear();
         self.expanded = vec![Vec::new(); self.files.len()];
         self.reset_presentation();
@@ -1427,12 +1451,8 @@ impl DiffState {
             if file.pairs().is_empty() {
                 rows.push(DisplayRow::Notice(ix));
             } else if file.status() == DiffFileStatus::Unchanged {
-                rows.extend((0..file.pairs().len()).map(|line| DisplayRow::Code {
-                    file: ix,
-                    original: None,
-                    modified: Some(line),
-                    changed: false,
-                }));
+                let window = self.windows.get(file.path());
+                project_unchanged(&mut rows, ix, file, window, self.min_collapsed_lines, &self.expanded[ix]);
             } else if file.status() == DiffFileStatus::Conflicted {
                 let resolutions = (0..file.conflicts().len())
                     .map(|conflict| {
@@ -1738,6 +1758,45 @@ fn visible_pairs(
         }
     }
     visible
+}
+
+/// An unchanged file's rows: every line, or with a window only the lines in it
+/// and those expanded since, the rest as folds (short ones shown, as they'd
+/// hide almost nothing).
+fn project_unchanged(
+    rows: &mut Vec<DisplayRow>,
+    file: usize,
+    document: &DiffFile,
+    window: Option<&Range<usize>>,
+    min_collapsed_lines: usize,
+    expanded: &[Range<usize>],
+) {
+    let count = document.pairs().len();
+    let code = |line| DisplayRow::Code { file, original: None, modified: Some(line), changed: false };
+    let Some(window) = window else {
+        rows.extend((0..count).map(code));
+        return;
+    };
+    let lines = document.lines(DiffSide::Modified);
+    let at = |number: usize| lines.partition_point(|line| line.line_number() < number);
+    let mut visible = vec![false; count];
+    visible[at(window.start).min(count)..at(window.end).min(count)].fill(true);
+    for range in expanded {
+        visible[range.start.min(count)..range.end.min(count)].fill(true);
+    }
+    let mut ix = 0;
+    while ix < count {
+        let start = ix;
+        let shown = visible[ix];
+        while ix < count && visible[ix] == shown {
+            ix += 1;
+        }
+        if shown || ix - start < min_collapsed_lines {
+            rows.extend((start..ix).map(code));
+        } else {
+            rows.push(DisplayRow::Fold { file, pairs: start..ix });
+        }
+    }
 }
 
 fn project_file(

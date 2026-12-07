@@ -101,6 +101,37 @@ fn all_files_collapse_and_expand_together(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_unchanged_file_shows_its_window_and_folds_the_rest(cx: &mut TestAppContext) {
+    // Lines 11..=40 of a file: a window on 20..=26 folds what's around it, by its own line numbers.
+    let text = (11..=40).map(|line| format!("line {line}\n")).collect::<String>();
+    let file = DiffFile::excerpts("part.txt", [(11, text.as_str())]);
+    let state = cx.new(|cx| DiffState::new([file], cx).with_expansion_lines(5));
+    let folds = |state: &DiffState| {
+        state
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                DisplayRow::Fold { pairs, .. } => Some(pairs.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let path: gpui::SharedString = "part.txt".into();
+    state.update(cx, |state, cx| {
+        assert!(folds(state).is_empty());
+        state.show_lines(&path, Some(20..27), cx);
+        assert_eq!(folds(state), [0..9, 16..30]);
+        state.expand_fold(0, 16..30, FoldExpansion::Down, cx);
+        assert_eq!(folds(state), [0..9, 21..30]);
+        // A window that leaves a single line on a side folds nothing there.
+        state.show_lines(&path, Some(12..40), cx);
+        assert!(folds(state).is_empty());
+        state.show_lines(&path, None, cx);
+        assert!(folds(state).is_empty());
+    });
+}
+
+#[gpui::test]
 fn folds_expand_by_direction_and_short_ranges_stay_visible(cx: &mut TestAppContext) {
     let original = (1..=60)
         .map(|line| format!("line {line}\n"))

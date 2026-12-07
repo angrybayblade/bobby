@@ -391,6 +391,7 @@ impl CodePane {
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
         let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, in_file: false, editing: None, edit_keys: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), _subscriptions: vec![subscription, selection, pointed] };
+        pane.window(cx);
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
         #[cfg(feature = "shots")]
@@ -444,6 +445,25 @@ impl CodePane {
         }
     }
 
+    /// Opens each untouched page on its line ± 6, the rest a click away, 12 lines a click; each e adds 10 more.
+    fn window(&mut self, cx: &mut Context<Self>) {
+        let windows: Vec<(SharedString, std::ops::Range<usize>)> = {
+            let review = self.review.read(cx);
+            self.sections
+                .values()
+                .filter_map(|section| match review.node_of(&section.pid) {
+                    Some(GNode::Context { location, .. }) => {
+                        let around = 6 + if self.whole.contains_key(&location.path) { self.more } else { 0 };
+                        let line = location.line as usize;
+                        Some((section.key.clone(), line.saturating_sub(around).max(1)..line + around + 1))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        self.diff.update(cx, |diff, cx| windows.into_iter().for_each(|(key, lines)| diff.show_lines(&key, Some(lines), cx)));
+    }
+
     /// Folds the sections that start folded, but for the ones you've opened: only low-signal files, which are there
     /// to skim. All other code starts open, and folds when you fold it.
     fn fold(&mut self, cx: &mut Context<Self>) {
@@ -480,6 +500,7 @@ impl CodePane {
         self.pids = pids;
         self.sections = Rc::new(sections);
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
+        self.window(cx);
         self.fold(cx);
         cx.notify();
     }
