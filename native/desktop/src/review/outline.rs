@@ -181,6 +181,7 @@ impl OutlineView {
                 let current = review.focus == review.canonical(&pid);
                 let reviewed = review.is_reviewed(&pid);
                 let (model, target) = (self.review.clone(), pid.clone());
+                let why = SharedString::from(format!("{} · {}", placed.pl.band.label(), placed.pl.why));
                 let band = (last_band != Some(placed.pl.band)).then_some(placed.pl.band);
                 let label = via.clone().filter(|v| !v.is_empty() && last_via.as_ref() != Some(v));
                 last_band = Some(placed.pl.band);
@@ -201,6 +202,7 @@ impl OutlineView {
                         .cursor_pointer()
                         .when(current, |row| row.bg(active).border_l_2().border_color(accent))
                         .hover(|row| row.bg(hover))
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(why.clone()).build(window, cx))
                         .on_click(move |_, _, cx| {
                             model.update(cx, |r, cx| {
                                 let level = r.level.max(1);
@@ -279,7 +281,7 @@ impl OutlineView {
         if progress.mins > 0 {
             lede.push_str(&format!(" · about {} min left", progress.mins));
         }
-        lede.push_str(". Press enter to open the highlighted one.");
+        lede.push_str(&format!(". Press {} to open the highlighted one.", super::keys::cap(&review.settings, "zoomIn")));
         v_flex()
             .max_w(px(760.))
             .p_6()
