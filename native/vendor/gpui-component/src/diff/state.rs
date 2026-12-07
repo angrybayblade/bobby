@@ -513,6 +513,26 @@ impl DiffState {
         cx.notify();
     }
 
+    /// Shows these source lines (one-based, end exclusive) of one side of a
+    /// file wherever they're folded, as a disclosure would.
+    pub fn reveal_lines(&mut self, path: &SharedString, side: DiffSide, lines: Range<usize>, cx: &mut Context<Self>) {
+        let Some(&ix) = self.file_ixs.get(path) else { return };
+        let file = &self.files[ix];
+        let numbers = file.lines(side);
+        let mut inside = file.pairs().iter().enumerate().filter_map(|(pair_ix, pair)| {
+            let line = match side {
+                DiffSide::Original => pair.original(),
+                DiffSide::Modified => pair.modified(),
+            }?;
+            lines.contains(&numbers[line].line_number()).then_some(pair_ix)
+        });
+        let Some(first) = inside.next() else { return };
+        let last = inside.last().unwrap_or(first);
+        self.expanded[ix].push(first..last + 1);
+        self.rebuild_at_anchor();
+        cx.notify();
+    }
+
     /// Changes the shortest unchanged range that collapses, preserving selection and scrolling.
     pub fn set_min_collapsed_lines(&mut self, lines: usize, cx: &mut Context<Self>) {
         let lines = lines.max(1);

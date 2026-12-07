@@ -132,6 +132,39 @@ fn an_unchanged_file_shows_its_window_and_folds_the_rest(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn lines_revealed_by_number_open_their_fold(cx: &mut TestAppContext) {
+    let original = (1..=60).map(|line| format!("line {line}\n")).collect::<String>();
+    let modified = original.replace("line 30\n", "changed 30\n");
+    let file = super::document::fixture::modified("long.txt", &original, &modified);
+    let state = cx.new(|cx| DiffState::new([file], cx).with_context_lines(Some(2)));
+    let folds = |state: &DiffState| {
+        state
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                DisplayRow::Fold { pairs, .. } => Some(pairs.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let path: gpui::SharedString = "long.txt".into();
+    state.update(cx, |state, cx| {
+        let before = folds(state);
+        assert_eq!(before.len(), 2);
+        // The twelve lines over the change's context, by their numbers on the new side.
+        state.reveal_lines(&path, DiffSide::Modified, 16..28, cx);
+        let after = folds(state);
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].start, before[0].start);
+        assert_eq!(after[0].len(), before[0].len() - 12);
+        assert_eq!(after[1], before[1]);
+        // Lines the file doesn't have change nothing.
+        state.reveal_lines(&path, DiffSide::Modified, 100..120, cx);
+        assert_eq!(folds(state), after);
+    });
+}
+
+#[gpui::test]
 fn folds_expand_by_direction_and_short_ranges_stay_visible(cx: &mut TestAppContext) {
     let original = (1..=60)
         .map(|line| format!("line {line}\n"))

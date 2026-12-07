@@ -24,6 +24,8 @@ pub struct Section {
     pub path: String,
     /// Its hunks' headings, in order; none when the file is shown whole.
     pub hunks: Vec<HunkHead>,
+    /// The new side's last line of its last hunk, which "more below" goes on; none when the file is shown whole.
+    pub last: Option<u32>,
 }
 
 /// What heads a hunk: the line it starts at, the function it's in, what it adds and removes, and the line before
@@ -104,8 +106,10 @@ enum Card {
     FileNote(Entity<TextareaState>),
     /// What to do with the lines you've selected: how many they are.
     Selection(usize),
-    /// A hunk's heading.
-    Hunk(HunkHead, Part),
+    /// A hunk's heading; with the section and its file when more of the file can be shown above it.
+    Hunk(HunkHead, Part, Option<(SharedString, String)>),
+    /// Under a section's last hunk: more of the file below it, from this line on.
+    Below(SharedString, String, u32),
     /// A question to Claude and its answers; `follow` is the box for the next question, once it's answered.
     Ask { ask: crate::api::Ask, open: bool, follow: Option<Entity<TextareaState>> },
     /// One of Claude's findings, until you add it to your review or dismiss it.
@@ -127,6 +131,8 @@ pub struct CodePane {
     more: usize,
     /// Asked for by "show them": once the file is in, all of it opens, down to the comments on lines outside the changes.
     reveal_all: bool,
+    /// Lines to show once the file being loaded whole comes: its section, and the lines.
+    reveal: Option<(SharedString, std::ops::Range<usize>)>,
     /// Inside a file's own viewer: its sections needn't each name the file.
     in_file: bool,
     /// A posted comment of yours being edited.
@@ -243,7 +249,7 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
     let mut out = Vec::new();
     if let Some(GNode::Context { location, snippet, .. }) = review.node_of(pid) {
         let key: SharedString = format!("{pid}/{}", location.path).into();
-        let section = Section { key: key.clone(), pid: pid.into(), path: location.path.clone(), hunks: Vec::new() };
+        let section = Section { key: key.clone(), pid: pid.into(), path: location.path.clone(), hunks: Vec::new(), last: None };
         match whole.get(&location.path) {
             Some(lines) => out.push((section, DiffFile::unchanged(key, &lines.join("\n")))),
             None => out.push((section, DiffFile::excerpts(key, [(snippet.start as usize, snippet.lines.join("\n").as_str())]))),
@@ -283,6 +289,7 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
                 after = hunk.lines.last().and_then(|l| if l.t == "-" { l.o.map(|o| (DiffSide::Original, o)) } else { l.n.map(|n| (DiffSide::Modified, n)) });
             }
         }
+        let last = (!whole.contains_key(file)).then(|| hunks.iter().filter_map(|h| h.lines.iter().rev().find_map(|l| l.n)).max()).flatten();
         match whole.get(file) {
             // One hunk from the first line to the last: the file's own lines between the changes.
             Some(lines) => {
@@ -324,7 +331,7 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
             }
         }
         match DiffFile::parse(&patch) {
-            Ok(files) => out.extend(files.into_iter().map(|f| (Section { key: f.path().clone(), pid: pid.into(), path: file.to_string(), hunks: heads.clone() }, f))),
+            Ok(files) => out.extend(files.into_iter().map(|f| (Section { key: f.path().clone(), pid: pid.into(), path: file.to_string(), hunks: heads.clone(), last }, f))),
             Err(error) => eprintln!("bobby: {file} didn't read as a diff: {error:?}"),
         }
     }
@@ -390,7 +397,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, in_file: false, editing: None, edit_keys: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), _subscriptions: vec![subscription, selection, pointed] };
         pane.window(cx);
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
@@ -528,6 +535,9 @@ impl CodePane {
                     this.whole.insert(path, Arc::new(lines));
                     let pids = this.pids.clone();
                     this.set_pages(pids, cx);
+                    if let Some((key, lines)) = this.reveal.take() {
+                        this.diff.update(cx, |diff, cx| diff.reveal_lines(&key, DiffSide::Modified, lines, cx));
+                    }
                     if std::mem::take(&mut this.reveal_all) {
                         this.diff.update(cx, |diff, cx| diff.expand_unchanged(cx));
                     }
@@ -941,6 +951,17 @@ impl CodePane {
         }
     }
 
+    /// "More above" or "more below" a hunk: these lines of its file, shown whole (the code between hunks folded) if
+    /// it isn't yet.
+    fn more_at(&mut self, key: SharedString, path: String, lines: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        if self.whole.contains_key(&path) {
+            self.diff.update(cx, |diff, cx| diff.reveal_lines(&key, DiffSide::Modified, lines, cx));
+        } else {
+            self.reveal = Some((key, lines));
+            self.toggle_whole(path, cx);
+        }
+    }
+
     /// `e`: opens what's folded; then ten more lines around every change of the page's file, each time. The rest of
     /// the file stays folded between them, a click away (its header's button goes back to the changed lines).
     pub fn expand(&mut self, pid: &str, cx: &mut Context<Self>) {
@@ -1065,15 +1086,22 @@ impl CodePane {
         let split = self.diff.read(cx).mode() == DiffMode::Split;
         for file in self.diff.read(cx).files() {
             let Some(section) = self.sections.get(file.path()) else { continue };
+            // More of the file around a hunk, when the server has it and there's more to show.
+            let more = review.caps.files && review.graph.files.iter().find(|f| f.path == section.path).is_none_or(|f| f.status != "deleted" && !f.binary);
+            if let (true, Some(line)) = (more, section.last) {
+                let at = DiffLinePosition::new(section.key.clone(), DiffSide::Modified, line as usize);
+                add(format!("below:{}", section.key), Some(at), None, Card::Below(section.key.clone(), section.path.clone(), line));
+            }
             for (i, head) in section.hunks.iter().enumerate() {
+                let above = (more && head.line > 1).then(|| (section.key.clone(), section.path.clone()));
                 let at = head.after.map(|(side, line)| DiffLinePosition::new(section.key.clone(), side, line as usize));
                 // Side by side a line's card sits on its own side: one on each, so the heading runs across.
                 let old = head.across.filter(|_| split).map(|line| DiffLinePosition::new(section.key.clone(), DiffSide::Original, line as usize));
                 let part = if old.is_some() { Part::New } else { Part::Whole };
                 if let Some(old) = old {
-                    add(format!("hunk:{}:{i}:old", section.key), Some(old), None, Card::Hunk(head.clone(), Part::Old));
+                    add(format!("hunk:{}:{i}:old", section.key), Some(old), None, Card::Hunk(head.clone(), Part::Old, None));
                 }
-                add(format!("hunk:{}:{i}", section.key), at.clone(), at.is_none().then(|| section.key.clone()), Card::Hunk(head.clone(), part));
+                add(format!("hunk:{}:{i}", section.key), at.clone(), at.is_none().then(|| section.key.clone()), Card::Hunk(head.clone(), part, above));
             }
         }
         if let (None, Some(range)) = (&self.composer, self.diff.read(cx).selected_lines()) {
@@ -1663,8 +1691,14 @@ impl CodePane {
                     .child(div().font_family(crate::ui::look(cx).prose).child(super::dialogs::claude_md(SharedString::from(format!("body:{id}")), note.body.clone(), &linked)))
                     .into_any_element()
             }
-            Card::Hunk(head, part) => {
+            Card::Hunk(head, part, above) => {
                 let l = crate::ui::look(cx);
+                let more = above.clone().map(|(key, path)| {
+                    let (pane, line) = (pane.clone(), head.line as usize);
+                    more_button(SharedString::from(format!("above:{key}:{line}")), "⋯ more above", l.signal, move |cx| {
+                        pane.update(cx, |this, cx| this.more_at(key.clone(), path.clone(), line.saturating_sub(12).max(1)..line, cx)).ok();
+                    })
+                });
                 h_flex()
                     .w_full()
                     .h(rems(1.5))
@@ -1677,6 +1711,23 @@ impl CodePane {
                     .when(*part != Part::New, |row| row.child(div().flex_none().child(format!("L{}", head.line))))
                     .child(div().flex_1().min_w_0().truncate().text_color(l.faint).child(if head.context.is_empty() || *part == Part::New { String::new() } else { format!("· {}", head.context) }))
                     .when(*part != Part::Old, |row| row.child(div().flex_none().text_color(l.ok).child(format!("+{}", head.added))).child(div().flex_none().text_color(l.risk).child(format!("−{}", head.removed))))
+                    .children(more)
+                    .into_any_element()
+            }
+            Card::Below(key, path, line) => {
+                let l = crate::ui::look(cx);
+                let (pane, key, path, line) = (pane.clone(), key.clone(), path.clone(), *line as usize);
+                h_flex()
+                    .w_full()
+                    .h(rems(1.5))
+                    .px(rems(0.75))
+                    .bg(l.hunk)
+                    .font_family(l.mono.clone())
+                    .text_size(rems(0.7))
+                    .text_color(l.muted)
+                    .child(more_button(SharedString::from(format!("below:{key}")), "⋯ more below", l.signal, move |cx| {
+                        pane.update(cx, |this, cx| this.more_at(key.clone(), path.clone(), line + 1..line + 13, cx)).ok();
+                    }))
                     .into_any_element()
             }
             Card::Selection(lines) => {
@@ -2229,4 +2280,16 @@ fn placeholder(kind: Kind) -> &'static str {
 
 pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
     v_flex().size_full().items_center().justify_center().text_color(cx.theme().muted_foreground).child(text.into())
+}
+
+/// "⋯ more above" or "⋯ more below" a hunk: 12 lines of its file a click.
+fn more_button(id: SharedString, label: &'static str, hover: Hsla, on: impl Fn(&mut App) + 'static) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .hover(move |t| t.text_color(hover))
+        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("12 more lines of the file · e opens 10 around every change").build(window, cx))
+        .on_click(move |_, _, cx| on(cx))
+        .child(label)
 }
