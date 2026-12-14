@@ -26,14 +26,14 @@ macro_rules! bound {
 pub const ACTIONS: &[Bound] = &[
     bound!("next", "Next page", "Moving", ["j", " "], Next),
     bound!("prev", "Previous page", "Moving", ["k"], Prev),
-    bound!("left", "Back along an edge: in Diff, a file that leads into this one (Outline: parent)", "Moving", ["ArrowLeft"], Left),
-    bound!("right", "On along an edge: in Diff, a file this one leads into (Outline: first nested page)", "Moving", ["ArrowRight"], Right),
-    bound!("up", "Previous page at the same level (Outline: row; Diff: the file above)", "Moving", ["ArrowUp"], Up),
-    bound!("down", "Next page at the same level (Outline: row; Diff: the file below)", "Moving", ["ArrowDown"], Down),
+    bound!("left", "Back along an edge: in Diff, a node that leads into this one (Outline: parent)", "Moving", ["ArrowLeft"], Left),
+    bound!("right", "On along an edge: in Diff, a node this one leads into (Outline: first nested page)", "Moving", ["ArrowRight"], Right),
+    bound!("up", "Previous page at the same level (Outline: row; Diff: the node above)", "Moving", ["ArrowUp"], Up),
+    bound!("down", "Next page at the same level (Outline: row; Diff: the node below)", "Moving", ["ArrowDown"], Down),
     bound!("treeUp", "As ↑", "Moving", ["Shift+ArrowUp"], TreeUp),
     bound!("treeDown", "As ↓", "Moving", ["Shift+ArrowDown"], TreeDown),
-    bound!("back", "Back to where you were before", "Moving", ["Shift+ArrowLeft"], Back),
-    bound!("forth", "Forth to where you came back from", "Moving", ["Shift+ArrowRight"], Forth),
+    bound!("back", "Back: in Diff, the node you were on before (elsewhere, as ←)", "Moving", ["Shift+ArrowLeft"], Back),
+    bound!("forth", "Forth: in Diff, the node you came back from (elsewhere, as →)", "Moving", ["Shift+ArrowRight"], Forth),
     bound!("nextCore", "Next core", "Moving", ["J"], NextCore),
     bound!("prevCore", "Previous core", "Moving", ["K"], PrevCore),
     bound!("entry", "Back to the entry point, where a load starts", "Moving", ["!"], Entry),
@@ -43,9 +43,9 @@ pub const ACTIONS: &[Bound] = &[
     bound!("zoomIn", "Zoom in: overview → core → page", "Moving", ["Enter", "+", "="], ZoomIn),
     bound!("zoomOut", "Zoom out (esc also closes what's open first)", "Moving", ["Escape", "-", "_"], ZoomOut),
     bound!("focus", "Focus mode: what you're on fills the screen; again to go back", "Reading", ["f"], Fill),
-    bound!("fit", "Fit: the file you're on, as wide as it goes with its top at the top; again to go back", "Reading", ["d"], Fit),
+    bound!("fit", "Fit: the file you're on, as wide as it goes with its top at the top (as a double-click in the file tree); again to go back", "Reading", ["d"], Fit),
     bound!("fullScreen", "Details: the page on its own, with what it relies on and affects; again to go back", "Reading", ["g"], FullScreen),
-    bound!("expand", "Open collapsed code: the whole file around the changes", "Reading", ["e"], Expand),
+    bound!("expand", "Open collapsed code, then more context", "Reading", ["e"], Expand),
     bound!("nextView", "Next view, to the right: Conversation, Map, Lens, Outline, Flow, Diff", "Reading", ["v", "Ctrl+."], NextView),
     bound!("prevView", "Previous view, to the left", "Reading", ["Ctrl+,"], PrevView),
     bound!("view:conversation", "Switch to Conversation", "Reading", ["Ctrl+1"], ViewConversation),
@@ -178,6 +178,9 @@ pub fn key_name(key: &str) -> String {
         "ArrowUp" => "↑".into(),
         "ArrowDown" => "↓".into(),
         "!" => "shift 1".into(),
+        "Tab" => "tab".into(),
+        "Backspace" => "⌫".into(),
+        "Delete" => "del".into(),
         other => other.to_string(),
     };
     if let Some(rest) = key.strip_prefix("Ctrl+") {
@@ -342,24 +345,19 @@ impl Render for KeysEditor {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let Some(id) = this.recording else { return };
                 cx.stop_propagation();
-                this.recording = None;
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.shift {
+                    this.recording = None;
                     return cx.notify();
                 }
-                match spelling_of(&event.keystroke) {
-                    Some(key) => {
-                        let settings = this.review.read(cx).settings.clone();
-                        let mut keys = ACTIONS.iter().find(|a| a.id == id).map(|a| keys_of(&settings, a)).unwrap_or_default();
-                        if !keys.contains(&key) {
-                            keys.push(key);
-                        }
-                        this.set(id, keys, cx)
-                    }
-                    None => {
-                        this.said = Some("That key can't be bound.".into());
-                        cx.notify()
-                    }
+                // A key that can't be bound (tab, ⌘ or ⌥ with a key) is passed over: it still waits for one that can.
+                let Some(key) = spelling_of(&event.keystroke) else { return };
+                this.recording = None;
+                let settings = this.review.read(cx).settings.clone();
+                let mut keys = ACTIONS.iter().find(|a| a.id == id).map(|a| keys_of(&settings, a)).unwrap_or_default();
+                if !keys.contains(&key) {
+                    keys.push(key);
                 }
+                this.set(id, keys, cx)
             }))
             .gap_2()
             .child(div().text_sm().text_color(l.muted).child("Click + and press a key to bind it; a key bound elsewhere moves here. Saved for every review."))
