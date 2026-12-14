@@ -1469,6 +1469,15 @@ impl Render for Inspector {
                 let by: i32 = match event.keystroke.key.as_str() {
                     "down" | "j" => 1,
                     "up" | "k" => -1,
+                    // Enter opens or closes the selected use's code.
+                    "enter" => {
+                        if let Some((path, line, _)) = this.sel.and_then(|i| this.rows.borrow().get(i).cloned()) {
+                            cx.stop_propagation();
+                            this.reveal.set(true);
+                            this.toggle(path, line, cx);
+                        }
+                        return;
+                    }
                     "o" => {
                         let at = this.sel.and_then(|i| this.rows.borrow().get(i).cloned());
                         if let Some((path, line, true)) = at {
