@@ -134,6 +134,10 @@ pub struct Review {
     pub target: Option<(String, u32)>,
     /// A file whose outdated threads Conversation is to open on: its first unresolved one, brought into view.
     pub conv_target: Option<String>,
+    /// An outdated thread Conversation is to open on, by its first comment's id (`N` sends it there).
+    pub conv_thread: Option<String>,
+    /// The thread `N` went to, by its first comment's id, and when: it opens, and flashes for a moment.
+    pub reveal_thread: Option<(String, std::time::Instant)>,
 }
 
 impl EventEmitter<Changed> for Review {}
@@ -227,6 +231,8 @@ impl Review {
             from_code: false,
             target: None,
             conv_target: None,
+            conv_thread: None,
+            reveal_thread: None,
         };
         review.claude_ready = review.graph.generator.tree == "claude";
         review.ix = review.index();

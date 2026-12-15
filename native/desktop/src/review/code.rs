@@ -411,6 +411,10 @@ impl CodePane {
                 let target = review.read(cx).target.clone();
                 if target != this.scrolled_to {
                     this.scrolled_to = target.clone();
+                    // `N` went to a thread here: it opens, however it was folded.
+                    if let Some((id, _)) = review.read(cx).reveal_thread.clone().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        this.folds.insert(id, true);
+                    }
                     if let Some(at) = target.and_then(|(path, line)| this.place(&path, DiffSide::Modified, line, cx)) {
                         this.diff.update(cx, |diff, cx| diff.scroll_to_line(at, cx));
                     }
@@ -1680,7 +1684,18 @@ impl CodePane {
             }
             card = card.child(footer);
         }
-        card.into_any_element()
+        // Just gone to with `N`: a ring that holds, then fades.
+        match model.reveal_thread.as_ref().filter(|(id, at)| *id == root.id && at.elapsed() < std::time::Duration::from_millis(1400)) {
+            Some((id, at)) => {
+                let signal = crate::ui::look(cx).signal;
+                card.with_animation(SharedString::from(format!("flash:{id}:{at:?}")), Animation::new(std::time::Duration::from_millis(1400)), move |card, t| {
+                    let alpha = if t < 0.4 { 0.35 } else { 0.35 * (1. - (t - 0.4) / 0.6) };
+                    card.shadow(vec![BoxShadow { color: signal.opacity(alpha), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }])
+                })
+                .into_any_element()
+            }
+            None => card.into_any_element(),
+        }
     }
 
     fn render_card(pane: &WeakEntity<Self>, review: &Entity<Review>, id: &SharedString, card: &Card, cx: &App) -> AnyElement {

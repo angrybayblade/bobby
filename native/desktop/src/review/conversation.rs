@@ -738,9 +738,19 @@ impl Render for ConversationView {
                 if let Row::Thread(t) = &self.rows[at] {
                     self.folds.insert(data.threads[*t].id.clone(), true);
                 }
-                self.list.scroll_to_reveal_item(at);
+                self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) });
             }
             self.review.update(cx, |r, _| r.conv_target = None);
+        }
+        // Sent here by `N` for one outdated thread: it opens and comes into view.
+        if let (Some(id), Some(data)) = (self.review.read(cx).conv_thread.clone(), self.data.as_ref()) {
+            if let Some(at) = self.rows.iter().position(|row| matches!(row, Row::Thread(t) if data.threads[*t].comments.first().is_some_and(|c| c.id == id))) {
+                if let Row::Thread(t) = &self.rows[at] {
+                    self.folds.insert(data.threads[*t].id.clone(), true);
+                }
+                self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) });
+            }
+            self.review.update(cx, |r, _| r.conv_thread = None);
         }
         list(self.list.clone(), cx.processor(|this: &mut Self, ix: usize, _, cx| this.row(ix, cx))).size_full().into_any_element()
     }

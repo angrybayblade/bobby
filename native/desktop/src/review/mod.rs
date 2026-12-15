@@ -999,32 +999,42 @@ impl ReviewView {
         }
     }
 
+    /// `N`: the next unresolved thread after the last one it went to (else the first at or after where you are), opened
+    /// and flashed; an outdated one opens in Conversation. Wraps around.
     fn next_unresolved(&mut self, cx: &mut Context<Self>) {
         let target = {
             let r = self.review.read(cx);
-            let mut open: Vec<(usize, u32, String, String)> = r
+            let shown = |path: &str| !r.file_pages(path).is_empty() || r.hunks_of(LOW).iter().any(|h| h.file == path);
+            // (where in the walk, line, path, first comment's id, outdated)
+            let mut open: Vec<(usize, u32, String, String, bool)> = r
                 .threads()
                 .iter()
                 .map(|t| t[0])
-                .filter(|c| !c.resolved && !c.pending && !c.file)
-                .filter_map(|c| r.pid_at(&c.path, Some(c.line)).and_then(|pid| r.walk_pos(&pid).map(|at| (at, c.line, c.path.clone(), c.id.clone()))))
+                .filter(|c| !c.resolved && !c.pending && !c.file && shown(&c.path))
+                .filter_map(|c| r.pid_at(&c.path, Some(c.line)).and_then(|pid| r.walk_pos(&pid).map(|at| (at, c.line, c.path.clone(), c.id.clone(), false))))
                 .collect();
             open.sort();
+            open.extend(r.graph.outdated.iter().filter(|o| !o.resolved && shown(&o.path)).map(|o| (usize::MAX, 0, o.path.clone(), o.id.clone(), true)));
             // Each in turn: the one after the last this went to; else the first from where you are.
             let last = self.last_thread.as_ref().and_then(|id| open.iter().position(|t| t.3 == *id));
             let here = r.walk_pos(&r.focus).unwrap_or(0);
             let next = match last {
                 Some(at) => open.get((at + 1) % open.len()),
-                None => open.iter().find(|t| t.0 >= here).or(open.first()),
+                None => open.iter().find(|t| !t.4 && t.0 >= here).or(open.first()),
             };
-            next.map(|t| (t.2.clone(), t.1, t.3.clone()))
+            next.cloned()
         };
         match target {
-            Some((path, line, id)) => self.review.update(cx, |r, cx| {
-                self.last_thread = Some(id);
+            Some((_, line, path, id, outdated)) => self.review.update(cx, |r, cx| {
+                self.last_thread = Some(id.clone());
+                if outdated {
+                    r.conv_thread = Some(id);
+                    return r.set_view("conversation", cx);
+                }
                 if r.view == "conversation" {
                     r.set_view("diff", cx);
                 }
+                r.reveal_thread = Some((id, std::time::Instant::now()));
                 r.go_to_line(&path, Some(line), 2, cx)
             }),
             None => self.say(String::new(), "No unresolved threads: every GitHub thread here is resolved.".into(), 4, cx),
