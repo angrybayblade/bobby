@@ -36,6 +36,8 @@ pub struct ConversationView {
     confirm: Option<String>,
     /// The comment you're choosing a reaction for.
     picking: Option<String>,
+    /// A thread just scrolled to the top, moved to the middle once it's measured, as the web centres it; and the frames tried.
+    centre: Option<(usize, u8)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -54,7 +56,7 @@ impl ConversationView {
                 }
             }),
         ];
-        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, posted: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, posted: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, centre: None, _subscriptions: subscriptions };
         view.load(false, cx);
         // GitHub moves on while you read: ask again every half minute.
         cx.spawn(async move |this, cx| loop {
@@ -731,6 +733,22 @@ impl Render for ConversationView {
             }
         }
         self.rows = rows;
+        // The thread scrolled to last frame has its height now: it moves down to the middle. One taller than the
+        // pane stays at the top, so its header shows (the web would centre it and cut the header off).
+        if let Some((at, tries)) = self.centre.take() {
+            match self.list.bounds_for_item(at) {
+                Some(item) => {
+                    let view = self.list.viewport_bounds();
+                    let want = view.top() + ((view.size.height - item.size.height) / 2.).max(px(0.));
+                    self.list.scroll_by(item.top() - want);
+                }
+                None if tries < 4 => {
+                    self.centre = Some((at, tries + 1));
+                    cx.notify();
+                }
+                None => {}
+            }
+        }
         // Sent here for a file's outdated threads: its first unresolved one, opened and brought into view.
         if let (Some(path), Some(data)) = (self.review.read(cx).conv_target.clone(), self.data.as_ref()) {
             let pick = |want_open: bool| self.rows.iter().position(|row| matches!(row, Row::Thread(t) if data.threads[*t].path == path && data.threads[*t].outdated && (!want_open || !data.threads[*t].resolved)));
@@ -739,6 +757,8 @@ impl Render for ConversationView {
                     self.folds.insert(data.threads[*t].id.clone(), true);
                 }
                 self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) });
+                self.centre = Some((at, 0));
+                cx.notify();
             }
             self.review.update(cx, |r, _| r.conv_target = None);
         }
@@ -749,6 +769,8 @@ impl Render for ConversationView {
                     self.folds.insert(data.threads[*t].id.clone(), true);
                 }
                 self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) });
+                self.centre = Some((at, 0));
+                cx.notify();
             }
             self.review.update(cx, |r, _| r.conv_thread = None);
         }
