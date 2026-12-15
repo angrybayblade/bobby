@@ -1186,14 +1186,18 @@ impl Review {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
+        self.write_or(route, body, cx, move |this, sent, cx| match sent {
+            Ok(answer) => then(this, answer, cx),
+            Err(error) => cx.emit(Changed::Toast(format!("{what}: {error}"))),
+        });
+    }
+
+    /// As `write`, for a caller that says what went wrong itself: it's handed the answer or the error.
+    fn write_or<T: serde::de::DeserializeOwned + Send + 'static>(&mut self, route: &'static str, body: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static) {
         let (client, id) = (self.client.clone(), self.id.clone());
         cx.spawn(async move |this, cx| {
             let sent = cx.background_spawn(async move { client.send::<T>(&id, route, body) }).await;
-            this.update(cx, |this, cx| match sent {
-                Ok(answer) => then(this, answer, cx),
-                Err(error) => cx.emit(Changed::Toast(format!("{what}: {error}"))),
-            })
-            .ok();
+            this.update(cx, |this, cx| then(this, sent.map_err(|error| error.to_string()), cx)).ok();
         })
         .detach();
     }
@@ -1268,8 +1272,15 @@ impl Review {
     }
 
     /// Edits a comment of yours that's already on GitHub.
-    pub fn edit_posted(&mut self, kind: &'static str, comment: &str, body: String, cx: &mut Context<Self>) {
-        self.write("Couldn't save it", "posted/edit", json!({ "kind": kind, "id": comment, "body": body }), cx, |this, d: Discussion, cx| this.set_discussion(d.comments, d.outdated, cx));
+    /// `done` hears `None` once it's saved, or why it wasn't: the box stays open with that, as on the web.
+    pub fn edit_posted(&mut self, kind: &'static str, comment: &str, body: String, cx: &mut Context<Self>, done: impl FnOnce(Option<String>, &mut gpui_kit::App) + 'static) {
+        self.write_or("posted/edit", json!({ "kind": kind, "id": comment, "body": body }), cx, move |this, sent: Result<Discussion, String>, cx| match sent {
+            Ok(d) => {
+                this.set_discussion(d.comments, d.outdated, cx);
+                done(None, cx);
+            }
+            Err(error) => done(Some(error), cx),
+        });
     }
 
     /// Deletes a comment of yours from GitHub.

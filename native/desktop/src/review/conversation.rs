@@ -34,6 +34,8 @@ pub struct ConversationView {
     /// A comment of yours being edited (its id), and one a second click deletes.
     editing: Option<(String, Entity<TextareaState>)>,
     confirm: Option<String>,
+    /// Why the last save of the comment being edited failed: said under its box, which stays open.
+    edit_error: Option<String>,
     /// The comment you're choosing a reaction for.
     picking: Option<String>,
     /// A thread just scrolled to the top, moved to the middle once it's measured, as the web centres it; and the frames tried.
@@ -56,7 +58,7 @@ impl ConversationView {
                 }
             }),
         ];
-        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, posted: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, centre: None, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, posted: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, edit_error: None, centre: None, _subscriptions: subscriptions };
         view.load(false, cx);
         // GitHub moves on while you read: ask again every half minute.
         cx.spawn(async move |this, cx| loop {
@@ -223,15 +225,12 @@ impl ConversationView {
                     cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::PressEnter { secondary: true, .. }) && this.editing.as_ref().is_some_and(|e| e.0 == id) {
                             let body = input.read(cx).value().trim().to_string();
-                            if !body.is_empty() {
-                                this.review.update(cx, |r, cx| r.edit_posted(kind, &id, body, cx));
-                            }
-                            this.editing = None;
-                            cx.notify();
+                            this.save_edit(kind, id.clone(), body, cx);
                         }
                     })
                     .detach();
                     this.editing = Some((edit_id.clone(), input));
+                    this.edit_error = None;
                     cx.notify();
                 })))
                 .child(Button::new(SharedString::from(format!("gone:{id}"))).xsmall().ghost().label(if sure { "Delete it? Click again" } else { "Delete" }).on_click(cx.listener(move |this, _, _, cx| {
@@ -259,6 +258,32 @@ impl ConversationView {
         )
     }
 
+    /// Saves an edit to a comment of yours on GitHub. The box closes once it's saved; a failed save keeps it open
+    /// with what went wrong, and an empty one does nothing, as on the web.
+    fn save_edit(&mut self, kind: &'static str, id: String, body: String, cx: &mut Context<Self>) {
+        if body.is_empty() {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        self.review.update(cx, |r, cx| {
+            r.edit_posted(kind, &id.clone(), body, cx, move |failed, cx| {
+                me.update(cx, |this, cx| {
+                    if this.editing.as_ref().is_some_and(|e| e.0 == id) {
+                        match failed {
+                            None => {
+                                this.editing = None;
+                                this.edit_error = None;
+                            }
+                            Some(error) => this.edit_error = Some(format!("Couldn't save it: {error}")),
+                        }
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+        });
+    }
+
     /// A comment's text; or, while you're editing it, the box and its Save.
     fn body_of(&self, kind: &'static str, id: &str, body: &str, cx: &mut Context<Self>) -> AnyElement {
         let Some((_, input)) = self.editing.clone().filter(|e| e.0 == id) else {
@@ -272,6 +297,7 @@ impl ConversationView {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
                     this.editing = None;
+                    this.edit_error = None;
                     cx.notify();
                 }
             }))
@@ -280,17 +306,15 @@ impl ConversationView {
                 h_flex()
                     .gap_2()
                     .justify_end()
+                    .children(self.edit_error.clone().map(|error| div().flex_1().min_w_0().text_xs().text_color(cx.theme().red).child(error)))
                     .child(Button::new("edit-cancel").xsmall().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
                         this.editing = None;
+                        this.edit_error = None;
                         cx.notify();
                     })))
                     .child(Button::new("edit-save").xsmall().primary().label("Save").on_click(cx.listener(move |this, _, _, cx| {
                         let body = saved.read(cx).value().trim().to_string();
-                        if !body.is_empty() {
-                            this.review.update(cx, |r, cx| r.edit_posted(kind, &id, body, cx));
-                        }
-                        this.editing = None;
-                        cx.notify();
+                        this.save_edit(kind, id.clone(), body, cx);
                     }))),
             )
             .into_any_element()
@@ -465,7 +489,7 @@ impl ConversationView {
                 );
             }
             None => {
-                let (node, resolved, model) = (thread.id.clone(), thread.resolved, self.review.clone());
+                let (node, fold, resolved, model) = (thread.id.clone(), thread.id.clone(), thread.resolved, self.review.clone());
                 footer = footer
                     .child(Button::new(SharedString::from(format!("reply:{first}"))).small().outline().label("Reply…").on_click(cx.listener(move |this, _, window, cx| {
                         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10).placeholder("Reply…"));
@@ -480,7 +504,11 @@ impl ConversationView {
                         this.reply = Some((first.clone(), input));
                         cx.notify();
                     })))
-                    .child(Button::new(SharedString::from(format!("resolve:{}", thread.id))).small().ghost().label(if resolved { "Unresolve conversation" } else { "Resolve conversation" }).on_click(move |_, _, cx| model.update(cx, |r, cx| r.resolve(&node, !resolved, cx))));
+                    .child(Button::new(SharedString::from(format!("resolve:{}", thread.id))).small().ghost().label(if resolved { "Unresolve conversation" } else { "Resolve conversation" }).on_click(cx.listener(move |this, _, _, cx| {
+                        // Your open or folded choice goes: resolved, it folds as resolved threads start out.
+                        this.folds.remove(&fold);
+                        model.update(cx, |r, cx| r.resolve(&node, !resolved, cx));
+                    })));
             }
         }
         block.child(footer).into_any_element()
