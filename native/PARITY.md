@@ -160,7 +160,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Pending-review comments tagged, no footer
 - [x] Undo after deleting a draft or note
 - [x] New-comment toast
-- [~] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
+- [x] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
 - [x] The Resolved threads setting (hidden)
 - [~] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
 - [x] Drafts and private notes collapse: one, a file's, the PR's
