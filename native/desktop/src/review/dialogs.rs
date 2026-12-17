@@ -2159,15 +2159,15 @@ pub fn server_card(review: Entity<Review>, id: String, window: &mut Window, cx: 
     window.open_dialog(cx, move |dialog, _, cx| {
         let l = crate::ui::look(cx);
         let para = |t: String| div().text_sm().text_color(l.muted).child(t);
-        let act = |name: &'static str, label: String, route: &'static str, never: bool, primary: bool| {
+        let act = |name: &'static str, label: String, choice: &'static str, never: bool, primary: bool| {
             let (review, id) = (review.clone(), id.clone());
             let button = Button::new(name).label(label).on_click(move |_, window, cx| {
-                review.update(cx, |r, cx| r.post(route, json!({ "id": id, "never": never }), cx));
                 window.close_dialog(cx);
+                review.update(cx, |r, cx| r.server_act(choice, id.clone(), never, cx));
             });
             if primary { button.primary() } else { button }
         };
-        let later = |row: Div| row.child(act("later", "Not now".into(), "servers/decline", false, false)).child(act("never", format!("Never for {title}"), "servers/decline", true, false));
+        let later = |row: Div| row.child(act("later", "Not now".into(), "decline", false, false)).child(act("never", format!("Never for {title}"), "decline", true, false));
         let why = para(format!("With it, ⌘-click and hover know locals, methods called on values, and types in {title} code. Without it, they find what imports can."));
         let body = v_flex().gap_3();
         let (heading, body) = match state.as_str() {
@@ -2177,7 +2177,7 @@ pub fn server_card(review: Entity<Review>, id: String, window: &mut Window, cx: 
                     format!("Set up {title} types?"),
                     body.child(why)
                         .child(v_flex().gap_1().child(fact("Installs", text(&server["offer"]["from"]))).child(fact("Size", text(&server["offer"]["size"]))).child(fact("Into", "~/.bobby/servers".into())).child(fact("Runs", "Only while Bobby does. It reads the PR's code and never runs it.".into())))
-                        .child(later(h_flex().gap_2().child(act("install", "Install".into(), "servers/install", false, true)))),
+                        .child(later(h_flex().gap_2().child(act("install", "Install".into(), "install", false, true)))),
                 )
             }
             "missing" => {
@@ -2186,10 +2186,14 @@ pub fn server_card(review: Entity<Review>, id: String, window: &mut Window, cx: 
                 if !command.is_empty() {
                     let copied = command.clone();
                     row = row
-                        .child(Button::new("copy").label("Copy command").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        .child(Button::new("copy").label("Copy command").on_click({
+                            let review = review.clone();
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                                review.update(cx, |_, cx| cx.emit(Changed::Toast("Copied. Run it in a terminal, then Check again.".into())));
+                            }
                         }))
-                        .child(act("check", "Check again".into(), "servers/check", false, true));
+                        .child(act("check", "Check again".into(), "check", false, true));
                 }
                 (
                     format!("{title} types need setup"),
@@ -2198,7 +2202,7 @@ pub fn server_card(review: Entity<Review>, id: String, window: &mut Window, cx: 
             }
             _ => (
                 format!("{title} types are off"),
-                body.child(para(format!("The {title} language server isn't running: {}", text(&server["error"])))).child(para("⌘-click and hover still find what imports can.".into())).child(later(h_flex().gap_2().child(act("again", "Try again".into(), "servers/install", false, true)))),
+                body.child(para(format!("The {title} language server isn't running: {}", text(&server["error"])))).child(para("⌘-click and hover still find what imports can.".into())).child(later(h_flex().gap_2().child(act("again", "Try again".into(), "install", false, true)))),
             ),
         };
         dialog.title(heading).w(px(520.)).child(body)

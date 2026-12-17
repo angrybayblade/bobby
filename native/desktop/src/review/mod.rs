@@ -145,6 +145,9 @@ impl ReviewView {
                 if let Changed::Answered(ask) = change {
                     this.tell_answer(ask.clone(), window, cx);
                 }
+                if let Changed::ServerCard(id) = change {
+                    dialogs::server_card(this.review.clone(), id.clone(), window, cx);
+                }
                 if let Changed::OpenPr(url) = change {
                     let number = url.rsplit('/').next().unwrap_or("").to_string();
                     let url = url.clone();

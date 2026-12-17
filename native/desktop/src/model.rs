@@ -42,6 +42,8 @@ pub enum Changed {
     Tour,
     /// Show what's new: the piece of news the chip offers.
     News,
+    /// Show a language server's card again (its id): you looked again and it's still not there.
+    ServerCard(String),
 }
 
 /// A placement and the core it's in.
@@ -597,6 +599,35 @@ impl Review {
             if let Err(error) = sent {
                 this.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Not saved: {error}")))).ok();
             }
+        })
+        .detach();
+    }
+
+    /// A language server's card's choice (`install`, `check` or `decline`): the servers as the answer says they now
+    /// stand, and after looking again for one that's still missing, its card again.
+    pub fn server_act(&mut self, act: &'static str, id: String, never: bool, cx: &mut Context<Self>) {
+        let (client, review) = (self.client.clone(), self.id.clone());
+        let route = match act {
+            "install" => "servers/install",
+            "check" => "servers/check",
+            _ => "servers/decline",
+        };
+        let body = json!({ "id": id, "never": never });
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_spawn(async move { client.send::<Value>(&review, route, body) }).await;
+            this.update(cx, |this, cx| match answer {
+                Ok(answer) => {
+                    if let Some(servers) = answer.get("servers").and_then(Value::as_array) {
+                        this.servers = servers.clone();
+                        cx.notify();
+                    }
+                    if act == "check" && this.servers.iter().any(|s| s["id"] == id.as_str() && s["state"] == "missing") {
+                        cx.emit(Changed::ServerCard(id));
+                    }
+                }
+                Err(error) => cx.emit(Changed::Toast(error)),
+            })
+            .ok();
         })
         .detach();
     }
