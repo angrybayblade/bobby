@@ -721,13 +721,16 @@ impl Render for HomeView {
                             }))
                             .children(release.map(|r| {
                                 let (tip, url) = (format!("Bobby {} is out. Update with: {}", r.version, r.how.clone().unwrap_or_default()), r.url.clone());
+                                // In the accent, as the web's .pill.signal: news, not a control.
+                                let signal = crate::ui::look(cx).signal;
                                 div()
                                     .id("release")
                                     .px_2()
                                     .py_0p5()
                                     .rounded_full()
                                     .border_1()
-                                    .border_color(border)
+                                    .border_color(signal)
+                                    .text_color(signal)
                                     .text_xs()
                                     .cursor_pointer()
                                     .child(format!("Update · {}", r.version))
