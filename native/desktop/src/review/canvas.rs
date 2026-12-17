@@ -139,6 +139,8 @@ pub struct DiffCanvas {
     links: Vec<(usize, usize)>,
     /// Ties between pages (from, to, label), each once: what the edges are drawn for.
     pairs: Rc<Vec<(String, String, Option<String>)>>,
+    /// Each tie's hover text, by its place in `pairs`: both ends' titles and how they relate.
+    tips: Rc<Vec<SharedString>>,
     /// Each page's file, and its place among the file's pages.
     at: Rc<HashMap<String, (usize, usize)>>,
     /// Reading the focus from a scroll of the file you're in, a moment after the scroll stops.
@@ -188,6 +190,10 @@ pub struct DiffCanvas {
     moving: Option<(usize, Point<Pixels>, (f32, f32))>,
     /// The section each viewer was last scrolled to, by its file: where its body starts, for anchoring edges.
     revealed: HashMap<String, String>,
+    /// The faint lines last painted, in the window, with what they stand for: what the pointer is tested against.
+    painted: Rc<RefCell<Vec<([Point<Pixels>; 4], f32, Tip)>>>,
+    /// The hover text of the faint line under the pointer, and where the pointer is on the stage.
+    edge_tip: Option<(f32, f32, SharedString)>,
     _subscription: Subscription,
 }
 
@@ -251,6 +257,7 @@ impl DiffCanvas {
             files: Vec::new(),
             links: Vec::new(),
             pairs: Default::default(),
+            tips: Default::default(),
             at: Default::default(),
             reading: None,
             scrolled: None,
@@ -276,6 +283,8 @@ impl DiffCanvas {
             placed: HashMap::new(),
             moving: None,
             revealed: HashMap::new(),
+            painted: Default::default(),
+            edge_tip: None,
             _subscription: subscription,
         };
         canvas.build(cx);
@@ -295,6 +304,49 @@ impl DiffCanvas {
     /// Ties between pages (from, to, label), across cores, each once.
     pub fn pairs(&self) -> Rc<Vec<(String, String, Option<String>)>> {
         self.pairs.clone()
+    }
+
+    /// The hover text of the faint line under the pointer, if the pointer is on one and not over a viewer.
+    fn edge_tip_at(&self, at: Point<Pixels>) -> Option<SharedString> {
+        let stage = self.stage?;
+        let (sx, sy) = (f32::from(at.x - stage.origin.x), f32::from(at.y - stage.origin.y));
+        let over_file = (0..self.files.len()).any(|f| {
+            let (x, y, w, h) = self.on_stage(f);
+            sx >= x && sx <= x + w && sy >= y && sy <= y + h
+        });
+        if over_file {
+            return None;
+        }
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        // The curve as 24 straight stretches; on it means within a few pixels of one.
+        let near = |pts: &[Point<Pixels>; 4], reach: f32| {
+            let [p0, p1, p2, p3] = pts.map(|p| (f32::from(p.x), f32::from(p.y)));
+            let at = |t: f32| {
+                let u = 1. - t;
+                let (a, b, c, d) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
+                (a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0, a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1)
+            };
+            let mut last = p0;
+            (1..=24).any(|i| {
+                let next = at(i as f32 / 24.);
+                let (dx, dy) = (next.0 - last.0, next.1 - last.1);
+                let t = (((x - last.0) * dx + (y - last.1) * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0., 1.);
+                let (cx_, cy) = (last.0 + t * dx, last.1 + t * dy);
+                last = next;
+                (x - cx_).powi(2) + (y - cy).powi(2) <= reach * reach
+            })
+        };
+        let tip = self.painted.borrow().iter().rev().find(|(pts, w, _)| near(pts, w / 2. + 4.)).map(|(_, _, tip)| *tip)?;
+        let name = |f: usize| self.files.get(f).map_or("", |file| file.path.rsplit('/').next().unwrap_or(""));
+        let many = |n: usize| format!("{n} relationship{}", if n == 1 { "" } else { "s" });
+        Some(match tip {
+            Tip::Pair(k) => self.tips.get(k)?.clone(),
+            Tip::Between(n, a, b) => format!("{} between {} and {}", many(n), name(a), name(b)).into(),
+            Tip::Pinned(n, ends) => {
+                let place = ends.iter().filter(|(_, pin)| *pin != 0).map(|(f, pin)| format!("{} in {}", if *pin < 0 { "↑" } else { "↓" }, name(*f))).collect::<Vec<_>>().join(", ");
+                format!("{} scrolled {place}", many(n)).into()
+            }
+        })
     }
 
     fn build(&mut self, cx: &mut Context<Self>) {
@@ -427,6 +479,9 @@ impl DiffCanvas {
                 }
             }
         }
+        // Hover names both ends and how they relate, as the web app's faint lines do.
+        let title = |pid: &str| review.get(pid).map_or("", |p| p.pl.title.as_str());
+        let tips: Vec<SharedString> = pairs.iter().map(|(a, b, label)| format!("{} → {}{}", title(a), title(b), label.as_ref().map_or(String::new(), |l| format!(" · {}", l.replace('`', "")))).into()).collect();
         let at: HashMap<String, (usize, usize)> = files.iter().enumerate().flat_map(|(f, file)| file.sections.iter().enumerate().map(move |(i, pid)| (pid.clone(), (f, i)))).collect();
         // Preferred order: by band, then by the walk.
         let mut by: Vec<usize> = (0..files.len()).collect();
@@ -468,6 +523,7 @@ impl DiffCanvas {
         self.files = files;
         self.links = links;
         self.pairs = Rc::new(pairs);
+        self.tips = Rc::new(tips);
         self.at = Rc::new(at);
         self.headings = headings;
         self.framed = false;
@@ -625,6 +681,7 @@ impl DiffCanvas {
 
     /// Zooms by `k` about a point of the stage, which stays where it is.
     fn zoom_at(&mut self, k: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.edge_tip = None;
         let Some(stage) = self.stage else { return };
         let (px_, py) = (f32::from(at.x - stage.origin.x), f32::from(at.y - stage.origin.y));
         let max = self.files.first().map_or(1., |f| self.fit_scale(f.w)).max(self.camera.s);
@@ -1032,6 +1089,7 @@ impl DiffCanvas {
     }
 
     fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.edge_tip = None;
         let delta = event.delta.pixel_delta(window.line_height());
         if event.modifiers.platform || event.modifiers.control {
             return self.zoom_at((f32::from(delta.y) * 0.01).exp(), event.position, cx);
@@ -1063,6 +1121,19 @@ struct Line {
     opacity: f32,
     arrow: bool,
     label: Option<String>,
+    /// A faint line's hover text, worked out only when the pointer is on it.
+    tip: Option<Tip>,
+}
+
+/// What a faint line stands for, for its hover text.
+#[derive(Clone, Copy)]
+enum Tip {
+    /// One tie, by its place in `pairs`.
+    Pair(usize),
+    /// How many ties between two files: past `BG_CAP` ties, a line is one per pair of files.
+    Between(usize, usize, usize),
+    /// How many ties whose ends are alike, each a page or a viewer's border (-1 top, 1 bottom) it's pinned to.
+    Pinned(usize, [(usize, i8); 2]),
 }
 
 /// What the edges are worked out from, when they're painted.
@@ -1157,7 +1228,7 @@ impl Edges {
                 }
                 focused.insert(k);
                 let ((ya, _), (yb, _)) = (anchor(fa, ia), anchor(fb, ib));
-                hot.push(Line { points: curve(fa, ya, fb, yb), width: 2., opacity: 1., arrow: true, label: label.as_ref().map(|l| l.replace('`', "")) });
+                hot.push(Line { points: curve(fa, ya, fb, yb), width: 2., opacity: 1., arrow: true, label: label.as_ref().map(|l| l.replace('`', "")), tip: None });
             }
         }
         if self.background {
@@ -1180,7 +1251,7 @@ impl Edges {
                 }
                 let ((ya, pa), (yb, pb)) = (anchor(fa, ia), anchor(fb, ib));
                 if pa == 0 && pb == 0 {
-                    out.push(Line { points: curve(fa, ya, fb, yb), width: 1.5, opacity: 0.16, arrow: false, label: None });
+                    out.push(Line { points: curve(fa, ya, fb, yb), width: 1.5, opacity: 0.16, arrow: false, label: None, tip: Some(Tip::Pair(k)) });
                     continue;
                 }
                 let key = |f: usize, i: usize, pin: i8| if pin == 0 { (f, 0, i) } else { (f, pin, 0) };
@@ -1194,7 +1265,8 @@ impl Edges {
                 groups.entry((ka, kb)).or_insert((0, y1, y2)).0 += 1;
             }
             for ((ka, kb), (n, ya, yb)) in groups {
-                out.push(Line { points: curve(ka.0, ya, kb.0, yb), width: 1.5 + (n as f32).ln(), opacity: 0.24, arrow: false, label: None });
+                let tip = if ka.1 == 2 { Tip::Between(n, ka.0, kb.0) } else { Tip::Pinned(n, [(ka.0, ka.1), (kb.0, kb.1)]) };
+                out.push(Line { points: curve(ka.0, ya, kb.0, yb), width: 1.5 + (n as f32).ln(), opacity: 0.24, arrow: false, label: None, tip: Some(tip) });
             }
         }
         out.extend(hot);
@@ -1262,7 +1334,7 @@ impl Render for DiffCanvas {
         let edges = Edges { places, pairs: self.pairs.clone(), at: self.at.clone(), active: active.filter(|_| level < 2), background: level != 2 && !self.engaged && self.review.read(cx).setting("edges", "all") != "focus" };
         let labels: Rc<RefCell<Vec<(Point<Pixels>, String)>>> = Default::default();
         let this = cx.entity();
-        let (stroke, painted) = (cx.theme().muted_foreground, labels.clone());
+        let (stroke, painted, hits) = (cx.theme().muted_foreground, labels.clone(), self.painted.clone());
         let wires = canvas(
             // The stage's place in the window, for turning the pointer's position into the stage's.
             move |bounds, _, cx| {
@@ -1283,6 +1355,7 @@ impl Render for DiffCanvas {
             },
             move |bounds, _, window, _| {
                 let lines = edges.lines(bounds);
+                *hits.borrow_mut() = lines.iter().filter_map(|line| Some((line.points, line.width, line.tip?))).collect();
                 // Paths aren't clipped to the stage by themselves, and a long edge would run over the file tree.
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     for line in lines {
@@ -1371,6 +1444,7 @@ impl Render for DiffCanvas {
                     });
                     if !over_file {
                         this.glide = None;
+                        this.edge_tip = None;
                         this.drag = Some((event.position, this.camera));
                         cx.notify();
                     }
@@ -1392,7 +1466,15 @@ impl Render for DiffCanvas {
                     }
                     return;
                 }
-                let Some((start, camera)) = this.drag else { return };
+                let Some((start, camera)) = this.drag else {
+                    // Hover text on a faint line, where it was first shown till the pointer is on another or off it.
+                    let tip = if event.pressed_button.is_none() { this.edge_tip_at(event.position) } else { None };
+                    if tip.as_ref() != this.edge_tip.as_ref().map(|(_, _, t)| t) {
+                        this.edge_tip = tip.zip(this.stage).map(|(tip, stage)| (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y), tip));
+                        cx.notify();
+                    }
+                    return;
+                };
                 if event.pressed_button != Some(MouseButton::Left) {
                     this.drag = None;
                     return;
@@ -1422,6 +1504,33 @@ impl Render for DiffCanvas {
             }))
             .children(viewers)
             .child(tags)
+            .when_some(self.edge_tip.clone(), |stage, (x, y, tip)| {
+                // Left of the pointer near the stage's right, above it near the bottom.
+                let left = (x + 12.).min(sw - 372.).max(4.);
+                let top = if y > sh - 64. { y - 40. } else { y + 18. };
+                stage.child(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .max_w(px(360.))
+                        .px_2()
+                        .py_0p5()
+                        .bg(cx.theme().tokens.popover)
+                        .text_color(cx.theme().popover_foreground)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .shadow_md()
+                        .rounded(cx.theme().radius)
+                        .text_sm()
+                        .child(tip),
+                )
+            })
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && this.edge_tip.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .into_any_element()
     }
 }
