@@ -234,7 +234,8 @@ export function startServer(app: App, port: number, { hostname = "127.0.0.1", al
           const pr = /^([\w.-]+)\/([\w.-]+)\/(\d+)(?:@((?:[0-9a-f]{7,40}\.\.)?[0-9a-f]{7,40}))?$/.exec(id);
           const arg = r ? (r.kind === "local" ? undefined : r.arg) : pr && pr[1] !== "local" ? `https://github.com/${pr[1]}/${pr[2]}/pull/${pr[3]}${pr[4] ? `/changes/${pr[4]}` : ""}` : null;
           if (!r && !arg) return json({ error: `No review ${id} is open. Open it from the home page, or with bobby <PR URL>.` }, 404);
-          try { await app.open(arg ?? undefined, r ? { repo: r.repoDir, ...(r.kind === "local" ? { base: r.baseRef } : {}) } : {}); } catch (e) { return json({ error: String((e as Error)?.message ?? e) }, 400); }
+          const { noLlm } = (await req.json().catch(() => ({}))) as { noLlm?: boolean }; // a client's test run: without Claude
+          try { await app.open(arg ?? undefined, { ...(r ? { repo: r.repoDir, ...(r.kind === "local" ? { base: r.baseRef } : {}) } : {}), ...(noLlm ? { noLlm } : {}) }); } catch (e) { return json({ error: String((e as Error)?.message ?? e) }, 400); }
           return json({ id });
         }
         const l = app.loading.get(id);
