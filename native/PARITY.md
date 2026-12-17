@@ -170,7 +170,7 @@ something this list missed; a line is never reworded to pass.
 - [x] A comment's link out to GitHub
 - [~] GitHub's own rendering of a comment (images, mentions, task lists); Claude's reference links in drafts and notes
 - [~] Suggest change goes in at the caret, and works on lines outside the hunks
-- [~] Your pending comments can be edited and deleted; a collapsed thread shows its faces and tags; C clears per-thread choices
+- [x] Your pending comments can be edited and deleted; a collapsed thread shows its faces and tags; C clears per-thread choices
 
 ## Diff (§4.1)
 - [x] A viewer per file placed as a graph (layered)
