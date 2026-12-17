@@ -255,7 +255,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Click neighbour, orbit dot, focus card
 - [x] Arrows: with no edge that way, the first page a dependency level over; ↑ ↓ among pages at the same level; a dead end does nothing
 - [x] At the overview the arrows move between cores' core changes and stop at the ends
-- [~] High-risk dot on neighbour cards; titles on the orbit's dots and the planets
+- [x] High-risk dot on neighbour cards; titles on the orbit's dots and the planets
 
 ## Other (§8)
 - [x] Commits picker and commit-range reviews
