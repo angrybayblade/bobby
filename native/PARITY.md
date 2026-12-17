@@ -62,7 +62,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Tour and what's new
 - [x] Toasts have a ✕, and the ones without a timeout stay until dismissed
 - [x] Key hints, pills, tooltips and toasts name your own keys, and drop what you have unbound
-- [~] A language server's chip opens its card: install, not now, never, copy the command, check again
+- [x] A language server's chip opens its card: install, not now, never, copy the command, check again
 - [x] Comments pill in the top bar: the count, and a click opens or collapses them all
 - [x] The PR title links to GitHub; a range reads `#N · title`
 - [x] The file tree opens the folder you are in and scrolls to the current file; folders close by their whole path
