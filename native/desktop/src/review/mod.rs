@@ -1056,6 +1056,8 @@ impl ReviewView {
         } else {
             format!("#{} {}", pr.number, pr.title)
         };
+        // A commit or range shows the commit, or "#N · title": the PR's own name, on hover.
+        let whole = (!pr.local() && pr.commit.is_some()).then(|| SharedString::from(format!("#{} {}", pr.number, pr.title)));
         // On GitHub: the PR, or the commit or range of it you're reading.
         let link = (!pr.local() && !pr.url.is_empty()).then(|| match &pr.commit {
             Some(commit) => format!("{}/changes/{}{}", pr.url, commit.from.as_ref().map(|from| format!("{from}..")).unwrap_or_default(), commit.sha),
@@ -1112,7 +1114,7 @@ impl ReviewView {
                     .child(img(format!("{}/bobby.svg", review.client.base())).size(px(22.)).flex_none())
                     .child("bobby"),
             )
-            .child(div().id("pr-title").flex_1().min_w_0().truncate().text_color(l.muted).child(title).when_some(link, |title, link| title.cursor_pointer().hover(|t| t.text_color(l.text)).on_click(move |_, _, cx| cx.open_url(&link))))
+            .child(div().id("pr-title").flex_1().min_w_0().truncate().text_color(l.muted).child(title).when_some(link, |title, link| title.cursor_pointer().hover(|t| t.text_color(l.text)).on_click(move |_, _, cx| cx.open_url(&link))).when_some(whole, |title, whole| title.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx))))
             .when(review.llm == "pending", |bar| bar.child(div().id("llm").child(pill("Claude is organising…", false, &l)).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The static tree is usable now").build(window, cx))))
             .when(review.llm != "pending" && review.tree_offered(), |bar| {
                 let key = keys::ACTIONS.iter().find(|a| a.id == "switchTree").and_then(|a| keys::keys_of(&review.settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_default();
