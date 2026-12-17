@@ -90,8 +90,19 @@ impl LensView {
                         }
                     })
                 })
-                .child(h_flex().gap_2().child(div().text_xs().text_color(muted).child((ci + 1).to_string())).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(core.title.clone())))
-                .child(div().h(px(36.)).overflow_hidden().text_sm().text_color(muted).child(core.summary.clone()))
+                // The title and summary can be cut short: hovering either shows it whole, as the web's titles do.
+                .child(h_flex().gap_2().child(div().text_xs().text_color(muted).child((ci + 1).to_string())).child({
+                    let title = core.title.clone();
+                    div().id(("title", ci)).flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(core.title.clone()).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx))
+                }))
+                .child({
+                    let summary = core.summary.clone();
+                    div().id(("summary", ci)).h(px(36.)).overflow_hidden().text_sm().text_color(muted).child(core.summary.clone()).tooltip(move |window, cx| {
+                        let summary = summary.clone();
+                        // A summary runs long: wrapped, so it stays in the window.
+                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(px(420.)).child(summary.clone())).build(window, cx)
+                    })
+                })
                 .child(h_flex().gap_1().flex_wrap().children(pages.iter().map(|p| div().size(px(7.)).rounded_full().bg(if review.is_reviewed(p) { ok } else { border }))))
         });
         v_flex()
@@ -171,6 +182,7 @@ impl LensView {
             let change = review.node_of(&pl.id).is_some_and(GNode::is_change);
             let current = pid == review.focus;
             let model = self.review.clone();
+            let tip = SharedString::from(format!("{}: {}", pl.band.text(), pl.title));
             orbit = orbit.child(
                 div()
                     .id(SharedString::from(format!("dot:{}", pl.id)))
@@ -181,6 +193,7 @@ impl LensView {
                     .when(change || current, |dot| dot.bg(if current { accent } else { muted }))
                     .when(review.is_reviewed(&pid), |dot| dot.opacity(0.35))
                     .cursor_pointer()
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(move |_, _, cx| model.update(cx, |r, cx| r.set_focus(&pid, None, cx))),
             );
         }
