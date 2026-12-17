@@ -841,6 +841,16 @@ pub struct Building {
     pub error: Option<String>,
 }
 
+/// Why a review's status didn't come.
+pub enum Polled {
+    /// The server didn't answer, or answered with an error: what it said.
+    Lost(String),
+    /// It answered that it isn't holding the review.
+    Closed,
+    /// It's building it again.
+    Building,
+}
+
 /// What asking for a review's graph can answer.
 pub enum Asked {
     Ready(Box<Graph>),
@@ -940,9 +950,26 @@ impl Client {
         Err(res.body_mut().read_json::<OpenError>().unwrap_or_else(|_| OpenError { error: "Bobby couldn't open this review.".into(), ..Default::default() }))
     }
 
-    /// Asks the server to hold a review it knows (from recents, or a PR's id).
+    /// How a review stands. `Err(Polled::Closed)`: the server isn't holding it (any more), as after it restarted.
+    pub fn status(&self, id: &str) -> Result<Status, Polled> {
+        let mut res = self.get(&format!("/r/{id}/api/status")).map_err(Polled::Lost)?;
+        if res.status().as_u16() == 202 {
+            return Err(Polled::Building);
+        }
+        if res.status().as_u16() == 404 {
+            let answer: Value = res.body_mut().read_json().unwrap_or_default();
+            if answer["closed"].as_bool() == Some(true) {
+                return Err(Polled::Closed);
+            }
+            return Err(Polled::Lost(answer["error"].as_str().map_or_else(|| "Bobby answered 404".into(), str::to_string)));
+        }
+        read(res).map_err(Polled::Lost)
+    }
+
+    /// Asks the server to hold a review it knows (from recents, or a PR's id). Without Claude from a screenshot run.
     pub fn open_review(&self, id: &str) -> Result<(), String> {
-        let mut res = self.post(&format!("/r/{id}/api/open"), json!({}))?;
+        let body = if crate::ui::shot() { json!({ "noLlm": true }) } else { json!({}) };
+        let mut res = self.post(&format!("/r/{id}/api/open"), body)?;
         if res.status().is_success() { Ok(()) } else { Err(error_of(&mut res)) }
     }
 

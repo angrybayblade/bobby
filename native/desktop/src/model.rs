@@ -1459,7 +1459,7 @@ impl Review {
             cx.background_executor().timer(Duration::from_millis(wait)).await;
             let status = {
                 let (client, id) = (client.clone(), id.clone());
-                cx.background_spawn(async move { client.review::<Status>(&id, "status") }).await
+                cx.background_spawn(async move { client.status(&id) }).await
             };
             // The server didn't answer: said once, until it does again.
             let status = match status {
@@ -1467,7 +1467,19 @@ impl Review {
                     this.update(cx, |this, _| this.lost = false).ok();
                     status
                 }
-                Err(error) => {
+                // It restarted, or let the review go while nothing asked: it opens it again, and you stay as you are,
+                // with whatever you were writing. Asked once; the polls go on while it builds.
+                Err(crate::api::Polled::Closed) => {
+                    if this.update(cx, |this, _| !std::mem::replace(&mut this.lost, true)).unwrap_or(false) {
+                        let (client, id) = (client.clone(), id.clone());
+                        if let Err(error) = cx.background_spawn(async move { client.open_review(&id) }).await {
+                            this.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Bobby had closed this review and couldn't open it again: {error}")))).ok();
+                        }
+                    }
+                    continue;
+                }
+                Err(crate::api::Polled::Building) => continue,
+                Err(crate::api::Polled::Lost(error)) => {
                     this.update(cx, |this, cx| {
                         if !std::mem::replace(&mut this.lost, true) {
                             cx.emit(Changed::Toast(format!("Bobby's server isn't answering: {error}")));
