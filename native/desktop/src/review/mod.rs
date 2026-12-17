@@ -93,6 +93,8 @@ pub struct ReviewView {
     seen_view: String,
     /// The piece of news offered this launch: one a launch, however many are unseen.
     news: Option<(&'static str, &'static str, &'static str)>,
+    /// The piece of news whose callout is open: seen when it closes.
+    news_open: Option<&'static str>,
     /// The callouts showing, pointing at parts of the page: the tour's, or a piece of news; and which one it's on.
     callout: Option<(Vec<Step>, usize)>,
     /// The unresolved thread `N` last went to: the next press goes on from it.
@@ -374,7 +376,7 @@ impl ReviewView {
         }));
         let news = dialogs::unseen_news(review.read(cx));
         let seen_view = review.read(cx).view.clone();
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, callout: None, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, last_input: std::time::Instant::now(), hidden_at: None, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, callout: None, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, news_open: None, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, last_input: std::time::Instant::now(), hidden_at: None, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// The tour: what the bars and the keys are for, each callout pointing at what it's about, with your keys.
@@ -397,7 +399,8 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// What's new: the chip's piece of news as a callout over it, with what it offers to do; and it's seen.
+    /// What's new: the chip's piece of news as a callout over it, with what it offers to do. It's seen once the
+    /// callout closes, and the chip goes with it.
     fn show_news(&mut self, cx: &mut Context<Self>) {
         let Some(news) = self.news.filter(|news| dialogs::unseen_news(self.review.read(cx)).is_some_and(|unseen| unseen.0 == news.0)) else { return };
         let act = {
@@ -410,13 +413,10 @@ impl ReviewView {
                 _ => None,
             }
         };
-        self.review.update(cx, |r, cx| {
-            let mut seen: Vec<serde_json::Value> = r.settings.get("news").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
-            seen.push(json!(news.0));
-            r.save_settings(json!({ "news": seen }), cx);
-        });
+        let body = news.2.replace("{help}", &keys::cap(&self.review.read(cx).settings, "help"));
         self.toast = None;
-        self.callout = Some((vec![Step { spot: Some(3), title: news.1.into(), body: news.2.into(), next: None, act }], 0));
+        self.callout = Some((vec![Step { spot: Some(4), title: news.1.into(), body, next: None, act }], 0));
+        self.news_open = Some(news.0);
         cx.notify();
     }
 
@@ -426,6 +426,7 @@ impl ReviewView {
             let to = *at as i32 + by;
             if by == 0 || to >= steps.len() as i32 {
                 self.callout = None;
+                self.news_seen(cx);
             } else {
                 *at = to.max(0) as usize;
             }
@@ -433,9 +434,20 @@ impl ReviewView {
         }
     }
 
+    /// The piece of news whose callout just closed is seen: it's never offered again.
+    fn news_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.news_open.take() else { return };
+        self.review.update(cx, |r, cx| {
+            let mut seen: Vec<serde_json::Value> = r.settings.get("news").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+            seen.push(json!(id));
+            r.save_settings(json!({ "news": seen }), cx);
+        });
+    }
+
     /// Does what a callout offers: the button beside "Not now".
     fn callout_act(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(act) = self.callout.take().and_then(|(steps, at)| steps.get(at).and_then(|s| s.act)).map(|a| a.1) else { return };
+        self.news_seen(cx);
         cx.notify();
         let (review, bobby) = (self.review.clone(), self.bobby.clone());
         match act {
@@ -1676,7 +1688,9 @@ impl ReviewView {
             h_flex().flex_none().gap(px(4.)).children(keys.into_iter().map(|key| kbd(key, &l))).child(div().pl(px(2.)).child(what))
         }))
         .children(self.news.filter(|news| dialogs::unseen_news(review).is_some_and(|unseen| unseen.0 == news.0)).map(|news| {
-            div().id("news").flex_none().cursor_pointer().child(pill(format!("New · {}", news.1), true, &l)).on_click(cx.listener(move |this, _, _, cx| this.review.update(cx, |_, cx| cx.emit(Changed::News))))
+            // At the far right, as the web's .newchip: a dot, then what's new.
+            let chip = h_flex().gap(px(6.)).px(px(9.)).py(px(2.)).rounded_full().border_1().border_color(l.signal).text_color(l.signal).text_size(px(12.)).hover(|chip| chip.bg(l.signal_soft)).child(div().size(px(6.)).rounded_full().bg(l.signal)).child(format!("New · {}", news.1));
+            div().id("news").relative().ml_auto().flex_none().cursor_pointer().child(chip).child(spot(4)).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("What's new").build(window, cx)).on_click(cx.listener(move |this, _, _, cx| this.review.update(cx, |_, cx| cx.emit(Changed::News))))
         }))
     }
 }
@@ -1991,8 +2005,8 @@ enum StepAct {
 
 thread_local! {
     /// Where the parts of the page a callout can point at were last drawn: the bar under the top, the view, the
-    /// views' switcher, the key hints.
-    static SPOTS: std::cell::RefCell<[Bounds<Pixels>; 4]> = Default::default();
+    /// views' switcher, the key hints, the chip of news.
+    static SPOTS: std::cell::RefCell<[Bounds<Pixels>; 5]> = Default::default();
 }
 
 /// How long without input counts as away: eight minutes, of `$BOBBY_MINUTE_MS` when that shortens them for a check.

@@ -2137,12 +2137,12 @@ impl Render for StackView {
 /// What's been added, oldest first: each offered once, as a chip at the end of the key hints.
 pub const NEWS: [(&str, &str, &str); 7] = [
     ("palette", "Command palette", "⌘K searches every command, core, file and page, and runs what you pick."),
-    ("tour", "A quick tour", "Let me show you how the walk, the views and the keys fit together, in four quick tips. You'll find it in the command palette whenever you want it again."),
-    ("inspect", "Inspect a name", "⌘-click a function, class or variable in the code to see where it's declared, its type and its code, in a window over the review."),
-    ("uses", "Where it's used", "⌘⇧-click a name to list everywhere it's used. Click a use to go there."),
-    ("keys", "Your own keys", "Bind any action to the keys you like: search \"keyboard shortcuts\" with ⌘K."),
+    ("tour", "A quick tour", "Let me show you how the walk, the views and the keys fit together, in four quick tips. You'll find it on {help} whenever you want it again."),
+    ("inspect", "Inspect a name", "⌘-click a function, class or variable in the code to see where it's declared, its type and its code, in a window over the review. ⌘-click inside to go deeper, esc to come back."),
+    ("uses", "Where it's used", "⌘⇧-click a name to list everywhere it's used: in the diff first, then elsewhere in the PR's files, then the rest of the codebase. Click a use to go there, or to read it right in the window."),
+    ("keys", "Your own keys", "Bind any action to the keys you like: {help}, then Customize keys, or search \"keyboard shortcuts\" with ⌘K."),
     ("commits", "Review some of a PR's commits", "The commits under review sit in the bar under the top, as 4a16...c2dd. Click them to pick one commit, or everything between two, as a review of its own."),
-    ("motion", "Motion: Off, all of it", "Prefer nothing moving? Set Motion to Off in Settings, or search \"motion\" with ⌘K."),
+    ("motion", "Motion: Off, all of it", "Prefer nothing moving? Set Motion to Off in Settings, or search \"motion\" with ⌘K. It now stops scrolls gliding too, so moving between files is instant."),
 ];
 
 /// The oldest piece of news you haven't seen.
@@ -2209,7 +2209,6 @@ pub fn server_card(review: Entity<Review>, id: String, window: &mut Window, cx: 
     });
 }
 
-/// Shows a piece of news, and remembers that you've seen it.
 // ── Claude's references ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /// A reference to code in what Claude writes (`ref://head/src/a.ts#L3-L9`): the side ("head" or "base"), the path,
