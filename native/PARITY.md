@@ -69,7 +69,7 @@ something this list missed; a line is never reworded to pass.
 - [x] File rows: the level by distance within the core, faint from another core; files by name; the total count
 - [x] Rabbit-hole and drift prompts with their buttons (flag and move on, keep going, park it)
 - [x] Welcome back after 8 minutes away by any input, with what came before; the break reminder counts active minutes and stays
-- [~] A lost server is said once; a review closed on the server reopens
+- [x] A lost server is said once; a review closed on the server reopens
 - [~] Refresh keeps your place: the graph swaps under you
 - [x] Opening another review from a review stays put until it is ready, and says so if it fails
 - [~] The tour as callouts on the page, with your keys; what's new one chip a launch, with its actions
