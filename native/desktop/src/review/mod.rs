@@ -388,6 +388,10 @@ impl ReviewView {
             Step { spot: Some(2), title: "Ways to see it".into(), body: format!("Lens, Outline, Flow and Diff show the same walk; Conversation is the PR's thread and Map how its behaviour changes. {} switches, {} goes back, and you keep your place.", k("nextView"), k("prevView")), next: None, act: None },
             Step { spot: Some(3), title: "Keys when you need them".into(), body: format!("These hints fade once you've used them. {} lists every key, ⌘K searches every command, and {} submits your review.", k("help"), k("submit")), next: Some("Start reviewing"), act: None },
         ];
+        // A part of the page that isn't drawn has nothing to point at: its step is left out. (Before the first
+        // frame nothing is drawn yet, and every step stays.)
+        let drawn = |ix: usize| SPOTS.with(|spots| spots.borrow()[ix].size.width > px(0.));
+        let steps: Vec<Step> = if drawn(1) { steps.into_iter().filter(|s| s.spot.is_none_or(drawn)).collect() } else { steps };
         self.toast = None; // it sits where callouts at the foot go
         self.callout = Some((steps, 0));
         cx.notify();
@@ -465,10 +469,10 @@ impl ReviewView {
         let (step, n) = (steps.get(*at)?, steps.len());
         let l = look(cx);
         let last = *at + 1 == n;
-        let (view, width, room) = (window.viewport_size(), px(380.), px(230.));
+        let (view, width, room) = (window.viewport_size(), px(340.), px(230.));
         let (m, gap, pad) = (px(12.), px(12.), px(4.));
         let at_spot = step.spot.map(|ix| SPOTS.with(|spots| spots.borrow()[ix])).filter(|b| b.size.width > px(0.) && b.size.height > px(0.));
-        let mut card = v_flex().id("callout").absolute().w(width).gap(px(8.)).p(px(16.)).rounded(px(6.)).border_1().border_color(l.signal).bg(l.bg).shadow_lg().occlude().text_size(px(14.));
+        let mut card = v_flex().id("callout").absolute().w(width).gap(px(8.)).px(px(18.)).py(px(14.)).rounded(px(4.)).border_1().border_color(l.line).bg(l.raised).shadow_lg().occlude().text_size(px(14.));
         card = match at_spot {
             None => card.left((view.width - width) / 2.).top(view.height * 0.3),
             Some(b) => {
@@ -484,7 +488,18 @@ impl ReviewView {
                 }
             }
         };
-        let ring = at_spot.map(|b| div().absolute().left(b.left() - pad).top(b.top() - pad).w(b.size.width + pad * 2.).h(b.size.height + pad * 2.).rounded(px(6.)).border_2().border_color(l.signal));
+        let ring = at_spot.map(|b| div().absolute().left(b.left() - pad).top(b.top() - pad).w(b.size.width + pad * 2.).h(b.size.height + pad * 2.).rounded(px(4.)).border_2().border_color(l.signal));
+        // Everything but what it points at is dimmed, as four panes round the ring (all of it, with nothing to point
+        // at). They take no clicks: the page under them still works.
+        let dim = l.bg.opacity(0.45);
+        let shade = |left: Pixels, top: Pixels, w: Pixels, h: Pixels| div().absolute().left(left).top(top).w(w.max(px(0.))).h(h.max(px(0.))).bg(dim);
+        let shades: Vec<Div> = match at_spot {
+            None => vec![shade(px(0.), px(0.), view.width, view.height)],
+            Some(b) => {
+                let (x0, y0, x1, y1) = (b.left() - pad, b.top() - pad, b.right() + pad, b.bottom() + pad);
+                vec![shade(px(0.), px(0.), view.width, y0), shade(px(0.), y1, view.width, view.height - y1), shade(px(0.), y0, x0, y1 - y0), shade(x1, y0, view.width - x1, y1 - y0)]
+            }
+        };
         let primary = match step.act {
             Some((label, _)) => h_flex()
                 .gap_2()
@@ -504,7 +519,7 @@ impl ReviewView {
                     .when(*at > 0, |row| row.child(Button::new("callout-back").small().label("Back").on_click(cx.listener(|this, _, _, cx| this.callout_go(-1, cx)))))
                     .child(primary),
             );
-        Some(div().absolute().top_0().left_0().size_full().children(ring).child(card).into_any_element())
+        Some(div().absolute().top_0().left_0().size_full().children(shades).children(ring).child(card).into_any_element())
     }
 
     /// A key, a click or a scroll: you're here. After more than eight minutes without one, by the clock: welcome back.
