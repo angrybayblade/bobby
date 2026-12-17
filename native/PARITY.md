@@ -31,7 +31,7 @@ something this list missed; a line is never reworded to pass.
 - [x] No row selected at first; the selection stays while filtering and scrolls into view
 - [x] A failed open stays on the home page, with the error under the tools
 - [~] GitHub's setup opens when opening a PR needs it, then the PR opens; the header's button goes once it's set up
-- [~] The Update pill links to the release, with how to update
+- [x] The Update pill links to the release, with how to update
 
 ## Shell (§3.2–3.9)
 - [x] Top bar: brand, PR title by kind (PR, commit, range, local)
