@@ -552,8 +552,17 @@ async function reviewApi(s: Session, app: App, req: Request, url: URL, p: string
         if (pr().provider === "local") return json({ ok: false, error: "This is a local review with no PR." }, 400);
         const { owner, repo } = pr();
         const where = `repos/${owner}/${repo}/${kind === "review" ? "pulls" : "issues"}/comments/${id}`;
+        // FYI: GitHub's REST API answers 404 for a comment in your pending review; only GraphQL edits or deletes it.
+        const pending = kind === "review" ? (s.staticGraph.discussion ?? []).find((c) => c.id === id && c.pending && c.node) : undefined;
         try {
-          await run(["gh", "api", "--method", edit ? "PATCH" : "DELETE", where, ...(edit ? ["--input", "-"] : [])], edit ? { input: JSON.stringify({ body }) } : {});
+          if (pending) {
+            const query = edit
+              ? "mutation($id: ID!, $body: String!) { updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) { clientMutationId } }"
+              : "mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { clientMutationId } }";
+            await run(["gh", "api", "graphql", "-f", `query=${query}`, "-f", `id=${pending.node}`, ...(edit ? ["-f", `body=${body}`] : [])]);
+          } else {
+            await run(["gh", "api", "--method", edit ? "PATCH" : "DELETE", where, ...(edit ? ["--input", "-"] : [])], edit ? { input: JSON.stringify({ body }) } : {});
+          }
           s.conversation = undefined;
           if (kind === "review") {
             await refreshDiscussion(s);
