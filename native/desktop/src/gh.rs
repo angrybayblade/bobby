@@ -15,6 +15,10 @@ pub struct GhSetup {
     copied: bool,
     /// Bumped by each poll started, so only the latest goes on.
     polls: usize,
+    /// Whether it was ready when last drawn; and what to do once it becomes ready here: open the PR that needed it,
+    /// or let the home page drop its button and read the lists again.
+    was_ready: bool,
+    then: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
 }
 
 /// How GitHub's CLI stands: `(ready, installed)`. Asked off the main thread by the caller.
@@ -38,8 +42,14 @@ pub fn offer(client: Client, force: bool, window: &mut Window, cx: &mut App) {
 
 impl GhSetup {
     pub fn open(client: Client, status: Value, window: &mut Window, cx: &mut App) {
+        Self::open_then(client, status, None, window, cx)
+    }
+
+    /// Opens the setup, and once GitHub's CLI is ready, does `then`.
+    pub fn open_then(client: Client, status: Value, then: Option<Box<dyn FnOnce(&mut Window, &mut App)>>, window: &mut Window, cx: &mut App) {
         let view = cx.new(|cx| {
-            let mut view = Self { client, status, busy: false, copied: false, polls: 0 };
+            let was_ready = ready(&status);
+            let mut view = Self { client, status, busy: false, copied: false, polls: 0, was_ready, then };
             view.poll(cx);
             view
         });
@@ -106,7 +116,13 @@ impl GhSetup {
 }
 
 impl Render for GhSetup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.was_ready && ready(&self.status) {
+            self.was_ready = true;
+            if let Some(then) = self.then.take() {
+                window.defer(cx, then);
+            }
+        }
         let l = look(cx);
         let s = &self.status;
         let text = |key: &str| s[key].as_str().unwrap_or("").to_string();

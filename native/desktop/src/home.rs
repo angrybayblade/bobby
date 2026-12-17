@@ -95,7 +95,7 @@ impl HomeView {
             this.update_in(cx, |this, window, cx| {
                 let shot = std::env::args().any(|a| a == "--shot");
                 if status["ask"].as_bool().unwrap_or(false) && !shot {
-                    crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx);
+                    crate::gh::GhSetup::open_then(this.client.clone(), status.clone(), this.when_gh_ready(cx), window, cx);
                 } else if let Some(claude) = claude.clone().filter(|c| c["ask"].as_bool().unwrap_or(false) && !shot) {
                     crate::claude::ClaudeSetup::open(this.client.clone(), claude, window, cx);
                 }
@@ -187,6 +187,30 @@ impl HomeView {
                     }
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Once GitHub is set up here: its button goes, and the lists and recents are read again, now as you.
+    pub fn when_gh_ready(&self, cx: &mut Context<Self>) -> Option<Box<dyn FnOnce(&mut Window, &mut App)>> {
+        let home = cx.weak_entity();
+        Some(Box::new(move |_, cx| {
+            home.update(cx, |home, cx| home.gh_ready(cx)).ok();
+        }))
+    }
+
+    fn gh_ready(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let status = cx.background_spawn(async move { client.global("gh", None) }).await;
+            this.update(cx, |this, cx| {
+                if let Ok(status) = status {
+                    this.gh = Some(status);
+                }
+                this.load(cx);
+                this.load_lists("", cx);
             })
             .ok();
         })
@@ -408,7 +432,7 @@ impl HomeView {
                     .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Welcome to Bobby"))
                     .child(div().text_color(l.muted).child("Two things to set up, once. Bobby installs each for you, with no sudo, and you sign in with your own accounts."))
                     .child(step("1", ready, self.skipped.0, "GitHub", "Reads PRs and posts your reviews, through GitHub's CLI, gh", if ready { format!("Signed in as {}", gh["login"].as_str().unwrap_or("you")) } else { String::new() }).when(!ready && !self.skipped.0, |row| {
-                        row.child(Button::new("gh").small().primary().label("Set up").on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx)))).child(Button::new("gh-skip").small().ghost().label("Skip").tooltip("Skip: review local branches only").on_click(cx.listener(|this, _, _, cx| {
+                        row.child(Button::new("gh").small().primary().label("Set up").on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open_then(this.client.clone(), status.clone(), this.when_gh_ready(cx), window, cx)))).child(Button::new("gh-skip").small().ghost().label("Skip").tooltip("Skip: review local branches only").on_click(cx.listener(|this, _, _, cx| {
                             this.skipped.0 = true;
                             cx.notify();
                         })))
@@ -714,7 +738,7 @@ impl Render for HomeView {
                             .child(div().flex_1())
                             .children(self.gh.clone().filter(|status| !crate::gh::ready(status) || std::env::var_os("BOBBY_SHOT_GH").is_some()).map(|status| {
                                 let label = if status["installed"].as_bool().unwrap_or(false) { "Sign in to GitHub" } else { "Set up GitHub" };
-                                Button::new("gh").small().outline().label(label).on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open(this.client.clone(), status.clone(), window, cx)))
+                                Button::new("gh").small().outline().label(label).on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open_then(this.client.clone(), status.clone(), this.when_gh_ready(cx), window, cx)))
                             }))
                             .children(self.claude.clone().filter(|status| !crate::claude::ready(status) || std::env::var_os("BOBBY_SHOT_GH").is_some()).map(|status| {
                                 Button::new("claude").small().outline().label(crate::claude::offer_label(&status)).on_click(cx.listener(|this, _, window, cx| crate::claude::offer(this.client.clone(), true, window, cx)))
