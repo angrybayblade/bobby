@@ -114,6 +114,12 @@ fn new_line(review: &Review, path: &str, side: &str, line: u32) -> u32 {
     (line as i64 + shift).max(1) as u32
 }
 
+/// A renamed file's old path, after its name in a header, with what it means on hover.
+pub fn moved(old: &str, gap: Rems, color: Hsla) -> Stateful<Div> {
+    let tip = SharedString::from(format!("Renamed from {old}"));
+    div().id("moved").min_w_0().truncate().pl(gap).text_color(color).child(format!("← {old}")).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+}
+
 /// What an annotation under a line (or a header) draws.
 #[derive(Clone)]
 enum Card {
@@ -2329,7 +2335,7 @@ impl CodePane {
                     .child(crate::ui::glyph(band.unwrap_or(Band::Core), change, &l))
                     .when(placed.is_some_and(|p| p.pl.risk.as_deref() == Some("high")), |head| head.child(div().id(SharedString::from(format!("risk:{}", section.key))).flex_none().size(rems(0.45)).rounded_full().bg(l.risk).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("High risk").build(window, cx))))
                     .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else if reviewed { l.faint } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))
-                    .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().overflow_hidden().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).into_any_element() })
+                    .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().overflow_hidden().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).children(model.moved_from(&section.path).map(|old| moved(old, rems(0.5), l.faint))).into_any_element() })
                     .children(band.filter(|_| !in_file).map(|b| div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.line).text_size(rems(0.62)).text_color(l.muted).child(b.label().to_uppercase())))
                     .when(one_page && placed.is_some_and(|p| p.pl.risk.as_deref() == Some("high")), |row| row.child(div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.risk).text_size(rems(0.62)).text_color(l.risk).child("HIGH RISK")))
                     .children(model.stack_chip(&section.pid).map(|(chip, tip)| {

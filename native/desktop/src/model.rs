@@ -350,6 +350,11 @@ impl Review {
         self.get(pid).and_then(|p| self.node(&p.pl.node))
     }
 
+    /// A renamed file's old path, for after its name in a header.
+    pub fn moved_from(&self, path: &str) -> Option<&str> {
+        self.graph.files.iter().find(|f| f.path == path).filter(|f| f.status == "renamed" && !f.old_path.is_empty() && f.old_path != path).map(|f| f.old_path.as_str())
+    }
+
     pub fn hunk(&self, id: &str) -> Option<&GHunk> {
         self.ix.hunks.get(id).map(|i| &self.graph.hunks[*i])
     }

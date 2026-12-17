@@ -911,7 +911,7 @@ impl DiffCanvas {
             .font_family(l.mono.clone())
             .text_size(r(12.))
             .child(div().flex_none().size(r(9.)).rounded_full().when(file.changed, |g| g.bg(l.muted)).when(!file.changed, |g| g.border_1().border_color(l.muted)))
-            .child(h_flex().flex_1().min_w_0().child(div().truncate().child(dir)).child(div().flex_none().font_weight(FontWeight::BOLD).child(name)).children(review.graph.files.iter().find(|g| g.path == file.path).filter(|g| !g.old_path.is_empty() && g.old_path != g.path).map(|g| div().flex_none().pl(r(8.)).text_color(l.faint).child(format!("← {}", g.old_path)))))
+            .child(h_flex().flex_1().min_w_0().child(div().truncate().child(dir)).child(div().flex_none().font_weight(FontWeight::BOLD).child(name)).children(review.moved_from(&file.path).map(|old| super::code::moved(old, r(8.), l.faint))))
             .child(div().flex_none().px(r(5.)).rounded(px(2.)).border_1().border_color(if file.band == Band::Core { l.text } else { l.line }).text_size(r(10.)).text_color(if file.band == Band::Core { l.text } else { l.muted }).child(file.band.label().to_uppercase()))
             .child(if file.changed { h_flex().flex_none().gap(r(5.)).child(div().text_color(l.ok).child(format!("+{}", file.added))).child(div().text_color(l.risk).child(format!("−{}", file.removed))).into_any_element() } else { div().flex_none().text_color(l.muted).child("untouched").into_any_element() })
             .child(div().id(("viewed", f)).font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
