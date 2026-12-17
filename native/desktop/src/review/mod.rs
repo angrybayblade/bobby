@@ -764,16 +764,13 @@ impl ReviewView {
         self.refreshing = true;
         self.toast = None;
         cx.notify();
-        let (client, id, bobby) = (self.review.read(cx).client.clone(), self.review.read(cx).id.clone(), self.bobby.clone());
+        let (client, id) = (self.review.read(cx).client.clone(), self.review.read(cx).id.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let asked = id.clone();
-            let done = cx.background_spawn(async move { client.send::<serde_json::Value>(&asked, "refresh", json!({})) }).await;
+            let done = cx.background_spawn(async move { client.send::<serde_json::Value>(&id, "refresh", json!({})) }).await;
             match done {
-                // The graph is new: open the review afresh.
+                // The graph is new: it's swapped in under you, and you stay where you were.
                 Ok(answer) => {
                     let sha: String = answer["headSha"].as_str().unwrap_or("").chars().take(7).collect();
-                    // The graph is swapped in under you: you stay where you were.
-                    let _ = (&bobby, &id);
                     this.update(cx, |this, cx| {
                         this.refreshing = false;
                         this.review.update(cx, |r, cx| r.swap_refreshed(sha, cx));
