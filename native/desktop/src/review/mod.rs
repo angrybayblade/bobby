@@ -273,7 +273,7 @@ impl ReviewView {
             // $BOBBY_MINUTE_MS shortens the minute, for checking these without the wait.
             let fast = std::env::var("BOBBY_MINUTE_MS").ok().and_then(|ms| ms.parse::<u64>().ok());
             cx.background_executor().timer(std::time::Duration::from_millis(fast.unwrap_or(60_000))).await;
-            if this.update_in(cx, |this: &mut Self, window, cx| if window.is_window_active() || fast.is_some() { this.minute(cx) }).is_err() {
+            if this.update_in(cx, |this: &mut Self, window, cx| if window.is_window_active() || fast.is_some() { this.minute(window, cx) }).is_err() {
                 return;
             }
         })
@@ -516,7 +516,7 @@ impl ReviewView {
 
     /// A minute with the window in front has passed: the break reminder and the rabbit-hole nudge, by their settings.
     /// Only minutes with input in the last two count towards either.
-    fn minute(&mut self, cx: &mut Context<Self>) {
+    fn minute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.idle < 2;
         if active {
             self.minutes += 1;
@@ -533,7 +533,8 @@ impl ReviewView {
             self.on_page.1 += 1;
         }
         self.idle += 1;
-        let drift = r.setting("drift", "on") != "off" && self.idle == 2 && level >= 1 && self.drifted != focus;
+        // Not over a dialog: you're busy in it.
+        let drift = r.setting("drift", "on") != "off" && self.idle == 2 && level >= 1 && self.drifted != focus && !gpui_kit::component::WindowExt::has_active_dialog(window, cx);
         if active && timebox > 0 && self.minutes - self.break_at >= timebox {
             self.break_at = self.minutes;
             return self.say(String::new(), format!("{timebox} min in, {done} pages reviewed. A good moment for a break; your place is saved."), 0, cx);
@@ -541,9 +542,18 @@ impl ReviewView {
         // Gone quiet on a page: a thought worth keeping before it goes?
         if drift {
             self.drifted = focus;
-            self.say("Spotted a ball?".into(), format!("Jot where your head is; it'll be waiting when you're back. {} parks a thought.", keys::cap(&self.review.read(cx).settings, "park")), 15, cx);
+            // The thought goes in the note itself, which it starts with: ↵ parks it, Esc lets it go.
+            let note = self.review.read(cx).state.note.clone().unwrap_or_default();
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. checking whether retries stop at the limit").default_value(note));
+            cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.park_drift(&input, cx);
+                }
+            })
+            .detach();
+            self.say("Spotted a ball?".into(), "Jot where your head is; it'll be waiting when you're back.".into(), 0, cx);
             if let Some(toast) = self.toast.as_mut() {
-                toast.act = Some(("Park it".into(), ToastAct::Park));
+                toast.act = Some(("Park it".into(), ToastAct::Park(input)));
             }
             return;
         }
@@ -789,6 +799,20 @@ impl ReviewView {
     }
 
     /// Shows a note in the corner for some seconds: a bold line, and more under it.
+    /// The drift prompt's thought, parked: it replaces the note. Empty parks nothing.
+    fn park_drift(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let note = input.read(cx).value().trim().to_string();
+        self.toast = None;
+        if !note.is_empty() {
+            self.review.update(cx, |r, cx| {
+                r.state.note = Some(note.clone());
+                r.post("note", json!({ "note": note }), cx);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
     fn say(&mut self, title: String, text: String, secs: u64, cx: &mut Context<Self>) {
         let lines = if text.is_empty() { Vec::new() } else { vec![Line::muted(text)] };
         self.say_lines(title, lines, secs, cx)
@@ -1844,6 +1868,8 @@ impl Render for ReviewView {
             .children(self.render_callout(window, cx))
             .child(v_flex().absolute().bottom(px(52.)).right(px(20.)).items_end().gap_2().children(self.render_notices(cx)).children(self.toast.clone().map(|Toast { title, lines, undo, act, .. }| {
                 v_flex()
+                    // Clicks on it are its own, not the view's under it.
+                    .occlude()
                     .max_w(px(360.))
                     .gap(px(4.))
                     .px(px(16.))
@@ -1881,12 +1907,18 @@ impl Render for ReviewView {
                                 cx.notify();
                             })))
                             .into_any_element(),
-                        ToastAct::Park => h_flex()
-                            .child(Button::new("toast-park").small().outline().label(label).on_click(cx.listener(|this, _, window, cx| {
-                                this.toast = None;
-                                dialogs::Park::open(this.review.clone(), window, cx);
-                                cx.notify();
-                            })))
+                        ToastAct::Park(input) => v_flex()
+                            .id("toast-drift")
+                            .gap_2()
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                if event.keystroke.key == "escape" {
+                                    this.toast = None;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            }))
+                            .child(Input::new(&input).small())
+                            .child(h_flex().child(Button::new("toast-park").small().outline().label(label).on_click(cx.listener(move |this, _, _, cx| this.park_drift(&input, cx)))))
                             .into_any_element(),
                         ToastAct::Refresh => h_flex().child(Button::new("toast-refresh").small().outline().label(label).on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))).into_any_element(),
                     }))
@@ -1967,6 +1999,6 @@ enum ToastAct {
     Refresh,
     /// Flags the page you're on and goes to the next unreviewed one.
     FlagOn,
-    /// Opens the box for parking a thought.
-    Park,
+    /// Parks the thought typed in it.
+    Park(Entity<InputState>),
 }
