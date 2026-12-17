@@ -102,6 +102,8 @@ struct FileBox {
     /// Its code in miniature: for each line, how far down the body, where its text starts, how long it is, and
     /// whether it's added (1), removed (2), or a section's heading (3).
     mini: std::rc::Rc<Vec<(f32, f32, f32, u8)>>,
+    /// Its column in the layout: where it stays for ↑ ↓ and ← →, wherever you drag it.
+    col: usize,
     x: f32,
     y: f32,
     w: f32,
@@ -368,7 +370,7 @@ impl DiffCanvas {
             first.insert(&placed.pl.node, pid);
             let path = node.path().to_string();
             let f = *at.entry(path.clone()).or_insert_with(|| {
-                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), mini: Default::default(), x: 0., y: 0., w, h: 0., full: 0. });
+                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), mini: Default::default(), col: 0, x: 0., y: 0., w, h: 0., full: 0. });
                 files.len() - 1
             });
             let file = &mut files[f];
@@ -491,6 +493,7 @@ impl DiffCanvas {
         let edges: Vec<(usize, usize)> = links.iter().map(|(a, b)| (rank_of[a], rank_of[b])).collect();
         let placed = layered(by.len(), &edges, &heights, GY, GY * 2. + TOP);
         for (i, &f) in by.iter().enumerate() {
+            files[f].col = placed.rank[i];
             files[f].x = placed.rank[i] as f32 * (w + GX);
             files[f].y = placed.y[i] + TOP;
             // Where you dragged it wins over where the layout would put it.
@@ -706,27 +709,24 @@ impl DiffCanvas {
     }
 
     /// The arrows: to a file that leads into this one (left) or that it leads into (right), or the file above or
-    /// below in its column. Answers whether there was one.
+    /// below in its column. Columns are the layout's: a file you dragged elsewhere stays in its own. Answers
+    /// whether there was one.
     pub fn move_file(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) -> bool {
         let Some(a) = self.active(cx) else { return false };
         let here = &self.files[a];
+        // How far, where the viewers are now: across counts four times down.
+        let far = |f: usize| (self.files[f].x - here.x).abs() * 4. + (self.files[f].y - here.y).abs();
+        let nearest = |list: &mut dyn Iterator<Item = usize>| list.min_by(|&p, &q| far(p).total_cmp(&far(q)));
         let target = if dx != 0 {
-            let mut ends: Vec<usize> = self.links.iter().filter_map(|(x, y)| if dx < 0 && *y == a { Some(*x) } else if dx > 0 && *x == a { Some(*y) } else { None }).collect();
-            // The nearest in height first; with no tie that way, the nearest file in the next column over.
-            let far = |f: usize| (self.files[f].x - here.x).abs() * 4. + (self.files[f].y - here.y).abs();
-            ends.sort_by(|p, q| far(*p).partial_cmp(&far(*q)).unwrap_or(std::cmp::Ordering::Equal));
-            ends.first().copied().or_else(|| {
-                (0..self.files.len())
-                    .filter(|&f| if dx < 0 { self.files[f].x < here.x - 1. } else { self.files[f].x > here.x + 1. })
-                    .min_by(|&p, &q| {
-                        let d = |f: usize| ((self.files[f].x - here.x).abs(), (self.files[f].y - here.y).abs());
-                        d(p).partial_cmp(&d(q)).unwrap_or(std::cmp::Ordering::Equal)
-                    })
-            })
+            // The nearest tied file that way; with none, the nearest file in the next column over.
+            let ends = self.links.iter().filter_map(|(x, y)| if dx < 0 && *y == a { Some(*x) } else if dx > 0 && *x == a { Some(*y) } else { None });
+            let next = here.col.checked_add_signed(dx as isize);
+            nearest(&mut { ends }).or_else(|| nearest(&mut (0..self.files.len()).filter(|&f| Some(self.files[f].col) == next)))
         } else {
-            (0..self.files.len())
-                .filter(|&f| f != a && (self.files[f].x - here.x).abs() < 1. && if dy < 0 { self.files[f].y < here.y } else { self.files[f].y > here.y })
-                .min_by(|&p, &q| (self.files[p].y - here.y).abs().partial_cmp(&(self.files[q].y - here.y).abs()).unwrap_or(std::cmp::Ordering::Equal))
+            // Above or below in its column, as the viewers are now, after any dragging.
+            let mut col: Vec<usize> = (0..self.files.len()).filter(|&f| self.files[f].col == here.col).collect();
+            col.sort_by(|&p, &q| self.files[p].y.total_cmp(&self.files[q].y));
+            col.iter().position(|&f| f == a).and_then(|i| i.checked_add_signed(dy as isize)).and_then(|i| col.get(i).copied())
         };
         let Some(f) = target else { return false };
         let review = self.review.read(cx);
