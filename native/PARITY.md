@@ -237,7 +237,7 @@ something this list missed; a line is never reworded to pass.
 - [x] The overview groups cores into concerns by module, the largest first
 - [x] The camera you set comes back after a page
 - [x] Folding keeps the path to the focus and its neighbours in sight
-- [~] High-risk dot, and a card's band and why on hover
+- [x] High-risk dot, and a card's band and why on hover
 
 ## Outline (§4.4)
 - [x] Rail: cores with progress dots; the open core's tree with via and band
