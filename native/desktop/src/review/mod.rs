@@ -118,6 +118,10 @@ pub struct ReviewView {
     on_page: (String, u32),
     /// Minutes since you last pressed a key or moved on, and the page the drift prompt was last shown on.
     idle: u32,
+    /// When you last did anything here, and when the window last went behind another: by the clock, as minutes
+    /// only tick while it's in front, and being away is mostly the time it isn't.
+    last_input: std::time::Instant,
+    hidden_at: Option<std::time::Instant>,
     /// The pages you were last on, newest last, as many as four.
     trail: Vec<String>,
     drifted: String,
@@ -352,6 +356,16 @@ impl ReviewView {
         let (owner_bar, owner_hints) = (cx.weak_entity(), cx.weak_entity());
         let bar = cx.new(|_| crate::ui::Island::new(owner_bar, |this: &mut Self, cx| v_flex().size_full().child(this.top_bar(cx)).into_any_element()));
         let hints = cx.new(|_| crate::ui::Island::new(owner_hints, |this: &mut Self, cx| v_flex().size_full().child(this.key_hints(cx)).into_any_element()));
+        // Back in front after eight minutes behind another window: welcome back, as for any input after as long.
+        subscriptions.push(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if !window.is_window_active() {
+                this.hidden_at = Some(std::time::Instant::now());
+            } else if this.hidden_at.take().is_some_and(|at| at.elapsed() > away()) {
+                this.idle = 0;
+                this.last_input = std::time::Instant::now();
+                this.welcome_back(cx);
+            }
+        }));
         let me = cx.entity();
         subscriptions.push(cx.observe(&me, |this: &mut Self, _, cx| {
             for island in [&this.tree, &this.bar, &this.hints] {
@@ -360,7 +374,7 @@ impl ReviewView {
         }));
         let news = dialogs::unseen_news(review.read(cx));
         let seen_view = review.read(cx).view.clone();
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, callout: None, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, callout: None, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, last_input: std::time::Instant::now(), hidden_at: None, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// The tour: what the bars and the keys are for, each callout pointing at what it's about, with your keys.
@@ -493,13 +507,16 @@ impl ReviewView {
         Some(div().absolute().top_0().left_0().size_full().children(ring).child(card).into_any_element())
     }
 
-    /// A key, a click or a scroll: you're here. After more than eight minutes without one, it says where you were,
-    /// the pages before it, your parked thought, and what to look for in this core.
+    /// A key, a click or a scroll: you're here. After more than eight minutes without one, by the clock: welcome back.
     fn touched(&mut self, cx: &mut Context<Self>) {
-        let away = std::mem::take(&mut self.idle) >= 8;
-        if !away {
-            return;
+        self.idle = 0;
+        if std::mem::replace(&mut self.last_input, std::time::Instant::now()).elapsed() > away() {
+            self.welcome_back(cx);
         }
+    }
+
+    /// Where you were, the pages before it, your parked thought, and what to look for in this core.
+    fn welcome_back(&mut self, cx: &mut Context<Self>) {
         let r = self.review.read(cx);
         let Some(placed) = r.get(&r.focus) else { return };
         let core = &r.graph.cores[placed.ci];
@@ -1964,6 +1981,12 @@ thread_local! {
     /// Where the parts of the page a callout can point at were last drawn: the bar under the top, the view, the
     /// views' switcher, the key hints.
     static SPOTS: std::cell::RefCell<[Bounds<Pixels>; 4]> = Default::default();
+}
+
+/// How long without input counts as away: eight minutes, of `$BOBBY_MINUTE_MS` when that shortens them for a check.
+fn away() -> std::time::Duration {
+    let minute = std::env::var("BOBBY_MINUTE_MS").ok().and_then(|ms| ms.parse::<u64>().ok()).unwrap_or(60_000);
+    std::time::Duration::from_millis(8 * minute)
 }
 
 /// Notes where its parent is drawn, as one of `SPOTS`. The parent is `relative`.
