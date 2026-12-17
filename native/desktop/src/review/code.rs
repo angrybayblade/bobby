@@ -2139,6 +2139,8 @@ impl CodePane {
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());
         let header_pane = cx.weak_entity();
         let in_file = self.in_file;
+        // A pane of one page is that page: its header wears the page's badges, as the web's page title does.
+        let one_page = self.pids.len() == 1;
         let (drawn, order): (_, Rc<HashMap<String, usize>>) = (self.drawn.clone(), Rc::new(self.pids.iter().enumerate().map(|(i, pid)| (pid.clone(), i)).collect()));
         // Folded sections say what's in them.
         let folded: Rc<HashMap<SharedString, String>> = Rc::new({
@@ -2329,6 +2331,7 @@ impl CodePane {
                     .child(div().flex_none().max_w(relative(if in_file { 0.8 } else { 0.5 })).truncate().text_color(if current { l.text } else if reviewed { l.faint } else { l.muted }).when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(title))
                     .child(if in_file { div().flex_1().into_any_element() } else { h_flex().min_w_0().flex_1().overflow_hidden().text_size(rems(0.72)).font_family(l.mono.clone()).child(div().truncate().text_color(l.faint).child(dir)).child(div().flex_none().text_color(l.muted).child(name)).into_any_element() })
                     .children(band.filter(|_| !in_file).map(|b| div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.line).text_size(rems(0.62)).text_color(l.muted).child(b.label().to_uppercase())))
+                    .when(one_page && placed.is_some_and(|p| p.pl.risk.as_deref() == Some("high")), |row| row.child(div().flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.risk).text_size(rems(0.62)).text_color(l.risk).child("HIGH RISK")))
                     .children(model.stack_chip(&section.pid).map(|(chip, tip)| {
                         div().id(SharedString::from(format!("chip:{}", section.key))).flex_none().px(rems(0.3)).rounded(px(2.)).border_1().border_color(l.signal).text_size(rems(0.62)).text_color(l.signal).child(chip).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     }))
