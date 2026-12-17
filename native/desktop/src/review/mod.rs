@@ -533,11 +533,19 @@ impl ReviewView {
             self.on_page.1 += 1;
         }
         self.idle += 1;
-        // Not over a dialog: you're busy in it.
-        let drift = r.setting("drift", "on") != "off" && self.idle == 2 && level >= 1 && self.drifted != focus && !gpui_kit::component::WindowExt::has_active_dialog(window, cx);
+        // Quiet for a while but not away, once a page, and not over a dialog: you're busy in that.
+        let drift = r.setting("drift", "on") != "off" && (2..8).contains(&self.idle) && level >= 1 && self.drifted != focus && !gpui_kit::component::WindowExt::has_active_dialog(window, cx);
         if active && timebox > 0 && self.minutes - self.break_at >= timebox {
             self.break_at = self.minutes;
             return self.say(String::new(), format!("{timebox} min in, {done} pages reviewed. A good moment for a break; your place is saved."), 0, cx);
+        }
+        // Once a page, on the minute it reaches: first, as the drift prompt can wait a minute and it can't.
+        if let (true, true, Some(title)) = (active && rabbit > 0 && self.on_page.1 == rabbit, level >= 1, title) {
+            self.say(format!("{rabbit} minutes on {title}"), format!("Still the right place to be? You can flag it ({}) and come back.", keys::cap(&self.review.read(cx).settings, "flag")), 0, cx);
+            if let Some(toast) = self.toast.as_mut() {
+                toast.act = Some(("Flag & move on".into(), ToastAct::FlagOn));
+            }
+            return;
         }
         // Gone quiet on a page: a thought worth keeping before it goes?
         if drift {
@@ -556,12 +564,6 @@ impl ReviewView {
                 toast.act = Some(("Park it".into(), ToastAct::Park(input)));
             }
             return;
-        }
-        if let (true, true, Some(title)) = (active && rabbit > 0 && self.on_page.1 == rabbit, level >= 1, title) {
-            self.say(format!("{rabbit} minutes on {title}"), format!("Still the right place to be? You can flag it ({}) and come back.", keys::cap(&self.review.read(cx).settings, "flag")), 0, cx);
-            if let Some(toast) = self.toast.as_mut() {
-                toast.act = Some(("Flag & move on".into(), ToastAct::FlagOn));
-            }
         }
     }
 
