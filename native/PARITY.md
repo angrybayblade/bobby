@@ -247,7 +247,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Arrows with nowhere to go do nothing
 - [x] The story scrolls to the step you are on, and to the top for another core
 - [x] Relies-on and affects fold separately, each with its own "+N more"
-- [~] High-risk dot and band · why on a row; the End page in the reading pane; your own key in the hint
+- [x] High-risk dot and band · why on a row; the End page in the reading pane; your own key in the hint
 
 ## Lens (§4.5)
 - [x] Overview cards; ring with neighbours, focus card, orbit
