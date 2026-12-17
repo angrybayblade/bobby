@@ -137,13 +137,18 @@ impl Bobby {
                         cx.notify();
                     }
                     // GitHub isn't set up: back home, with its setup open and why.
+                    // Once it's set up, the PR opens.
                     Err(OpenError { setup, .. }) if setup.as_deref() == Some("gh") => {
                         this.go_home(window, cx);
-                        let client = this.client.clone();
+                        let (client, bobby) = (this.client.clone(), cx.weak_entity());
+                        let then: Box<dyn FnOnce(&mut Window, &mut App)> = Box::new(move |window, cx| {
+                            gpui_kit::component::WindowExt::close_dialog(window, cx);
+                            bobby.update(cx, |bobby, cx| bobby.open(body_again, title, window, cx)).ok();
+                        });
                         cx.spawn_in(window, async move |_, cx| {
                             let asked = client.clone();
                             let Ok(status) = cx.background_spawn(async move { asked.global("gh", None) }).await else { return };
-                            cx.update(|window, cx| crate::gh::GhSetup::open(client, status, window, cx)).ok();
+                            cx.update(|window, cx| crate::gh::GhSetup::open_then(client, status, Some(then), window, cx)).ok();
                         })
                         .detach();
                     }
