@@ -409,7 +409,10 @@ impl FlowView {
                 let target = pid.clone();
                 // Hovering a card says which band it's in and why it's here, as the web's title does.
                 let tip = SharedString::from(format!("{} · {}", placed.pl.band.label(), placed.pl.why));
-                base.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                base.tooltip(move |window, cx| {
+                    let tip = tip.clone();
+                    gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(px(420.)).child(tip.clone())).build(window, cx)
+                })
                     .when(current, |card| card.border_2().border_color(accent).shadow_md())
                     .when(placed.pl.band == Band::Core && !current, |card| card.border_color(accent.opacity(0.45)))
                     .when(reviewed && !current, |card| card.opacity(0.5))
