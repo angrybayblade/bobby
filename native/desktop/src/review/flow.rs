@@ -407,7 +407,10 @@ impl FlowView {
                     None => String::new(),
                 };
                 let target = pid.clone();
-                base.when(current, |card| card.border_2().border_color(accent).shadow_md())
+                // Hovering a card says which band it's in and why it's here, as the web's title does.
+                let tip = SharedString::from(format!("{} · {}", placed.pl.band.label(), placed.pl.why));
+                base.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    .when(current, |card| card.border_2().border_color(accent).shadow_md())
                     .when(placed.pl.band == Band::Core && !current, |card| card.border_color(accent.opacity(0.45)))
                     .when(reviewed && !current, |card| card.opacity(0.5))
                     // The card you're on opens a level further; another becomes the one you're on.
@@ -422,7 +425,7 @@ impl FlowView {
                             .text_sm()
                             .child(div().flex_none().text_xs().text_color(if placed.pl.band == Band::Core { accent } else { muted }).child(glyph(placed.pl.band, change)))
                             .child(div().flex_1().min_w_0().truncate().when(current, |t| t.font_weight(FontWeight::SEMIBOLD)).child(placed.pl.title.clone()))
-                            .when(placed.pl.risk.as_deref() == Some("high"), |row| row.child(div().flex_none().size(px(7.)).rounded_full().bg(cx.theme().red)))
+                            .when(placed.pl.risk.as_deref() == Some("high"), |row| row.child(div().id("risk").flex_none().size(px(7.)).rounded_full().bg(cx.theme().red).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("high risk").build(window, cx))))
                             .when(review.is_flagged(pid), |row| row.child(div().flex_none().text_color(theme.yellow).child("⚑")))
                             .when(reviewed, |row| row.child(div().flex_none().text_color(ok).child("✓")))
                             .when(placed.pl.repeat_of.is_some(), |row| row.child(div().flex_none().text_color(muted).child("↺"))),
