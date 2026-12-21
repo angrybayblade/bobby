@@ -2373,6 +2373,10 @@ pub fn open_ref(review: Entity<Review>, path: String, base: bool, from: u32, to:
             // How far it shows: 8 lines either side to begin with, 20 more a click.
             let total = lines.as_ref().map_or(0, |all| all.len() as u32);
             let shown = std::rc::Rc::new(Cell::new((from.saturating_sub(8).max(1), (to + 8).min(total))));
+            // Coloured as the diff is: the file's colours worked out once (as far as 5000 lines), split by line.
+            let styles = lines.as_ref().map(|all| colours(&all[..all.len().min(5000)], path.rsplit('.').next().unwrap_or(""), cx)).unwrap_or_default();
+            // What was held as the button went down on the code: the click itself doesn't say.
+            let held: std::rc::Rc<Cell<Modifiers>> = Default::default();
             let (first_time, focus) = (Cell::new(true), cx.focus_handle());
             window.open_dialog(cx, move |dialog, window, cx| {
                 if first_time.replace(false) {
@@ -2382,7 +2386,8 @@ pub fn open_ref(review: Entity<Review>, path: String, base: bool, from: u32, to:
                 let in_diff = pid.clone().map(|_| {
                     let (review, path) = (review.clone(), path.clone());
                     move |window: &mut Window, cx: &mut App| {
-                        window.close_dialog(cx);
+                        // Every window goes, the one it was opened from too: the diff is what you asked to see.
+                        window.close_all_dialogs(cx);
                         review.update(cx, |r, cx| {
                             if r.settings["view"] != "diff" {
                                 r.set_view("diff", cx);
@@ -2418,14 +2423,26 @@ pub fn open_ref(review: Entity<Review>, path: String, base: bool, from: u32, to:
                             v_flex().id("ref-code").max_h(px(460.)).overflow_y_scrollbar().rounded_md().border_1().border_color(l.line).bg(l.raised).font_family(l.mono.clone()).text_xs().py_1().when(first > 1, |code| code.child(more("ref-up", format!("⋯ {} lines above", first - 1), true))).children((first..=last).filter_map(|k| {
                                 let text = all.get(k as usize - 1)?.clone();
                                 let (at, chg) = (k >= from && k <= to, changed.contains(&k));
+                                // At the head, a name takes a ⌘-click (⌘⇧ for its uses), as anywhere in the code:
+                                // the inspector opens over this. Code from before the PR isn't at the head: it can't.
+                                let (ranges, word, down, held, review, path) = (names(&text), text.clone(), held.clone(), held.clone(), review.clone(), path.clone());
+                                let spots = ranges.clone();
+                                let code = InteractiveText::new(("ref", k as usize), StyledText::new(if text.is_empty() { " ".to_string() } else { text.clone() }).with_highlights(styles.get(k as usize - 1).cloned().unwrap_or_default())).on_click(ranges, move |ix, window, cx| {
+                                    let held = held.get();
+                                    let Some(range) = spots.get(ix).filter(|_| held.platform && !base) else { return };
+                                    let col = word[..range.start].encode_utf16().count();
+                                    inspect(review.clone(), path.clone(), k, col, word[range.clone()].to_string(), held.shift, window, cx);
+                                });
                                 Some(
                                     h_flex()
                                         .px_2()
                                         .gap_2()
+                                        // What the PR changed on this side is tinted, as in the diff; the referenced lines marked over it.
+                                        .when(chg, |row| row.bg(if base { l.risk } else { l.ok }.opacity(0.12)))
                                         .when(at, |row| row.bg(l.signal_soft))
                                         .child(div().w(px(36.)).flex_none().text_color(l.faint).child(k.to_string()))
                                         .child(div().w(px(10.)).flex_none().text_color(if base { l.risk } else { l.ok }).child(if chg { mark } else { "" }))
-                                        .child(div().flex_1().min_w_0().whitespace_nowrap().child(if text.is_empty() { " ".to_string() } else { text })),
+                                        .child(div().flex_1().min_w_0().whitespace_nowrap().on_mouse_down(MouseButton::Left, move |event, _, _| down.set(event.modifiers)).child(code)),
                                 )
                             }))
                             .when(last < total, |code| code.child(more("ref-down", format!("⋯ {} lines below", total - last), false))),
