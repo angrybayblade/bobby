@@ -137,8 +137,8 @@ something this list missed; a line is never reworded to pass.
 - [x] More above / below on each hunk, 12 lines a click; e adds 10 around every hunk; an untouched page shows its line ± 6
 - [x] High-risk badge on a page and dot on a section
 - [x] The end-of-walk page: all reviewed, what is left, what you flagged
-- [~] ⌘-click on a removed line says why it can't be inspected; a failed lookup falls back to the graph's definitions
-- [~] Reference window: more lines above and below, coloured, ⌘-click inside, o; Show in diff switches view and selects the line
+- [x] ⌘-click on a removed line says why it can't be inspected; a failed lookup falls back to the graph's definitions
+- [x] Reference window: more lines above and below, coloured, ⌘-click inside, o; Show in diff switches view and selects the line
 - [x] Esc clears a line selection before zooming out
 
 ## Comments (§6)
@@ -269,7 +269,7 @@ something this list missed; a line is never reworded to pass.
 - [~] Welcome: shown until both tools are settled or skipped; steps inline, each skippable; Start reviewing waits for both
 - [~] Motion follows the system's reduce-motion; the theme follows the system as it changes
 - [x] Settings' options in the web's order
-- [~] Stack: a link to another repo says a stack lives in one repo; a failed retarget offers Try again
+- [x] Stack: a link to another repo says a stack lives in one repo; a failed retarget offers Try again
 
 ## Claude (§9)
 - [x] Claude Code setup dialog: install, sign in with a link and a pasted code, ready
