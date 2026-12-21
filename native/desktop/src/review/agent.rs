@@ -47,6 +47,8 @@ pub struct Ask {
     /// Your tools for Claude: open or folded, and what the server said (or its error) once it answered.
     tools_open: bool,
     tools: Option<Result<Value, String>>,
+    /// Stop it was pressed: the button waits until the review has stopped.
+    stopping: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -63,7 +65,7 @@ impl Ask {
                     }
                 }),
             ];
-            let mut view = Self { review, focus, tools_open, tools: None, _subscriptions: subscriptions };
+            let mut view = Self { review, focus, tools_open, tools: None, stopping: false, _subscriptions: subscriptions };
             view.load_tools(false, cx);
             view
         });
@@ -241,6 +243,9 @@ impl Render for Ask {
         let l = crate::ui::look(cx);
         let r = self.review.read(cx);
         let (agent, review) = (r.agent.clone(), r.agent_review.clone());
+        if !agent.running {
+            self.stopping = false;
+        }
         let title = |t: &'static str| div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t);
         let para = |t: String| div().text_sm().text_color(l.muted).child(t);
         if agent.running {
@@ -261,7 +266,11 @@ impl Render for Ask {
                     h_flex()
                         .gap_2()
                         .child(Button::new("keep").primary().label("Keep reviewing").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("stop").label("Stop it").on_click(cx.listener(|this, _, _, cx| this.review.update(cx, |r, cx| r.cancel_agent(cx))))),
+                        .child(Button::new("stop").label("Stop it").disabled(self.stopping).on_click(cx.listener(|this, _, _, cx| {
+                            this.stopping = true;
+                            cx.notify();
+                            this.review.update(cx, |r, cx| r.cancel_agent(cx));
+                        }))),
                 )
                 .into_any_element();
         }
