@@ -1086,6 +1086,19 @@ pub fn ago(iso: &str) -> String {
     }
 }
 
+/// An ISO time in the local time zone, as the web's `toLocaleString()` says it in English: `12/20/2026, 2:00:00 AM`.
+pub fn local_time(iso: &str) -> String {
+    let Some(secs) = parse_iso(iso) else { return iso.to_string() };
+    let t = secs as libc::time_t;
+    // SAFETY: localtime_r only writes the `tm` it's given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return iso.to_string();
+    }
+    let hour = if tm.tm_hour % 12 == 0 { 12 } else { tm.tm_hour % 12 };
+    format!("{}/{}/{}, {hour}:{:02}:{:02} {}", tm.tm_mon + 1, tm.tm_mday, tm.tm_year + 1900, tm.tm_min, tm.tm_sec, if tm.tm_hour < 12 { "AM" } else { "PM" })
+}
+
 /// Seconds since 1970 of an ISO 8601 UTC time (`2026-11-24T00:25:25.418Z`).
 pub fn parse_iso(iso: &str) -> Option<i64> {
     let num = |range: std::ops::Range<usize>| iso.get(range)?.parse::<i64>().ok();
@@ -1097,4 +1110,22 @@ pub fn parse_iso(iso: &str) -> Option<i64> {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some((era * 146097 + doe - 719468) * 86400 + h * 3600 + min * 60 + s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_time_reads_as_the_web_says_it() {
+        // Whatever the zone, ten in the morning UTC is still the 20th, on a 12-hour clock with seconds.
+        let said = local_time("2026-12-20T10:00:00.000Z");
+        let re = regex::Regex::new(r"^12/20/2026, (1[0-2]|[1-9]):[0-5]\d:00 (AM|PM)$").unwrap();
+        assert!(re.is_match(&said), "{said}");
+    }
+
+    #[test]
+    fn a_time_it_cannot_read_stays_as_it_was() {
+        assert_eq!(local_time("soon"), "soon");
+    }
 }

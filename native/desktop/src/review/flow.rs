@@ -1,5 +1,5 @@
 //! Flow: a node-link canvas, relies on ← core → affects (native/WEBAPP.md §4.3). Zoomed out, the PR and its cores;
-//! in a core, its placements as a tree with the edges drawn, and the focused one's code under it. The web app's
+//! in a core, its placements as a tree with the edges drawn, the focused one carrying its code. The web app's
 //! canvas zooms and groups cores by module; this one scrolls, and lists the cores.
 use super::code::{glyph, CodePane};
 use super::outline::tree_of;
@@ -13,6 +13,8 @@ const CARD: (f32, f32) = (250., 78.);
 const GUTTER: f32 = 90.;
 const GAP: f32 = 14.;
 const PAD: f32 = 28.;
+/// The room the camera leaves round what it frames.
+const FRAME: f32 = 40.;
 
 pub struct FlowView {
     review: Entity<Review>,
@@ -32,6 +34,9 @@ pub struct FlowView {
     /// The camera before a page's details, and whether you had set it; the level last seen.
     before_page: Option<((f32, f32, f32), bool)>,
     last_level: u8,
+    /// Where the focused card's code was drawn this frame, if it was: a drag or a scroll there is the code's own
+    /// (to select, to scroll), not the stage's.
+    code_at: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// A card's place on the canvas, and what it stands for.
@@ -111,7 +116,7 @@ impl FlowView {
             }
             cx.notify();
         });
-        Self { review, page, expanded: Default::default(), camera: (0., 0., 1.), mine: false, stage: None, drag: None, filled: false, before_page: None, last_level: 1, _subscription: subscription }
+        Self { review, page, expanded: Default::default(), camera: (0., 0., 1.), mine: false, stage: None, drag: None, filled: false, before_page: None, last_level: 1, code_at: Default::default(), _subscription: subscription }
     }
 
     /// The arrows: along the tree first (→ ← on its edges, ↑ ↓ down a column); ← with nothing back goes out a level;
@@ -202,6 +207,44 @@ impl FlowView {
         }
     }
 
+    /// The size of the card you're on when it carries its code (the core level, on a page): as wide as a Diff viewer
+    /// of its file, and as tall as its code, up to what the stage shows once the card is scaled to fit its width.
+    fn body_size(&self, cx: &App) -> Option<(f32, f32)> {
+        let review = self.review.read(cx);
+        let placed = review.get(&review.focus).filter(|_| review.level == 1)?;
+        let w = if self.page.read(cx).is_split(cx) { 1280. } else { 840. };
+        let (sw, sh) = self.stage.map_or((1200., 700.), |b| (f32::from(b.size.width), f32::from(b.size.height)));
+        let fit = ((sw - 2. * FRAME) / w).max(0.1);
+        // The title, its reason (wrapped at about 7.5 pixels a letter), and the padding round them.
+        let why = (placed.pl.why.chars().count() as f32 * 7.5 / (w - 32.)).ceil().max(1.);
+        let head = 24. + 20. + 6. + why * 20. + 10.;
+        // The code: the section's heading and reason, a bar over each hunk, a row a line (as the viewer draws them).
+        let split = self.page.read(cx).is_split(cx);
+        let mut code = 96.;
+        match review.node_of(&review.focus) {
+            Some(GNode::Context { snippet, .. }) => code += snippet.lines.len() as f32 * 19.2,
+            _ => {
+                for hunk in review.hunks_of(&review.focus) {
+                    code += 50.;
+                    // Side by side, a run taken out and the run put in for it share rows.
+                    let (mut out, mut put, mut rows) = (0u32, 0u32, 0u32);
+                    for line in &hunk.lines {
+                        match line.t.as_str() {
+                            "+" if split && put < out => put += 1,
+                            "+" => (put, rows) = (put + 1, rows + 1),
+                            "-" if put > 0 => (out, put, rows) = (1, 0, rows + 1),
+                            "-" => (out, rows) = (out + 1, rows + 1),
+                            _ => (out, put, rows) = (0, 0, rows + 1),
+                        }
+                    }
+                    code += rows as f32 * 19.2;
+                }
+            }
+        }
+        let most = ((sh - 2. * FRAME) / fit - head).max(200.);
+        Some((w, head + code.min(most)))
+    }
+
     /// The cards, and the edges between them as pairs of cells (from the left one to the right one).
     fn layout(&self, cx: &App) -> (Vec<Cell>, Vec<(usize, usize, bool)>) {
         let review = self.review.read(cx);
@@ -263,6 +306,10 @@ impl FlowView {
                 let near_rows: std::collections::HashSet<usize> = tree.iter().enumerate().filter(|(_, row)| close.contains(&review.canonical(&row.0))).map(|(i, _)| i).collect();
                 let (hidden, mut more) = fold(&parent_of, focus_row, &near_rows, |row| self.expanded.contains(&tree[row].0));
                 let near: std::collections::HashSet<String> = near_up.iter().map(|e| review.canonical(&e.from)).chain(near_down.iter().map(|e| review.canonical(&e.to))).collect();
+                // Each card's column and row: once all are placed, columns are as wide as their widest card and rows
+                // as tall as their tallest, so the focus with its code pushes the others aside rather than over them.
+                let mut grid: Vec<(usize, usize, usize)> = Vec::new();
+                let body = self.body_size(cx);
                 for (row_ix, (pid, depth, _)) in tree.iter().enumerate() {
                     if hidden.contains(&row_ix) {
                         // The first of a card's folded children stands for them all, where it would have been.
@@ -273,6 +320,7 @@ impl FlowView {
                             if let Some(from) = cell_of.get(&parent) {
                                 edges.push((*from, cells.len(), false));
                             }
+                            grid.push((cells.len(), (col - min) as usize, row));
                             cells.push(Cell { x: over + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: 230., h: 34., kind: CellKind::More(n, tree[parent].0.clone()) });
                         }
                         continue;
@@ -286,7 +334,10 @@ impl FlowView {
                     // The card you're on and the ones an edge away say more; the rest are a title.
                     let canon = review.canonical(pid);
                     let h = if canon == review.focus || near.contains(&canon) { CARD.1 } else { 38. };
-                    cells.push(Cell { x: over + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w: CARD.0, h, kind: CellKind::Page(pid.clone()) });
+                    // At the core level the card you're on carries its code.
+                    let (w, h) = body.filter(|_| canon == review.focus).unwrap_or((CARD.0, h));
+                    grid.push((cell, (col - min) as usize, row));
+                    cells.push(Cell { x: over + (col - min) as f32 * (CARD.0 + GUTTER), y: PAD + row as f32 * (CARD.1 + GAP), w, h, kind: CellKind::Page(pid.clone()) });
                     // The tree's first card is where the map's card for this core leads.
                     if let (None, Some(from), true) = (parent, from, cell_of.is_empty()) {
                         edges.push((from, cell, false));
@@ -297,6 +348,16 @@ impl FlowView {
                     }
                     parents.push(cell);
                     cell_of.insert(row_ix, cell);
+                }
+                let (cols, rows) = grid.iter().fold((0, 0), |(c, r), g| (c.max(g.1 + 1), r.max(g.2 + 1)));
+                let (mut col_w, mut row_h) = (vec![CARD.0; cols], vec![CARD.1; rows]);
+                for (i, col, row) in &grid {
+                    col_w[*col] = col_w[*col].max(cells[*i].w);
+                    row_h[*row] = row_h[*row].max(cells[*i].h);
+                }
+                for (i, col, row) in grid {
+                    cells[i].x = over + col_w[..col].iter().map(|w| w + GUTTER).sum::<f32>();
+                    cells[i].y = PAD + row_h[..row].iter().map(|h| h + GAP).sum::<f32>();
                 }
             }
         }
@@ -407,6 +468,63 @@ impl FlowView {
                     None => String::new(),
                 };
                 let target = pid.clone();
+                // At the core level the card you're on carries its code, under its title and reason; a click on the
+                // title opens the page, and the code is the code's to click, select and scroll.
+                if current && review.level == 1 {
+                    let code_at = self.code_at.clone();
+                    return v_flex()
+                        .id(("cell", i))
+                        .absolute()
+                        .left(r(cell.x))
+                        .top(r(cell.y))
+                        .w(r(cell.w))
+                        .h(r(cell.h))
+                        .rounded_md()
+                        .border_2()
+                        .border_color(accent)
+                        .shadow_md()
+                        .bg(theme.background)
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .id("flow-focus-head")
+                                .flex_none()
+                                .px(r(16.))
+                                .pt(r(12.))
+                                .pb(r(10.))
+                                .gap(r(4.))
+                                .cursor_pointer()
+                                .on_click(move |event, _, cx| {
+                                    if !crate::ui::dragged(event) {
+                                        model.update(cx, |r, cx| r.set_level(2, cx));
+                                    }
+                                })
+                                .child(
+                                    h_flex()
+                                        .gap(r(8.))
+                                        .text_size(r(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(div().flex_none().text_xs().text_color(if placed.pl.band == Band::Core { accent } else { muted }).child(glyph(placed.pl.band, change)))
+                                        .child(div().flex_1().min_w_0().truncate().child(placed.pl.title.clone()))
+                                        .when(placed.pl.risk.as_deref() == Some("high"), |row| row.child(div().flex_none().size(px(7.)).rounded_full().bg(cx.theme().red)))
+                                        .when(review.is_flagged(pid), |row| row.child(div().flex_none().text_color(theme.yellow).child("⚑")))
+                                        .when(reviewed, |row| row.child(div().flex_none().text_color(ok).child("✓")))
+                                        .when(placed.pl.repeat_of.is_some(), |row| row.child(div().flex_none().text_color(muted).child("↺"))),
+                                )
+                                .child(div().text_size(r(14.)).line_height(r(20.)).font_family(crate::ui::look(cx).prose).child(placed.pl.why.clone())),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .border_t_1()
+                                .border_color(border)
+                                .child(canvas(move |bounds, _, _| code_at.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
+                                .child(super::code::kept(&self.page)),
+                        )
+                        .into_any_element();
+                }
                 // Hovering a card says which band it's in and why it's here, as the web's title does.
                 let tip = SharedString::from(format!("{} · {}", placed.pl.band.label(), placed.pl.why));
                 base.tooltip(move |window, cx| {
@@ -481,7 +599,10 @@ impl Render for FlowView {
         )
         .absolute()
         .size_full();
-        let paged = level > 0 && review.focus != crate::model::DONE;
+        // A page's details: the canvas a strip over the page. At the core level the card you're on carries its code.
+        let paged = level == 2 && review.focus != crate::model::DONE;
+        let body = level == 1 && review.get(&review.focus).is_some();
+        self.code_at.set(None);
         // The camera, unless you've placed it: the overview fits the stage's width; a core fits its tree; a page
         // frames its card and those an edge away, left-aligned.
         let (sw, sh) = self.stage.map_or((1200., 500.), |b| (f32::from(b.size.width), f32::from(b.size.height)));
@@ -497,6 +618,12 @@ impl Render for FlowView {
                     let (x1, y1) = near.iter().fold((f32::MIN, f32::MIN), |(x, y), i| (x.max(cells[*i].x + cells[*i].w + 20.), y.max(cells[*i].y + cells[*i].h + 16.)));
                     let s = ((sw - 2. * PAD) / (x1 - x0)).min((sh - 16.) / (y1 - y0)).clamp(0.3, 0.9);
                     (PAD - x0 * s, (sh - (y1 - y0) * s) / 2. - y0 * s, s)
+                }
+                // Like Diff: the card with its code fills the stage, at the scale that fits it.
+                (1, Some(f)) if body => {
+                    let c = &cells[f];
+                    let s = ((sw - 2. * FRAME) / c.w).min((sh - 2. * FRAME) / c.h);
+                    (sw / 2. - (c.x + c.w / 2.) * s, sh / 2. - (c.y + c.h / 2.) * s, s)
                 }
                 (1, focus) => {
                     // The open core's tree, with the map to its left as far as it fits.
@@ -540,7 +667,12 @@ impl Render for FlowView {
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                         let d = event.delta.pixel_delta(window.line_height());
                         let (tx, ty, s) = this.camera;
-                        if event.modifiers.platform || event.modifiers.control {
+                        let zoom = event.modifiers.platform || event.modifiers.control;
+                        // Over the focused card's code, a scroll scrolls the code; a pinch still zooms.
+                        if !zoom && this.code_at.get().is_some_and(|b| b.contains(&event.position)) {
+                            return;
+                        }
+                        if zoom {
                             // Zoom about the pointer.
                             let Some(stage) = this.stage else { return };
                             let k = (f32::from(d.y) * 0.01).exp();
@@ -562,7 +694,12 @@ impl Render for FlowView {
                         this.mine = true;
                         cx.notify();
                     }))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| this.drag = Some((event.position, (this.camera.0, this.camera.1)))))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| {
+                        // A press in the code selects it; it doesn't pan.
+                        if !this.code_at.get().is_some_and(|b| b.contains(&event.position)) {
+                            this.drag = Some((event.position, (this.camera.0, this.camera.1)));
+                        }
+                    }))
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                         let Some((start, (x, y))) = this.drag else { return };
                         if event.pressed_button != Some(MouseButton::Left) {
@@ -579,11 +716,12 @@ impl Render for FlowView {
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
             });
-        let filled = self.filled && paged && level == 1;
+        // f: the card you're on, with its code, takes the whole view.
+        let filled = self.filled && body;
         v_flex()
             .size_full()
-            .when(!filled, |view| view.child(div().w_full().when(!paged, |s| s.flex_1().min_h_0()).when(paged && level == 1, |s| s.h(relative(0.42)).flex_none()).when(paged && level == 2, |s| s.h(px(200.)).flex_none()).child(stage)))
-            .when(paged, |view| view.child(div().flex_1().min_h_0().when(!filled, |code| code.border_t_1()).border_color(border).child(super::code::kept(&self.page))))
+            .when(!filled, |view| view.child(div().w_full().when(!paged, |s| s.flex_1().min_h_0()).when(paged, |s| s.h(px(200.)).flex_none()).child(stage)))
+            .when(paged || filled, |view| view.child(div().flex_1().min_h_0().when(!filled, |code| code.border_t_1()).border_color(border).child(super::code::kept(&self.page))))
     }
 }
 

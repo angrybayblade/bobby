@@ -11,12 +11,33 @@ use gpui_kit::*;
 /// A neighbour card's height: with its reason, and without it at the page level.
 const CARD: f32 = 84.;
 const CARD_PAGED: f32 = 38.;
+/// The padding at the ring's sides, a side's width, and the gutter between a side and the focus, where the
+/// connectors and their labels go (narrower at the page level, where there are no labels).
+const EDGE: f32 = 24.;
+const SIDE: f32 = 300.;
+const GUTTER: f32 = 88.;
+const GUTTER_PAGED: f32 = 60.;
+/// How far the ring slides in from, and how long it takes: the web's 60px over --dur.
+const SLIDE: f32 = 60.;
+const SLIDE_MS: u64 = 320;
 
 pub struct LensView {
     review: Entity<Review>,
     page: Entity<CodePane>,
     /// Fill: the page you're on takes the whole view, at the core level, where it shows its code.
     filled: bool,
+    /// The focus and the neighbours either side of it when last drawn: a new focus that was one of them slides
+    /// in from that side, so the move feels spatial.
+    last: Option<(String, Vec<String>, Vec<String>)>,
+    /// The slide under way: from how far right (+) or left (−) the ring starts, and its number, which starts it
+    /// afresh.
+    slide: Option<(f32, usize)>,
+    slides: usize,
+    /// Where the focus card was last drawn, in the window: the connectors run to its middle, and their labels sit
+    /// halfway along them.
+    focus_box: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Where the ring was last drawn, and the focus card within it, as the labels were placed by.
+    placed: std::rc::Rc<std::cell::Cell<Option<(Bounds<Pixels>, Bounds<Pixels>)>>>,
     _subscription: Subscription,
 }
 
@@ -57,9 +78,41 @@ impl LensView {
             if matches!(change, Changed::Level) && review.read(cx).level != 1 {
                 this.filled = false;
             }
+            if matches!(change, Changed::Focus | Changed::Level | Changed::Graph) {
+                this.note(matches!(change, Changed::Focus), cx);
+            }
             cx.notify();
         });
-        Self { review, page, filled: false, _subscription: subscription }
+        let mut view = Self { review, page, filled: false, last: None, slide: None, slides: 0, focus_box: Default::default(), placed: Default::default(), _subscription: subscription };
+        view.note(false, cx);
+        view
+    }
+
+    /// Notes the focus and its neighbours; on a move (`moved`) to one of the last ones, starts the slide in from
+    /// its side: from the right for what the last focus affects, from the left for what it relies on.
+    fn note(&mut self, moved: bool, cx: &mut Context<Self>) {
+        let r = self.review.read(cx);
+        if r.level == 0 || r.get(&r.focus).is_none() {
+            self.last = None;
+            self.slide = None;
+            return;
+        }
+        let (up, down) = r.neighbours(&r.focus);
+        let left: Vec<String> = up.iter().map(|e| r.canonical(&e.from)).collect();
+        let right: Vec<String> = down.iter().map(|e| r.canonical(&e.to)).collect();
+        if moved {
+            let from = match &self.last {
+                Some((was, _, right)) if *was != r.focus && right.contains(&r.focus) => SLIDE,
+                Some((was, left, _)) if *was != r.focus && left.contains(&r.focus) => -SLIDE,
+                _ => 0.,
+            };
+            self.slide = None;
+            if from != 0. && crate::ui::moves(r.setting("motion", "system")) {
+                self.slides += 1;
+                self.slide = Some((from, self.slides));
+            }
+        }
+        self.last = Some((r.focus.clone(), left, right));
     }
 
     /// The overview: what the PR does, and a card per core.
@@ -152,7 +205,6 @@ impl LensView {
                         .when(placed.pl.repeat_of.is_some(), |row| row.child(div().text_color(muted).child("↺"))),
                 )
                 .when(review.level < 2, |card| card.child(div().h(px(34.)).overflow_hidden().text_xs().text_color(muted).child(placed.pl.why.clone())))
-                .children(edge.label.clone().filter(|l| !l.is_empty() && review.level < 2).map(|l| div().text_xs().text_color(theme.blue).child(l)))
                 .into_any_element(),
         )
     }
@@ -161,7 +213,7 @@ impl LensView {
         let muted = cx.theme().muted_foreground;
         let cards: Vec<AnyElement> = edges.into_iter().filter_map(|e| self.neighbour(e, upstream, cx)).collect();
         v_flex()
-            .w(px(300.))
+            .w(px(SIDE))
             .flex_none()
             .gap_2()
             .when(upstream, |side| side.items_end())
@@ -238,11 +290,16 @@ impl Render for LensView {
             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(format!("{} · CORE {}/{}", placed.pl.band.text().to_uppercase(), placed.ci + 1, review.graph.cores.len())))
             .child(
                 v_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .rounded_md()
                     .border_2()
                     .border_color(if placed.pl.band == Band::Core { accent } else { border })
+                    .child({
+                        let focus_box = self.focus_box.clone();
+                        canvas(move |bounds, _, _| focus_box.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full()
+                    })
                     .child(
                         v_flex()
                             .id("focus-card")
@@ -265,17 +322,25 @@ impl Render for LensView {
         if self.filled && !paged {
             return h_flex().size_full().p_3().child(centre).into_any_element();
         }
-        // Connectors: from each card on the left into the focus card, and out of it to each on the right.
-        let valid = |edges: &[&GEdge], upstream: bool| edges.iter().filter(|e| review.get(if upstream { &e.from } else { &e.to }).is_some()).count();
-        let (ups, downs) = (valid(&up, true), valid(&down, false));
-        let (card, line) = (if paged { CARD_PAGED } else { CARD }, muted.opacity(0.7));
+        // Connectors: from each card on the left into the middle of the focus card, and out of it to each on the
+        // right, through the gutters between; an edge's label halfway along its connector, as the web's are.
+        let valid: Vec<(bool, usize, Option<String>)> = up.iter().filter(|e| review.get(&e.from).is_some()).enumerate().map(|(i, e)| (true, i, e.label.clone())).chain(down.iter().filter(|e| review.get(&e.to).is_some()).enumerate().map(|(i, e)| (false, i, e.label.clone()))).collect();
+        let (card, line, gutter) = (if paged { CARD_PAGED } else { CARD }, muted.opacity(0.7), if paged { GUTTER_PAGED } else { GUTTER });
+        // A card's middle, down the ring: below the padding, the side's own padding and its heading.
+        let top = 16. + if paged { 0. } else { 32. } + 23.;
+        let mid = move |i: usize| top + i as f32 * (card + 8.) + card / 2.;
+        let ends: Vec<(bool, usize)> = valid.iter().map(|(upstream, i, _)| (*upstream, *i)).collect();
+        let (focus_box, placed_at, me) = (self.focus_box.clone(), self.placed.clone(), cx.entity_id());
         let wires = canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| {
-                let w = f32::from(bounds.size.width);
-                // The columns: 24 of padding, 300 of cards, 24 of gap, on each side; the focus card between.
-                let (left, right, focus_y) = (324., w - 324., 78.);
-                let top = 16. + if paged { 0. } else { 32. } + 23.;
+            move |bounds, _, window, cx| {
+                let Some(focus) = focus_box.get() else { return };
+                // The labels were placed by where the focus was last frame: drawn again where it is now.
+                if placed_at.get() != Some((bounds, focus)) {
+                    placed_at.set(Some((bounds, focus)));
+                    cx.defer(move |cx| cx.notify(me));
+                }
+                let (left, right, focus_y) = (f32::from(focus.left() - bounds.left()), f32::from(focus.right() - bounds.left()), f32::from(focus.center().y - bounds.top()));
                 let draw = |from: (f32, f32), to: (f32, f32), window: &mut Window| {
                     let mid = (from.0 + to.0) / 2.;
                     let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
@@ -286,11 +351,12 @@ impl Render for LensView {
                         window.paint_path(path, line);
                     }
                 };
-                for i in 0..ups {
-                    draw((left, top + i as f32 * (card + 8.) + card / 2.), (left + 24., focus_y), window);
-                }
-                for i in 0..downs {
-                    draw((right - 24., focus_y), (right, top + i as f32 * (card + 8.) + card / 2.), window);
+                for (upstream, i) in &ends {
+                    if *upstream {
+                        draw((left - gutter, mid(*i)), (left, focus_y), window);
+                    } else {
+                        draw((right, focus_y), (right + gutter, mid(*i)), window);
+                    }
                 }
             },
         )
@@ -298,18 +364,61 @@ impl Render for LensView {
         .top_0()
         .left_0()
         .size_full();
+        // Labels only above the page level, where the connectors are long enough to carry them; each wraps within
+        // its gutter rather than run over a card.
+        let labels: Vec<AnyElement> = match self.placed.get().filter(|_| !paged) {
+            Some((ring_at, focus)) => {
+                let (left, right, focus_y) = (f32::from(focus.left() - ring_at.left()), f32::from(focus.right() - ring_at.left()), f32::from(focus.center().y - ring_at.top()));
+                let l = crate::ui::look(cx);
+                valid
+                    .iter()
+                    .filter_map(|(upstream, i, label)| {
+                        let label = label.clone().filter(|t| !t.is_empty())?;
+                        let x = if *upstream { left - gutter / 2. } else { right + gutter / 2. };
+                        let y = (mid(*i) + focus_y) / 2.;
+                        Some(
+                            div()
+                                .absolute()
+                                .left(px(x - gutter / 2. + 4.))
+                                .top(px(y - 40.))
+                                .w(px(gutter - 8.))
+                                .h(px(80.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                // Wrapped between words, as the web's: a word longer than the gutter runs past it rather than break.
+                                .child(h_flex().max_w(px(gutter - 8.)).flex_wrap().justify_center().gap_x(px(3.)).px(px(4.)).py(px(1.)).rounded(px(1.)).bg(l.bg).text_size(px(11.5)).line_height(px(11.5 * 1.25)).text_color(l.muted).children(label.split_whitespace().map(|word| div().whitespace_nowrap().child(word.to_string())).collect::<Vec<_>>()))
+                                .into_any_element(),
+                        )
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let ring = h_flex()
             .relative()
             .child(wires)
             .w_full()
             .when(!paged, |ring| ring.flex_1().min_h_0())
             .items_start()
-            .gap_6()
-            .px_6()
+            .gap(px(gutter))
+            .px(px(EDGE))
             .pt_4()
             .child(self.side("relies on", "nothing upstream in this core", up, true, cx).when(!paged, |s| s.pt_8()))
             .child(centre)
-            .child(self.side("affects", "nothing downstream in this core", down, false, cx).when(!paged, |s| s.pt_8()));
+            .child(self.side("affects", "nothing downstream in this core", down, false, cx).when(!paged, |s| s.pt_8()))
+            .children(labels);
+        // Moving to a neighbour, the ring slides in from the side it was on, faint at first.
+        let ring = match self.slide {
+            Some((from, n)) => ring
+                .with_animation(("lens-slide", n), Animation::new(std::time::Duration::from_millis(SLIDE_MS)), move |ring, t| {
+                    // Ease out: fast away, slow to rest, as the canvas glides.
+                    let e = 1. - (1. - t).powi(3);
+                    ring.left(px(from * (1. - e))).opacity(0.2 + 0.8 * e)
+                })
+                .into_any_element(),
+            None => ring.into_any_element(),
+        };
         v_flex()
             .size_full()
             .child(ring)

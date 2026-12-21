@@ -729,6 +729,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre-reqwest-client",
  "image",
+ "libc",
  "objc",
  "regex",
  "serde",

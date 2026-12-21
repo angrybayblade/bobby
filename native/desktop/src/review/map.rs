@@ -158,6 +158,9 @@ pub struct MapView {
     drawings: HashMap<String, Rc<Drawing>>,
     /// Bumped by each load, so only the latest goes on polling.
     loads: usize,
+    /// While Claude draws: a tick a second, so the drawing card's clock moves between polls. One at a time: dropped
+    /// (and so stopped) once the drawing ends.
+    ticker: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -188,7 +191,7 @@ impl MapView {
                 cx.notify()
             }),
         ];
-        let mut view = Self { review, data: None, layer: 0, t: 1., slider, camera: (0., 0., 1.), want: 1., mine: false, framed: String::new(), stage: None, drag: None, dragged: Default::default(), seen_view: String::new(), drawings: HashMap::new(), loads: 0, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, layer: 0, t: 1., slider, camera: (0., 0., 1.), want: 1., mine: false, framed: String::new(), stage: None, drag: None, dragged: Default::default(), seen_view: String::new(), drawings: HashMap::new(), loads: 0, ticker: None, _subscriptions: subscriptions };
         view.load(cx);
         view
     }
@@ -218,6 +221,7 @@ impl MapView {
                         this.layer = this.layer.min(map.layers.len().saturating_sub(1));
                     }
                     this.data = Some(data);
+                    this.tick(running, cx);
                     cx.notify();
                     running
                 })
@@ -228,6 +232,23 @@ impl MapView {
             }
         })
         .detach();
+    }
+
+    /// Starts the clock's tick while Claude draws, and stops it once it's done.
+    fn tick(&mut self, running: bool, cx: &mut Context<Self>) {
+        if !running {
+            self.ticker = None;
+            return;
+        }
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
+            }
+        }));
     }
 
     /// Asks Claude to draw the map, or draw it again.
@@ -419,12 +440,6 @@ impl MapView {
             let steps: Vec<String> = if data.steps.is_empty() { vec!["Starting".into()] } else { data.steps.clone() };
             let shown = &steps[steps.len().saturating_sub(STEPS)..];
             let last = shown.len() - 1;
-            // The clock ticks: drawn again each second while Claude draws.
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                this.update(cx, |_, cx| cx.notify()).ok();
-            })
-            .detach();
             let secs = ((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.) - data.started_at) / 1000.).max(0.).round() as u64;
             let clock = if secs < 60 { format!("{secs}s") } else { format!("{}m {:02}s", secs / 60, secs % 60) };
             card.child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Drawing the map"))
@@ -518,6 +533,13 @@ impl MapView {
         let boxes = d.nodes.iter().map(|(i, x, y, w, h)| {
             let n = &layer.nodes[*i];
             let o = fade(&n.status);
+            // What the slider has faded out is out of reach, as the web's `pointer-events: none` on the end it's
+            // nearer: no click, hover or tooltip. A part only after is there from halfway; one only before, until it.
+            let live = match n.status.as_str() {
+                "added" => t >= 0.5,
+                "removed" => t < 0.5,
+                _ => true,
+            };
             let mono = n.kind == "function" || n.kind == "module";
             let list = |items: &[String], opacity: f32| v_flex().pt(r(6.)).opacity(opacity).text_size(r(12.)).line_height(r(12. * 1.45)).text_color(l.muted).children(items.iter().map(|p| div().child(format!("· {p}"))));
             let points: Option<AnyElement> = match (&n.before, &n.points) {
@@ -568,11 +590,11 @@ impl MapView {
                         .child(n.label.clone()),
                 )
                 .children(points)
-                .when(o > 0.5 && code.is_some(), |b| b.cursor_pointer().hover(|b| b.border_color(l.muted)))
-                .when(!tip.is_empty(), |b| b.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
+                .when(live && code.is_some(), |b| b.cursor_pointer().hover(|b| b.border_color(l.muted)))
+                .when(live && !tip.is_empty(), |b| b.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
                 .on_click(move |_, window, cx| {
                     // Not the end of a pan, nor a part the slider has faded out.
-                    if dragged.get() || o <= 0.5 {
+                    if dragged.get() || !live {
                         return;
                     }
                     if let Some((side, path, from, to)) = code.as_deref().and_then(super::dialogs::parse_ref) {
@@ -713,7 +735,8 @@ impl Render for MapView {
                     return;
                 }
                 let (dx, dy) = (f32::from(event.position.x - start.x), f32::from(event.position.y - start.y));
-                if this.dragged.get() || dx.abs() > 4. || dy.abs() > 4. {
+                // Under 4 pixels it's still a click on a part, as on the web.
+                if this.dragged.get() || dx.hypot(dy) >= 4. {
                     this.dragged.set(true);
                     this.camera = (x + dx, y + dy, this.camera.2);
                     this.mine = true;
