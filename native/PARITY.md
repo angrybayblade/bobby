@@ -91,7 +91,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Palette offers GitHub's PR lists, and recents with their commit
 - [x] Palette with nothing typed shows last-run, open reviews, commands and cores; matches are ranked, marked and capped at 80
 - [x] A commit link typed into the palette opens that commit
-- [~] Notes: delete on a code note. Submit: the posted link opens, drafts listed in full, local says what it has
+- [x] Notes: delete on a code note. Submit: the posted link opens, drafts listed in full, local says what it has
 
 ## Keys (§7)
 - [x] Walk: j k J K n ! F, space
