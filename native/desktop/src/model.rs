@@ -520,6 +520,11 @@ impl Review {
         self.mark_keys(pid).iter().any(|k| self.state.marks.get(k).is_some_and(|m| m == "flagged"))
     }
 
+    /// How many comments and notes a file has: the discussion's, your drafts, your notes.
+    pub fn talk_on(&self, path: &str) -> usize {
+        self.graph.discussion.iter().filter(|c| c.path == path).count() + self.state.comments.iter().filter(|c| c.path == path).count() + self.state.notes.iter().filter(|n| n.path.as_deref() == Some(path)).count()
+    }
+
     pub fn is_file_read(&self, path: &str) -> bool {
         let pages = self.file_pages(path);
         !pages.is_empty() && pages.iter().all(|pid| self.is_reviewed(pid))

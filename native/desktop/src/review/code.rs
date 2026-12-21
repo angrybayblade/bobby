@@ -972,7 +972,12 @@ impl CodePane {
     pub fn talk(&self, cx: &App) -> usize {
         let review = self.review.read(cx);
         let paths: std::collections::HashSet<&str> = self.sections.values().map(|s| s.path.as_str()).collect();
-        review.graph.discussion.iter().filter(|c| paths.contains(c.path.as_str())).count() + review.state.comments.iter().filter(|c| paths.contains(c.path.as_str())).count() + review.state.notes.iter().filter(|n| n.path.as_deref().is_some_and(|p| paths.contains(p))).count()
+        paths.iter().map(|path| review.talk_on(path)).sum()
+    }
+
+    /// Whether a box is open here to write in: a comment or note, a reply, an edit, the file's note.
+    pub fn writing(&self) -> bool {
+        self.composer.is_some() || self.reply.is_some() || self.editing.is_some() || self.file_note.is_some()
     }
 
     /// This viewer alone inline or split, whatever the setting for every file says; the setting takes over again
