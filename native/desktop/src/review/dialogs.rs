@@ -1410,6 +1410,15 @@ impl Inspector {
             (r.client.clone(), r.id.clone())
         };
         let route = format!("{}?path={}&line={}&col={}", if entry.uses { "references" } else { "inspect" }, crate::api::encode(&entry.path), entry.line, entry.col);
+        // If the server can't answer, the graph's own definitions do, as the web's: the name on this line under the
+        // click, where it's declared; else nothing found. (`col` counts as the server does.)
+        let fallback = (!entry.uses).then(|| {
+            let r = self.review.read(cx);
+            match r.definitions(&entry.path).iter().find(|d| d.line == entry.line && entry.col >= d.col && entry.col < d.col + d.len) {
+                Some(d) => json!({ "name": d.name, "to": d.to.as_ref().map(|to| json!({ "path": to.path, "line": to.line })), "ext": d.ext, "via": d.via.as_deref().unwrap_or("syntax"), "pending": false }),
+                None => json!({ "via": "none", "pending": false }),
+            }
+        });
         let (uses, at) = (entry.uses, self.trail.len());
         self.trail.push(entry);
         self.only = 0;
@@ -1418,6 +1427,10 @@ impl Inspector {
         cx.spawn(async move |this, cx| {
             let (c, i) = (client.clone(), id.clone());
             let answer = cx.background_spawn(async move { c.review::<Value>(&i, &route) }).await;
+            let answer = match (answer, fallback) {
+                (Err(_), Some(fallback)) => Ok(fallback),
+                (answer, _) => answer,
+            };
             // Its code: the lines it's declared on, from the file at the head commit; as many as 300.
             let to = answer.as_ref().ok().and_then(|a| a.get("to")).cloned().filter(Value::is_object);
             let (mut code, mut from) = (Vec::new(), 1);

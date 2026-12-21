@@ -410,6 +410,9 @@ pub struct Definition {
     pub name: String,
     pub to: Option<Location>,
     pub ext: Option<String>,
+    /// How it was found: "lsp" (a language server) or "syntax" (imports and the syntax tree); syntax when unsaid.
+    #[serde(default)]
+    pub via: Option<String>,
 }
 
 impl Definition {
