@@ -697,6 +697,17 @@ impl CodePane {
         self.review.read(cx).hunks_of(&section.pid).into_iter().flat_map(|h| h.lines.iter()).find(|l| l.n == Some(line)).map(|l| l.s.clone())
     }
 
+    /// A line of the new file as it is at the head, from whatever has it here: the file's hunks, the file shown
+    /// whole, or the code an untouched page shows around its line. None when none of them has it.
+    fn new_text(&self, section: &Section, line: u32, cx: &App) -> Option<String> {
+        let review = self.review.read(cx);
+        let hunk = review.graph.hunks.iter().filter(|h| h.file == section.path).flat_map(|h| &h.lines).find(|l| l.t != "-" && l.n == Some(line));
+        hunk.map(|l| l.s.clone()).or_else(|| self.whole.get(&section.path)?.get(line.checked_sub(1)? as usize).cloned()).or_else(|| match review.node_of(&section.pid) {
+            Some(GNode::Context { location, snippet, .. }) if location.path == section.path => snippet.lines.get(line.checked_sub(snippet.start)? as usize).cloned(),
+            _ => None,
+        })
+    }
+
     fn place(&self, path: &str, side: DiffSide, line: u32, cx: &App) -> Option<DiffLinePosition> {
         let diff = self.diff.read(cx);
         self.sections.values().filter(|s| s.path == path).map(|s| DiffLinePosition::new(s.key.clone(), side, line as usize)).find(|at| diff.has_line(at))
@@ -1311,12 +1322,9 @@ impl CodePane {
             // A suggestion starts from the lines as they are now: only for a comment on the new side.
             let suggest = self.sections.get(&composer.key).filter(|_| composer.kind == Kind::Comment && composer.side == DiffSide::Modified && composer.start.is_none_or(|s| s.0 == DiffSide::Modified)).map(|section| {
                 let (from, to) = (composer.start.map_or(composer.line, |s| s.1) as u32, composer.line as u32);
-                // From the file when it's showing whole: lines outside the changes are there too.
-                if let Some(all) = self.whole.get(&section.path) {
-                    return all.get(from.saturating_sub(1) as usize..to as usize).filter(|lines| !lines.is_empty()).map(|lines| lines.join("\n"));
-                }
-                let lines: Vec<&str> = review.graph.hunks.iter().filter(|h| h.file == section.path).flat_map(|h| &h.lines).filter(|l| l.t != "-" && l.n.is_some_and(|n| n >= from && n <= to)).map(|l| l.s.as_str()).collect();
-                (lines.len() as u32 == to - from + 1).then(|| lines.join("\n"))
+                // Each line from wherever it's loaded: the file's hunks, the file shown whole, or the untouched code a
+                // page shows; so lines outside the changes can be suggested on too.
+                (from..=to).map(|line| self.new_text(section, line, cx)).collect::<Option<Vec<_>>>().filter(|lines| !lines.is_empty()).map(|lines| lines.join("\n"))
             });
             add("composer".into(), Some(DiffLinePosition::new(composer.key.clone(), composer.side, composer.line)), None, Card::Composer { kind: composer.kind, range, input: composer.input.clone(), suggest });
         }
