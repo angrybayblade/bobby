@@ -106,6 +106,9 @@ struct FileBox {
     col: usize,
     x: f32,
     y: f32,
+    /// Where it was laid out, or put by a drag: a viewer above that grows pushes it down from here, and it comes
+    /// back when that one shrinks.
+    y0: f32,
     w: f32,
     h: f32,
     /// How tall all its code is, by the same estimate: `h` is no more than a stage shows.
@@ -188,14 +191,25 @@ pub struct DiffCanvas {
     glide: Option<(Camera, Camera, std::time::Instant)>,
     /// Viewers you've dragged somewhere: where, in the world. Kept while the review is open.
     placed: HashMap<String, (f32, f32)>,
-    /// A viewer being dragged by its header: which, where the pointer went down, and where the viewer was.
-    moving: Option<(usize, Point<Pixels>, (f32, f32))>,
+    /// A viewer held by its header: which, where the pointer went down, where the viewer was, and whether it has
+    /// moved yet (a press that never does is a click on the header).
+    moving: Option<(usize, Point<Pixels>, (f32, f32), bool)>,
     /// The section each viewer was last scrolled to, by its file: where its body starts, for anchoring edges.
     revealed: HashMap<String, String>,
     /// The faint lines last painted, in the window, with what they stand for: what the pointer is tested against.
     painted: Rc<RefCell<Vec<([Point<Pixels>; 4], f32, Tip)>>>,
     /// The hover text of the faint line under the pointer, and where the pointer is on the stage.
     edge_tip: Option<(f32, f32, SharedString)>,
+    /// The tallest a viewer is: what a stage shows at the zoom that fits its width.
+    cap: f32,
+    /// Each file's viewer as tall as it was last drawn, and all its code: kept for when the files are laid out again.
+    measured: HashMap<String, (f32, f32)>,
+    /// The viewers whose code was drawn last frame: those that can be measured.
+    drawn_last: HashSet<usize>,
+    /// The settings a viewer's height goes with: text size, reading font, word spacing, layout.
+    look: String,
+    /// Each pane's asks to bring what you're writing on stage.
+    stagers: HashMap<String, Subscription>,
     _subscription: Subscription,
 }
 
@@ -205,9 +219,12 @@ impl DiffCanvas {
             match change {
                 Changed::Graph => this.build(cx),
                 Changed::Settings => {
-                    // Split viewers are wider: lay the files out again.
-                    let w = Self::width(review.read(cx));
-                    if this.files.first().is_some_and(|f| f.w != w) {
+                    // Split viewers are wider, and text of another size, font or spacing is another height: the
+                    // files are measured and laid out again.
+                    let look = Self::look(review.read(cx));
+                    if look != this.look {
+                        this.look = look;
+                        this.measured.clear();
                         this.build(cx);
                     }
                 }
@@ -287,10 +304,20 @@ impl DiffCanvas {
             revealed: HashMap::new(),
             painted: Default::default(),
             edge_tip: None,
+            cap: 0.,
+            measured: HashMap::new(),
+            drawn_last: HashSet::new(),
+            look: String::new(),
+            stagers: HashMap::new(),
             _subscription: subscription,
         };
+        canvas.look = Self::look(canvas.review.read(cx));
         canvas.build(cx);
         canvas
+    }
+
+    fn look(review: &Review) -> String {
+        ["size", "font", "spacing", "diffLayout"].map(|key| review.setting(key, "")).join(" ")
     }
 
     fn width(review: &Review) -> f32 {
@@ -370,7 +397,7 @@ impl DiffCanvas {
             first.insert(&placed.pl.node, pid);
             let path = node.path().to_string();
             let f = *at.entry(path.clone()).or_insert_with(|| {
-                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), mini: Default::default(), col: 0, x: 0., y: 0., w, h: 0., full: 0. });
+                files.push(FileBox { path, band: placed.pl.band, changed: false, core: false, sections: Vec::new(), added: 0, removed: 0, tops: Vec::new(), mini: Default::default(), col: 0, x: 0., y: 0., y0: 0., w, h: 0., full: 0. });
                 files.len() - 1
             });
             let file = &mut files[f];
@@ -403,6 +430,9 @@ impl DiffCanvas {
         // How tall each wants to be: its lines, and a header and a reason per section. And its code in miniature: a
         // bar per line, for when the letters would be too small to read.
         let split = review.setting("diffLayout", "split") == "split";
+        // A line of code is 1.6 times the code's font, which the text size setting sets; a section's heading and
+        // its reason, the hunk's heading, go with the text.
+        let (line_h, text_k) = (1.6 * f32::from(cx.theme().mono_font_size), f32::from(cx.theme().font_size) / 15.);
         for file in &mut files {
             let mut rows = 0.;
             let mut mini: Vec<(f32, f32, f32, u8)> = Vec::new();
@@ -418,17 +448,17 @@ impl DiffCanvas {
             for pid in &file.sections {
                 file.tops.push(rows);
                 bar(rows + 30., &"x".repeat(30), 3);
-                rows += 84.;
+                rows += 84. * text_k;
                 match review.node_of(pid) {
                     Some(GNode::Context { snippet, .. }) => {
                         for line in &snippet.lines {
                             bar(rows, line, 0);
-                            rows += 19.2;
+                            rows += line_h;
                         }
                     }
                     _ => {
                         for hunk in review.hunks_of(pid) {
-                            rows += 24.;
+                            rows += 24. * text_k;
                             // Side by side, lines taken out and the lines put in for them share rows: a run of
                             // each is as tall as the longer, where inline it's as tall as both.
                             let (mut out, mut put) = (0u32, 0u32);
@@ -449,7 +479,7 @@ impl DiffCanvas {
                                     continue;
                                 }
                                 bar(rows, &line.s, kind);
-                                rows += 19.2;
+                                rows += line_h;
                             }
                         }
                     }
@@ -458,6 +488,10 @@ impl DiffCanvas {
             file.mini = std::rc::Rc::new(mini);
             file.h = HEAD + rows.min(cap);
             file.full = HEAD + rows;
+            // As tall as it was last drawn, once it has been: its comments and notes and all.
+            if let Some(&(h, full)) = self.measured.get(&file.path) {
+                (file.h, file.full) = (h.min(HEAD + cap), full);
+            }
         }
         // Ties between files: every edge whose ends are sections of two different files.
         let section = |pid: &str| review.get(pid).and_then(|p| first.get(p.pl.node.as_str())).map(|c| c.to_string());
@@ -500,6 +534,7 @@ impl DiffCanvas {
             if let Some((x, y)) = self.placed.get(&files[f].path) {
                 (files[f].x, files[f].y) = (*x, *y);
             }
+            files[f].y0 = files[f].y;
         }
         // A heading over each group: the cores whose changes are in it, or that nothing links its files.
         let mut headings = Vec::new();
@@ -522,6 +557,8 @@ impl DiffCanvas {
         }
         let paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         self.panes.retain(|path, _| paths.contains(path.as_str()));
+        self.stagers.retain(|path, _| paths.contains(path.as_str()));
+        self.cap = cap;
         let pages: Vec<(String, Vec<String>)> = files.iter().map(|f| (f.path.clone(), f.sections.clone())).collect();
         self.files = files;
         self.links = links;
@@ -844,12 +881,184 @@ impl DiffCanvas {
         (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, h)
     }
 
+    /// A viewer's code pane, made now if it hasn't been yet.
+    fn pane_of(&mut self, f: usize, cx: &mut Context<Self>) -> Entity<CodePane> {
+        let path = self.files[f].path.clone();
+        if let Some(pane) = self.panes.get(&path) {
+            return pane.clone();
+        }
+        let (sections, review) = (self.files[f].sections.clone(), self.review.clone());
+        // A page asked for before its viewer had code: it opens there.
+        let wanted = self.revealed.get(&path).cloned();
+        let pane = cx.new(|cx| CodePane::new(review, sections, cx).in_file());
+        self.stagers.insert(path.clone(), cx.subscribe(&pane, |_, _, _: &super::code::OnStage, cx| cx.notify()));
+        self.panes.insert(path, pane.clone());
+        if let Some(pid) = wanted {
+            self.quiet = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+            pane.update(cx, |pane, cx| pane.reveal(&pid, cx));
+        }
+        pane
+    }
+
+    /// A click on a viewer's header: you're in that file now, on the section showing there (a third of the way down
+    /// its code), which stays where it is.
+    fn read_file(&mut self, f: usize, cx: &mut Context<Self>) {
+        self.engaged = true;
+        if Some(f) != self.active(cx) {
+            let file = &self.files[f];
+            let reading = self.panes.get(&file.path).and_then(|pane| pane.read(cx).drawn.borrow_mut().reading(file.sections.len())).and_then(|i| file.sections.get(i));
+            if let Some(pid) = reading.or(self.revealed.get(&file.path)).or(file.sections.first()).cloned() {
+                self.review.update(cx, |r, cx| r.focus_from_code(&pid, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The viewers drawn last frame whose height isn't that of what they show (their code, its comments, the box
+    /// you're writing in), with the height they should be and how tall all of it is: no taller than a stage shows,
+    /// and, while some of it is still to be drawn, no shorter than they are. As the web app measures its viewers.
+    fn measure(&self, cx: &App) -> Vec<(usize, f32, f32)> {
+        let mut out = Vec::new();
+        for &f in &self.drawn_last {
+            let file = &self.files[f];
+            let Some(pane) = self.panes.get(&file.path) else { continue };
+            let k = f32::from(pane.read(cx).drawn.borrow().rem()) / 16.;
+            let Some((height, all)) = pane.read(cx).content_height(cx).filter(|_| k > 0.) else { continue };
+            // Its header and code scale with the zoom; its border, a pixel above and below, doesn't.
+            let content = HEAD + (f32::from(height) + 2.) / k;
+            let (h, full) = if all { (content.min(HEAD + self.cap), content) } else { (content.min(HEAD + self.cap).max(file.h), file.full.max(content)) };
+            if (h - file.h).abs() > 0.5 || (full - file.full).abs() > 0.5 {
+                out.push((f, h, full));
+            }
+        }
+        out
+    }
+
+    /// Each viewer measured takes its height; one that grows moves only the viewers right below it in its column,
+    /// and as far as they must, and they go back when it shrinks. Answers whether any changed.
+    fn remeasure(&mut self, cx: &App) -> bool {
+        let changed = self.measure(cx);
+        for &(f, h, full) in &changed {
+            let file = &mut self.files[f];
+            (file.h, file.full) = (h, full);
+            self.measured.insert(file.path.clone(), (h, full));
+        }
+        if changed.is_empty() {
+            return false;
+        }
+        let mut columns: HashMap<i64, Vec<usize>> = HashMap::new();
+        for (f, file) in self.files.iter().enumerate() {
+            columns.entry(file.x.round() as i64).or_default().push(f);
+        }
+        for (_, mut column) in columns {
+            column.sort_by(|a, b| self.files[*a].y0.total_cmp(&self.files[*b].y0));
+            let mut floor = f32::MIN;
+            for f in column {
+                let file = &mut self.files[f];
+                file.y = file.y0.max(floor);
+                floor = file.y + file.h + GY;
+            }
+        }
+        true
+    }
+
+    /// What you're writing stays on the stage: the camera moves for it as little as it can, 12 px in from the stage's
+    /// edges, and if the box doesn't fit, its top stays in sight. Not in a page's details, not while a file fills
+    /// the stage, and not while the camera is on its way: the box isn't where it's going yet. Answers whether an ask
+    /// is still waiting.
+    fn keep_on_stage(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(stage) = self.stage else { return false };
+        let asked: Vec<Entity<CodePane>> = self.panes.values().filter(|pane| pane.read(cx).stage_me.get() > 0).cloned().collect();
+        if asked.is_empty() {
+            return false;
+        }
+        if self.review.read(cx).level == 2 || self.before_fit.as_ref().is_some_and(|k| k.how == Framing::Fill) {
+            for pane in asked {
+                pane.read(cx).stage_me.set(0);
+            }
+            return false;
+        }
+        if self.glide.is_some() {
+            return true;
+        }
+        let along = |lo: Pixels, hi: Pixels, min: Pixels, max: Pixels| {
+            let (lo, hi, min, max, pad) = (f32::from(lo), f32::from(hi), f32::from(min), f32::from(max), 12.);
+            if lo < min + pad {
+                lo - min - pad
+            } else if hi > max - pad {
+                (hi - max + pad).min(lo - min - pad)
+            } else {
+                0.
+            }
+        };
+        for pane in asked {
+            let pane = pane.read(cx);
+            pane.stage_me.set(pane.stage_me.get() - 1);
+            let Some(at) = *pane.box_at.borrow() else { continue };
+            let (dx, dy) = (along(at.left(), at.right(), stage.left(), stage.right()), along(at.top(), at.bottom(), stage.top(), stage.bottom()));
+            if dx != 0. || dy != 0. {
+                self.camera.tx -= dx;
+                self.camera.ty -= dy;
+                self.before_fit = None;
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// The pointer moved with a viewer or the stage held: the one held follows it, once it has moved a little.
+    fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some((f, start, (x, y), moved)) = self.moving {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.moving = None;
+                return;
+            }
+            let (dx, dy) = (f32::from(event.position.x - start.x), f32::from(event.position.y - start.y));
+            if moved || dx.abs() > 4. || dy.abs() > 4. {
+                self.moving = Some((f, start, (x, y), true));
+                let s = self.camera.s;
+                (self.files[f].x, self.files[f].y) = (x + dx / s, y + dy / s);
+                self.files[f].y0 = self.files[f].y;
+                self.placed.insert(self.files[f].path.clone(), (self.files[f].x, self.files[f].y));
+                cx.notify();
+            }
+            return;
+        }
+        let Some((start, camera)) = self.drag else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
+            return;
+        }
+        self.camera = Camera { tx: camera.tx + f32::from(event.position.x - start.x), ty: camera.ty + f32::from(event.position.y - start.y), ..camera };
+        self.before_fit = None;
+        cx.notify();
+    }
+
+    /// The pointer let go: a viewer or the stage held is put down. A press on a header that never moved is a click
+    /// on it, and one on the background leaves the file you were in.
+    fn pointer_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if let Some((f, _, _, moved)) = self.moving.take() {
+            if !moved {
+                self.read_file(f, cx);
+            }
+            return cx.notify();
+        }
+        if let Some((start, _)) = self.drag.take() {
+            if f32::from((event.position.x - start.x).abs()) < 4. && f32::from((event.position.y - start.y).abs()) < 4. {
+                self.engaged = false;
+            }
+            cx.notify();
+        }
+    }
+
     fn viewer(&mut self, f: usize, active: bool, related: bool, cx: &mut Context<Self>) -> AnyElement {
         let (x, y, w, h) = self.on_stage(f);
         let s = self.camera.s;
         let with_code = s >= MIN_CODE;
         // The file you're in is drawn at once; of the others, two new ones a frame, the rest in miniature till then.
         let pane = match self.panes.get(&self.files[f].path) {
+            // Too small to read, it's drawn in miniature; but what you're writing in it is drawn, small as it is.
+            Some(pane) if !with_code => pane.read(cx).writing().then(|| pane.clone()),
             _ if !with_code => None,
             Some(pane) => Some(pane.clone()),
             None if !active && self.fresh >= 2 => {
@@ -858,15 +1067,7 @@ impl DiffCanvas {
             }
             None => {
                 self.fresh += 1;
-                let (path, sections, review) = (self.files[f].path.clone(), self.files[f].sections.clone(), self.review.clone());
-                // A page asked for before its viewer had code: it opens there.
-                let wanted = self.revealed.get(&path).cloned();
-                let pane = self.panes.entry(path).or_insert_with(|| cx.new(|cx| CodePane::new(review, sections, cx).in_file())).clone();
-                if let Some(pid) = wanted {
-                    self.quiet = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
-                    pane.update(cx, |pane, cx| pane.reveal(&pid, cx));
-                }
-                Some(pane)
+                Some(self.pane_of(f, cx))
             }
         };
         let review = self.review.read(cx);
@@ -890,13 +1091,18 @@ impl DiffCanvas {
         let details_review = self.review.clone();
         let first = file.sections.iter().find(|pid| !review.is_reviewed(pid)).or(file.sections.first()).cloned();
         let l = crate::ui::look(cx);
+        let talk = review.talk_on(&file.path);
+        // A press on a header's button is the button's: it doesn't take hold of the viewer, or read the file.
+        let own = |button: Button| div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(button);
+        let quiet = pane.as_ref().is_some_and(|pane| pane.read(cx).is_quiet());
+        let split = pane.as_ref().map_or(review.setting("diffLayout", "split") == "split", |pane| pane.read(cx).is_split(cx));
         let header = h_flex()
             .id(("handle", f))
             .cursor_grab()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.moving = Some((f, event.position, (this.files[f].x, this.files[f].y)));
+                    this.moving = Some((f, event.position, (this.files[f].x, this.files[f].y), false));
                     cx.notify();
                 }),
             )
@@ -914,21 +1120,28 @@ impl DiffCanvas {
             .child(h_flex().flex_1().min_w_0().child(div().truncate().child(dir)).child(div().flex_none().font_weight(FontWeight::BOLD).child(name)).children(review.moved_from(&file.path).map(|old| super::code::moved(old, r(8.), l.faint))))
             .child(div().flex_none().px(r(5.)).rounded(px(2.)).border_1().border_color(if file.band == Band::Core { l.text } else { l.line }).text_size(r(10.)).text_color(if file.band == Band::Core { l.text } else { l.muted }).child(file.band.label().to_uppercase()))
             .child(if file.changed { h_flex().flex_none().gap(r(5.)).child(div().text_color(l.ok).child(format!("+{}", file.added))).child(div().text_color(l.risk).child(format!("−{}", file.removed))).into_any_element() } else { div().flex_none().text_color(l.muted).child("untouched").into_any_element() })
-            .child(div().id(("viewed", f)).font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
-            .when_some(pane.clone().filter(|pane| pane.read(cx).talk(cx) > 0), |row, pane| {
-                let (talk, quiet) = (pane.read(cx).talk(cx), pane.read(cx).is_quiet());
-                row.child(Button::new(("talk", f)).xsmall().ghost().label(format!("◂ {talk}")).when(quiet, |b| b.opacity(0.5)).tooltip(if quiet { "Show the comments in this file" } else { "Collapse the comments in this file" }).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_comments(cx))))
+            .child(div().id(("viewed", f)).font_family(l.sans.clone()).child(crate::ui::check("Mark viewed", read, &l)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(move |_, _, cx| mark_review.update(cx, |r, cx| r.mark_file(&mark_path, cx))))
+            // The buttons work at any zoom, and before the code is drawn: the viewer's pane is made when one asks.
+            .when(talk > 0, |row| {
+                row.child(own(Button::new(("talk", f)).xsmall().ghost().label(format!("◂ {talk}")).when(quiet, |b| b.opacity(0.5)).tooltip(if quiet { "Show the comments in this file" } else { "Collapse the comments in this file" }).on_click(cx.listener(move |this, _, _, cx| {
+                    let pane = this.pane_of(f, cx);
+                    pane.update(cx, |pane, cx| pane.toggle_comments(cx));
+                }))))
             })
-            .when_some(pane.clone(), |row, pane| {
-                let split = pane.read(cx).is_split(cx);
-                row.child(Button::new(("layout", f)).xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(super::keys::layout_tip(split, cx)).on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.toggle_layout(cx))))
-            })
-            .when_some(pane.clone(), |row, pane| {
-                row.child(Button::new(("note", f)).xsmall().ghost().label("✎").tooltip("Private note on this file · only you see it").on_click(move |_, window, cx| pane.update(cx, |pane, cx| pane.note_on_file(window, cx))))
-            })
-            .when(with_code, |row| {
+            .child(own(Button::new(("layout", f)).xsmall().ghost().label(if split { "▤" } else { "◫" }).tooltip(super::keys::layout_tip(split, cx)).on_click(cx.listener(move |this, _, _, cx| {
+                let pane = this.pane_of(f, cx);
+                pane.update(cx, |pane, cx| pane.toggle_layout(cx));
+            }))))
+            .child(own(Button::new(("note", f)).xsmall().ghost().label("✎").tooltip("Private note on this file · only you see it").on_click(cx.listener(move |this, _, window, cx| {
+                // Writing in a file is being in it: the file you're reading now, its code shown whatever else is.
+                this.read_file(f, cx);
+                let pane = this.pane_of(f, cx);
+                pane.update(cx, |pane, cx| pane.note_on_file(window, cx));
+                cx.notify();
+            }))))
+            .child({
                 let first = first.clone();
-                row.child(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or double-click the header").on_click(move |_, _, cx| {
+                own(Button::new(("details", f)).xsmall().ghost().icon(IconName::Maximize).tooltip("Details: this file on its own · or double-click the header").on_click(move |_, _, cx| {
                     details_review.update(cx, |r, cx| match first.as_ref().filter(|_| !active) {
                         Some(pid) => r.set_focus(pid, Some(2), cx),
                         None => r.set_level(2, cx),
@@ -950,6 +1163,9 @@ impl DiffCanvas {
         let _ = (muted, border, accent, ok, danger, panel);
         // While you're in a file, one nothing ties to it is only its title bar.
         let pane = pane.filter(|_| active || related || !self.engaged);
+        if pane.is_some() {
+            self.drawn_last.insert(f);
+        }
         let blank = self.engaged && !active && !related;
         let body = match pane {
             // Kept from the last frame while the viewer and its place are as they were: its rows aren't laid out
@@ -1020,7 +1236,7 @@ impl DiffCanvas {
                     .absolute()
                     .inset_0()
                     // Its header stays its own: the buttons on it work, and it drags, from any file.
-                    .when(with_code, |cover| cover.top(px(HEAD * text_step(s))))
+                    .top(px(HEAD * text_step(s)))
                     .occlude()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -1296,6 +1512,10 @@ impl Render for DiffCanvas {
         if self.advance() {
             window.request_animation_frame();
         }
+        if self.remeasure(cx) || self.keep_on_stage(cx) {
+            window.request_animation_frame();
+        }
+        self.drawn_last.clear();
         let active = self.active(cx);
         let (sw, sh) = self.stage_size();
         self.watch_scroll(active, cx);
@@ -1393,9 +1613,17 @@ impl Render for DiffCanvas {
         .size_full();
         // The edges' labels, over the viewers: painted once the edges have said where they go.
         let (label_bg, label_line, label_fg, label_font) = (cx.theme().background, cx.theme().border, cx.theme().muted_foreground, crate::ui::look(cx).sans.clone());
+        let me = cx.entity();
         let tags = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
+                // The viewers' code is laid out by now: one that is another height than its viewer asks for
+                // another frame, to be measured in.
+                me.update(cx, |this, cx| {
+                    if !this.measure(cx).is_empty() {
+                        cx.notify();
+                    }
+                });
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     for (at, label) in labels.borrow_mut().drain(..) {
                         let run = |len| TextRun { len, font: font(label_font.clone()), color: label_fg, background_color: None, underline: None, strikethrough: None };
@@ -1451,53 +1679,40 @@ impl Render for DiffCanvas {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                // A viewer held by its header follows the pointer, once it has moved a little.
-                if let Some((f, start, (x, y))) = this.moving {
-                    if event.pressed_button != Some(MouseButton::Left) {
-                        this.moving = None;
-                        return;
-                    }
-                    let (dx, dy) = (f32::from(event.position.x - start.x), f32::from(event.position.y - start.y));
-                    if dx.abs() > 4. || dy.abs() > 4. || this.placed.contains_key(&this.files[f].path) {
-                        let s = this.camera.s;
-                        (this.files[f].x, this.files[f].y) = (x + dx / s, y + dy / s);
-                        this.placed.insert(this.files[f].path.clone(), (this.files[f].x, this.files[f].y));
-                        cx.notify();
-                    }
+                // Hover text on a faint line, where it was first shown till the pointer is on another or off it.
+                if this.moving.is_some() || this.drag.is_some() {
                     return;
                 }
-                let Some((start, camera)) = this.drag else {
-                    // Hover text on a faint line, where it was first shown till the pointer is on another or off it.
-                    let tip = if event.pressed_button.is_none() { this.edge_tip_at(event.position) } else { None };
-                    if tip.as_ref() != this.edge_tip.as_ref().map(|(_, _, t)| t) {
-                        this.edge_tip = tip.zip(this.stage).map(|(tip, stage)| (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y), tip));
-                        cx.notify();
-                    }
-                    return;
-                };
-                if event.pressed_button != Some(MouseButton::Left) {
-                    this.drag = None;
-                    return;
+                let tip = if event.pressed_button.is_none() { this.edge_tip_at(event.position) } else { None };
+                if tip.as_ref() != this.edge_tip.as_ref().map(|(_, _, t)| t) {
+                    this.edge_tip = tip.zip(this.stage).map(|(tip, stage)| (f32::from(event.position.x - stage.origin.x), f32::from(event.position.y - stage.origin.y), tip));
+                    cx.notify();
                 }
-                this.camera = Camera { tx: camera.tx + f32::from(event.position.x - start.x), ty: camera.ty + f32::from(event.position.y - start.y), ..camera };
-                this.before_fit = None;
-                cx.notify();
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                    if this.moving.take().is_some() {
-                        return cx.notify();
-                    }
-                    // A click on the background, not a drag of it, leaves the file you were in.
-                    if let Some((start, _)) = this.drag.take() {
-                        if f32::from((event.position.x - start.x).abs()) < 4. && f32::from((event.position.y - start.y).abs()) < 4. {
-                            this.engaged = false;
-                        }
-                        cx.notify();
-                    }
-                }),
-            )
+            // A viewer held by its header, or the stage held, follows the pointer wherever it goes: over another
+            // viewer too, which would otherwise take the pointer for its own.
+            .child({
+                let this = cx.entity();
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let held = this.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                held.update(cx, |this, cx| this.pointer_moved(event, cx));
+                            }
+                        });
+                        let held = this.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                                held.update(cx, |this, cx| this.pointer_up(event, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             .child(wires)
             .children(self.headings.iter().map(|(top, text)| {
                 div().absolute().left(px(4. * c.s + c.tx)).top(px(*top * c.s + c.ty + 6. * c.s)).whitespace_nowrap().text_size(px((11. * c.s).max(7.))).text_color(heading_fg).child(text.to_uppercase())

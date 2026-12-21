@@ -214,8 +214,18 @@ pub struct CodePane {
     refocus: bool,
     /// The edit of your posted comment is being saved: its button says so.
     edit_saving: bool,
+    /// Where the box you're writing in was last drawn, in the window: a composer, a file note, a thread you're
+    /// replying in or editing in. And for how many frames more the canvas is asked to bring it on stage: when it
+    /// opens, and as you type.
+    pub box_at: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    pub stage_me: Rc<std::cell::Cell<u8>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A pane asks the canvas it's on to bring the box you're writing in on stage.
+pub struct OnStage;
+
+impl EventEmitter<OnStage> for CodePane {}
 
 /// Where a viewer drew its pages' headings this frame, read back by the canvas: to anchor its edges at them, and to
 /// tell from a scroll which page you're reading. Written as the frame is laid out, so it's read when painting.
@@ -234,6 +244,11 @@ pub struct Drawn {
 pub const FAR: f32 = 1e9;
 
 impl Drawn {
+    /// The rem the body was last drawn with: how much the zoom scaled it.
+    pub fn rem(&self) -> Pixels {
+        self.drawn_at.1
+    }
+
     /// Notes where the body is; whether its size or rem changed since the last frame.
     fn begin(&mut self, body: Bounds<Pixels>, rem: Pixels) -> bool {
         self.body = body;
@@ -496,7 +511,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), saving: Vec::new(), tickets: 0, refocus: false, edit_saving: false, _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), saving: Vec::new(), tickets: 0, refocus: false, edit_saving: false, box_at: Default::default(), stage_me: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
         pane.window(cx);
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
@@ -730,10 +745,10 @@ impl CodePane {
             let end = state.value().len();
             state.set_selected_range(end..end, cx);
         });
-        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
-                this.save(false, cx);
-            }
+        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { secondary: true, .. } => this.save(false, cx),
+            InputEvent::Change => this.keep_on_stage(false, cx),
+            _ => {}
         });
         // A line that didn't change is the same line on both sides: it's commented on as the new one, as GitHub has it.
         let (review, path) = (self.review.read(cx), self.sections.get(range.path()).map(|s| s.path.clone()).unwrap_or_default());
@@ -744,6 +759,7 @@ impl CodePane {
         let ((start_side, start_line), (side, line)) = (now(range.side(), range.start()), now(range.end_side(), range.end()));
         let start = (start_line != line || start_side != side).then_some((start_side, start_line));
         self.composer = Some(Composer { key: range.path().clone(), side, line, start, kind, editing, input, _subscription: subscription });
+        self.keep_on_stage(true, cx);
         cx.notify();
     }
 
@@ -880,12 +896,13 @@ impl CodePane {
     fn start_reply(&mut self, root: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10).placeholder("Reply…"));
         input.update(cx, |state, cx| state.focus(window, cx));
-        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
-                this.send_reply(cx);
-            }
+        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { secondary: true, .. } => this.send_reply(cx),
+            InputEvent::Change => this.keep_on_stage(false, cx),
+            _ => {}
         });
         self.reply = Some(Reply { root, input, sending: false, _subscription: subscription });
+        self.keep_on_stage(true, cx);
         cx.notify();
     }
 
@@ -1034,7 +1051,23 @@ impl CodePane {
     pub fn talk(&self, cx: &App) -> usize {
         let review = self.review.read(cx);
         let paths: std::collections::HashSet<&str> = self.sections.values().map(|s| s.path.as_str()).collect();
-        review.graph.discussion.iter().filter(|c| paths.contains(c.path.as_str())).count() + review.state.comments.iter().filter(|c| paths.contains(c.path.as_str())).count() + review.state.notes.iter().filter(|n| n.path.as_deref().is_some_and(|p| paths.contains(p))).count()
+        paths.iter().map(|path| review.talk_on(path)).sum()
+    }
+
+    /// Asks the canvas to bring the box you're writing in on stage: a box just opened (`fresh`) hasn't been drawn yet.
+    fn keep_on_stage(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        if fresh {
+            *self.box_at.borrow_mut() = None;
+        }
+        // For a few frames: the box is drawn a frame after it opens, and it grows with what you type, and the
+        // viewer with it, a frame after that.
+        self.stage_me.set(6);
+        cx.emit(OnStage);
+    }
+
+    /// Whether a box is open here to write in: a comment or note, a reply, an edit, the file's note.
+    pub fn writing(&self) -> bool {
+        self.composer.is_some() || self.reply.is_some() || self.editing.is_some() || self.file_note.is_some()
     }
 
     /// This viewer alone inline or split, whatever the setting for every file says; the setting takes over again
@@ -1045,6 +1078,14 @@ impl CodePane {
             diff.set_mode(other, cx)
         });
         cx.notify();
+    }
+
+    /// How tall this viewer's body would be to show all its rows, by the rows as drawn, and whether they all have
+    /// been: see `DiffState::content_height`. The body holds more than the rows' list, which is that much shorter.
+    pub fn content_height(&self, cx: &App) -> Option<(Pixels, bool)> {
+        let (rows, all, list) = self.diff.read(cx).content_height()?;
+        let body = self.drawn.borrow().body.size.height;
+        Some((rows + (body - list).max(px(0.)), all))
     }
 
     pub fn is_split(&self, cx: &App) -> bool {
@@ -1068,12 +1109,13 @@ impl CodePane {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10).placeholder("A private note on this file: only you see it"));
         input.update(cx, |state, cx| state.focus(window, cx));
         // ⌘↵ saves it, as the button does.
-        self.file_note_keys = Some(cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
-                this.save_file_note(cx);
-            }
+        self.file_note_keys = Some(cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { secondary: true, .. } => this.save_file_note(cx),
+            InputEvent::Change => this.keep_on_stage(false, cx),
+            _ => {}
         }));
         self.file_note = Some((key, input));
+        self.keep_on_stage(true, cx);
         cx.notify();
     }
 
@@ -1601,14 +1643,17 @@ impl CodePane {
                             });
                             // ⌘↵ saves it; with nothing written, the box stays.
                             let (review, comment) = (this.review.clone(), id.clone());
-                            this.edit_keys = Some(cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
-                                if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                            this.edit_keys = Some(cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| match event {
+                                InputEvent::PressEnter { secondary: true, .. } => {
                                     let body = input.read(cx).value().trim().to_string();
                                     this.save_edit(&review, comment.clone(), body, cx);
                                 }
+                                InputEvent::Change => this.keep_on_stage(false, cx),
+                                _ => {}
                             }));
                             this.editing = Some((id.clone(), input));
                             this.edit_error = None;
+                            this.keep_on_stage(true, cx);
                             cx.notify();
                         })
                         .ok();
@@ -2251,6 +2296,7 @@ impl CodePane {
         let layer = self.float_layer(cards.clone(), cx);
         let floats = self.floats.clone();
         let header_pane = cx.weak_entity();
+        let box_at = self.box_at.clone();
         let in_file = self.in_file;
         // A pane of one page is that page: its header wears the page's badges, as the web's page title does.
         let one_page = self.pids.len() == 1;
@@ -2351,6 +2397,11 @@ impl CodePane {
                 }
                 // An ElementId prints as its name: the id each annotation was made with.
                 match cards.iter().find(|(key, _)| ElementId::from((*key).clone()) == *annotation.id()) {
+                    // A box you're writing in says where it's drawn, for the canvas to keep it on stage.
+                    Some((key, card)) if writing_in(card) => {
+                        let at = box_at.clone();
+                        div().relative().w_full().child(Self::render_card(&pane, &card_review, key, card, cx)).child(canvas(move |bounds, _, _| *at.borrow_mut() = Some(bounds), |_, _, _, _| {}).absolute().size_full()).into_any_element()
+                    }
                     Some((key, card)) => Self::render_card(&pane, &card_review, key, card, cx),
                     None => div().child(id).into_any_element(),
                 }
@@ -2595,6 +2646,15 @@ impl CodePane {
 }
 
 /// A plain message where a view has nothing to draw.
+/// Whether a card holds a box you're writing in: the composer, the file's note, a thread you reply in or edit in.
+fn writing_in(card: &Card) -> bool {
+    match card {
+        Card::Composer { .. } | Card::FileNote(_) => true,
+        Card::Thread { comments, reply, edit, .. } => reply.is_some() || edit.as_ref().is_some_and(|(id, _)| comments.iter().any(|c| &c.id == id)),
+        _ => false,
+    }
+}
+
 /// What the composer's box says before you type, by what it writes.
 /// A comment as GitHub rendered it, its images, mentions and task lists, when GitHub gave its HTML; else its Markdown,
 /// Claude's links to code included. A link opens on GitHub's side; one to code, that code.

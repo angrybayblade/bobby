@@ -72,6 +72,17 @@ pub struct Progress3 {
     pub mins: usize,
 }
 
+/// GitHub's Viewed boxes and what Bobby last saw of them.
+struct GhViewed {
+    /// Each file's box as GitHub has it: VIEWED, UNVIEWED or DISMISSED (viewed, but changed since); kept up to date
+    /// with what Bobby sends.
+    github: HashMap<String, String>,
+    /// Whether each file GitHub lists, and Bobby shows pages of, was viewed here when last looked.
+    known: HashMap<String, bool>,
+    /// A failed update has been said this visit.
+    told: bool,
+}
+
 pub struct Review {
     pub id: String,
     pub client: Client,
@@ -108,6 +119,8 @@ pub struct Review {
     pub since: Option<Since>,
     /// The other reviews you've opened, for the palette.
     pub recents: Vec<Recent>,
+    /// GitHub's Viewed boxes, once read: none on a local or one-commit review, or till they're in.
+    viewed: Option<GhViewed>,
     /// The status poll last went unanswered: said once.
     lost: bool,
     /// The language servers, as the server last said they stand.
@@ -219,6 +232,7 @@ impl Review {
             commits: Vec::new(),
             since: None,
             recents: Vec::new(),
+            viewed: None,
             lost: false,
             servers: session.servers,
             definitions: None,
@@ -506,6 +520,11 @@ impl Review {
         self.mark_keys(pid).iter().any(|k| self.state.marks.get(k).is_some_and(|m| m == "flagged"))
     }
 
+    /// How many comments and notes a file has: the discussion's, your drafts, your notes.
+    pub fn talk_on(&self, path: &str) -> usize {
+        self.graph.discussion.iter().filter(|c| c.path == path).count() + self.state.comments.iter().filter(|c| c.path == path).count() + self.state.notes.iter().filter(|n| n.path.as_deref() == Some(path)).count()
+    }
+
     pub fn is_file_read(&self, path: &str) -> bool {
         let pages = self.file_pages(path);
         !pages.is_empty() && pages.iter().all(|pid| self.is_reviewed(pid))
@@ -527,33 +546,69 @@ impl Review {
     /// Marks a page reviewed or flagged, or (`None`) unmarks it.
     pub fn mark(&mut self, pid: &str, mark: Option<&str>, cx: &mut Context<Self>) {
         let keys = self.mark_keys(pid);
-        // GitHub's Viewed box follows the file: ticked when its last page is read, cleared when one no longer is.
-        let path = self.node_of(pid).map(|n| n.path().to_string());
-        let was = path.as_ref().map(|path| self.is_file_read(path));
         self.mark_all(keys, mark, cx);
-        if let (Some(path), Some(was)) = (path, was) {
-            let now = self.is_file_read(&path);
-            if now != was {
-                self.tell_viewed(&path, now, cx);
+    }
+
+    /// GitHub's Viewed boxes follow the files that became viewed here, or stopped being, however their pages were
+    /// marked (a page, a file, the low-signal page, a mark put back after a failed save): each box ticked or cleared
+    /// unless GitHub says so already. As the web app's `viewed.js`: a file GitHub didn't list, or that Bobby shows no
+    /// pages of, is left alone; "viewed, but changed since" counts as not viewed.
+    fn sync_viewed(&mut self, cx: &mut Context<Self>) {
+        let Some(mut viewed) = self.viewed.take() else { return };
+        let mut tell: Vec<(String, bool)> = Vec::new();
+        for (path, was) in viewed.known.iter_mut() {
+            let now = self.is_file_read(path);
+            if now == *was {
+                continue;
             }
+            *was = now;
+            if now == (viewed.github.get(path).map(String::as_str) == Some("VIEWED")) {
+                continue;
+            }
+            viewed.github.insert(path.clone(), if now { "VIEWED" } else { "UNVIEWED" }.into());
+            tell.push((path.clone(), now));
+        }
+        self.viewed = Some(viewed);
+        for (path, now) in tell {
+            self.tell_viewed(path, now, cx);
         }
     }
 
-    /// Ticks or clears GitHub's Viewed box for a file: on a PR as a whole, and never from a screenshot run.
-    fn tell_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
-        if !self.graph.pr.local() && self.graph.pr.commit.is_none() && !crate::ui::shot() {
-            self.post("viewed", json!({ "path": path, "viewed": viewed }), cx);
+    /// Ticks or clears GitHub's Viewed box for a file. A failure is said once a visit: it would repeat for every file.
+    /// A screenshot run never writes to GitHub: it prints what it would have sent.
+    fn tell_viewed(&mut self, path: String, viewed: bool, cx: &mut Context<Self>) {
+        if crate::ui::shot() {
+            eprintln!("viewed on GitHub: {path} {viewed}");
+            return;
         }
+        let (client, id, body) = (self.client.clone(), self.id.clone(), json!({ "path": path, "viewed": viewed }));
+        cx.spawn(async move |this, cx| {
+            let sent = cx.background_spawn(async move { client.send::<Value>(&id, "viewed", body) }).await;
+            if let Err(error) = sent {
+                this.update(cx, |this, cx| {
+                    if let Some(viewed) = this.viewed.as_mut().filter(|v| !v.told) {
+                        viewed.told = true;
+                        let name = path.rsplit('/').next().unwrap_or(&path);
+                        cx.emit(Changed::Toast(format!("Couldn't update GitHub's Viewed box for {name}: {error}")));
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Marks every page of a file viewed, or none of them.
     pub fn mark_file(&mut self, path: &str, cx: &mut Context<Self>) {
         let on = !self.is_file_read(path);
+        self.mark_file_as(path, on, cx);
+    }
+
+    fn mark_file_as(&mut self, path: &str, on: bool, cx: &mut Context<Self>) {
         let mut keys: Vec<String> = self.file_pages(path).iter().flat_map(|pid| self.mark_keys(pid)).collect();
         keys.sort();
         keys.dedup();
         self.mark_all(keys, on.then_some("reviewed"), cx);
-        self.tell_viewed(path, on, cx);
     }
 
     fn mark_all(&mut self, keys: Vec<String>, mark: Option<&str>, cx: &mut Context<Self>) {
@@ -570,6 +625,7 @@ impl Review {
         cx.emit(Changed::Marks);
         cx.notify();
         self.report_progress(cx);
+        self.sync_viewed(cx);
         let (client, id, body) = (self.client.clone(), self.id.clone(), json!({ "keys": keys, "mark": mark }));
         cx.spawn(async move |this, cx| {
             let sent = cx.background_spawn(async move { client.send::<Value>(&id, "mark", body) }).await;
@@ -582,6 +638,7 @@ impl Review {
                         };
                     }
                     cx.emit(Changed::Marks);
+                    this.sync_viewed(cx);
                     cx.emit(Changed::Toast(format!("Not saved: {error}")));
                     cx.notify();
                 })
@@ -858,6 +915,7 @@ impl Review {
                     this.update = None;
                     this.replace_graph(*graph, cx);
                     cx.emit(Changed::Marks);
+                    this.sync_viewed(cx);
                     cx.emit(Changed::Comments);
                     cx.emit(Changed::Update);
                     cx.emit(Changed::Toast(format!("Up to date at {sha}. What the new work changed is unreviewed; the rest keeps its marks.")));
@@ -1438,10 +1496,15 @@ impl Review {
             }
             if let Ok(answer) = cx.background_spawn(async move { client.review::<Viewed>(&id, "viewed") }).await {
                 this.update(cx, |this, cx| {
-                    let mut keys: Vec<String> = answer.files.iter().filter(|(_, state)| state.as_str() == "VIEWED").flat_map(|(path, _)| this.file_pages(path)).flat_map(|pid| this.mark_keys(&pid)).filter(|key| !this.state.marks.contains_key(key)).collect();
-                    keys.sort();
-                    keys.dedup();
-                    this.mark_all(keys, Some("reviewed"), cx);
+                    // A file ticked on GitHub is viewed here: every page of it, as Mark viewed does. Then each file
+                    // GitHub lists that Bobby shows pages of is watched from where it stands.
+                    let ours = |this: &Self, path: &str| !this.file_pages(path).is_empty();
+                    let ticked: Vec<String> = answer.files.iter().filter(|(path, state)| state.as_str() == "VIEWED" && ours(this, path) && !this.is_file_read(path)).map(|(path, _)| path.clone()).collect();
+                    for path in ticked {
+                        this.mark_file_as(&path, true, cx);
+                    }
+                    let known = answer.files.keys().filter(|path| ours(this, path)).map(|path| (path.clone(), this.is_file_read(path))).collect();
+                    this.viewed = Some(GhViewed { github: answer.files, known, told: false });
                 })
                 .ok();
             }
