@@ -277,12 +277,12 @@ something this list missed; a line is never reworded to pass.
 - [x] Settings' GitHub CLI… and Claude Code…; the palette's Set up GitHub CLI and Set up Claude Code
 - [x] The welcome page's Claude Code step
 - [x] Claude is organising pill; Smarter tree ready pill; R and the palette switch to it on the same code
-- [~] Toast when Claude's tree comes ready
+- [x] Toast when Claude's tree comes ready
 - [x] Ask from the composer's ✦ Ask, the selection's button or q; starter chips ask at once
 - [x] An ask's thread on its lines: questions and answers, follow-up box, Comment from it, Save as note
 - [x] An answer filling in as it's written; Stop; Delete
 - [x] A notice in the corner when an answer comes in while you're elsewhere
-- [~] The notice's Show answer goes to its thread
+- [x] The notice's Show answer goes to its thread
 - [x] Claude's references open a window: the code, the PR's changes marked, Show in diff, GitHub
 - [x] Review with Claude dialog: focus, ideas, your tools (Off / Read / All); its progress, step by step
 - [x] Stopping a review; resetting or refreshing the tools
@@ -301,5 +301,5 @@ something this list missed; a line is never reworded to pass.
 - [x] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
 - [x] Map: the drawing card's clock ticks each second
 - [x] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
-- [~] The answered notice holds off only when the thread is open and in sight, and counts its time while the app is in front
+- [x] The answered notice holds off only when the thread is open and in sight, and counts its time while the app is in front
 
