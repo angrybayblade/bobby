@@ -630,6 +630,25 @@ impl DiffState {
         cx.notify();
     }
 
+    /// How tall the list's rows are: all of them, and `true`, once every row has been drawn and they fit in the
+    /// list's height; else as far as they've been measured, and `false`, more than the list shows. `None` before the
+    /// list is first laid out. And the list's own height. A viewer that grows with its content reads this. (Bobby's
+    /// addition.)
+    pub fn content_height(&self) -> Option<(Pixels, bool, Pixels)> {
+        let n = self.list.item_count();
+        let view = self.list.viewport_bounds();
+        if n == 0 || view.size.height <= px(0.) {
+            return None;
+        }
+        let max = self.list.max_offset_for_scrollbar().y;
+        if max > px(0.) {
+            return Some((max + view.size.height, false, view.size.height));
+        }
+        let last = self.list.bounds_for_item(n - 1)?;
+        let scrolled = -self.list.scroll_px_offset_for_scrollbar().y;
+        Some((last.bottom() - view.top() + scrolled, true, view.size.height))
+    }
+
     pub(crate) fn list(&self) -> &ListState {
         &self.list
     }
