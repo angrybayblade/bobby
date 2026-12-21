@@ -938,7 +938,11 @@ impl Client {
     }
 
     /// Opens a PR by link (`arg`), or a local branch (`repo` and `base`). Answers its id at once; it builds behind.
-    pub fn open(&self, body: Value) -> Result<String, OpenError> {
+    pub fn open(&self, mut body: Value) -> Result<String, OpenError> {
+        // A screenshot run never starts Claude: what it opens, it opens without.
+        if crate::ui::shot() {
+            body["noLlm"] = Value::Bool(true);
+        }
         let mut res = self.post("/api/open", body).map_err(|error| OpenError { error, ..Default::default() })?;
         if res.status().is_success() {
             #[derive(Deserialize)]
