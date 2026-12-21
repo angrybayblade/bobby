@@ -162,7 +162,7 @@ something this list missed; a line is never reworded to pass.
 - [x] New-comment toast
 - [x] N visits each unresolved thread in turn, outdated ones too, opening and flashing it
 - [x] The Resolved threads setting (hidden)
-- [~] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
+- [x] GitHub's Viewed box follows a file becoming fully viewed, however its pages were marked
 - [x] Drafts and private notes collapse: one, a file's, the PR's
 - [x] Private notes float beside the line, with their range; an unfinished one says so (here: under the line, as a card)
 - [x] A save that fails keeps what you typed, and says posting or saving meanwhile
@@ -190,7 +190,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Group headings (core names, not linked)
 - [x] History trail persisted per PR
 - [x] Camera glides
-- [~] Every viewer's header works: Mark viewed, layout, comments, note, details, and dragging it
+- [x] Every viewer's header works: Mark viewed, layout, comments, note, details, and dragging it
 - [x] A click on a viewer or an arrow at the overview keeps the level, and only pans if the file is off stage
 - [x] A click into a viewer engages it whatever the focus was, on the section showing there, without scrolling it
 - [x] Double-click a viewer's header for details
@@ -204,7 +204,7 @@ something this list missed; a line is never reworded to pass.
 - [x] A section already in view is not scrolled again; a revisited one opens where you left it
 - [x] Hover text on faint edges; a renamed file's old path
 - [x] A double-click in the file tree always fits the file
-- [~] A viewer grows for a composer and the camera keeps it on stage; viewers re-measure for code size, font and spacing (here: the viewer scrolls its code to keep the composer in sight)
+- [x] A viewer grows for a composer and the camera keeps it on stage; viewers re-measure for code size, font and spacing (here: the viewer scrolls its code to keep the composer in sight)
 - [x] Arrows pick the nearest linked file by distance both ways; ↑ ↓ keep the layout's column after a drag
 
 ## Conversation (§4.2)
