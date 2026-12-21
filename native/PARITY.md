@@ -233,7 +233,7 @@ something this list missed; a line is never reworded to pass.
 - [x] Arrows follow the drawn tree (parent, child, same depth, else the nearest card); ← with nothing back zooms out
 - [x] At the overview ↑ ↓ move between concerns, → opens one
 - [x] A click on the card you are on zooms in a level; a drag that ends on a card is not a click
-- [~] At the core level the focused card carries its code on the canvas (here: in a pane under the canvas)
+- [x] At the core level the focused card carries its code on the canvas (here: in a pane under the canvas)
 - [x] The overview groups cores into concerns by module, the largest first
 - [x] The camera you set comes back after a page
 - [x] Folding keeps the path to the focus and its neighbours in sight
@@ -251,7 +251,7 @@ something this list missed; a line is never reworded to pass.
 
 ## Lens (§4.5)
 - [x] Overview cards; ring with neighbours, focus card, orbit
-- [~] Connectors and edge labels; slide on focus change (the slide is not built)
+- [x] Connectors and edge labels; slide on focus change (the slide is not built)
 - [x] Click neighbour, orbit dot, focus card
 - [x] Arrows: with no edge that way, the first page a dependency level over; ↑ ↓ among pages at the same level; a dead end does nothing
 - [x] At the overview the arrows move between cores' core changes and stop at the ends
@@ -295,11 +295,11 @@ something this list missed; a line is never reworded to pass.
 - [x] Map: Draw the map, then its steps and clock while Claude draws
 - [x] Map layers laid out top to bottom; the slider fades before and after; split side by side
 - [x] Map zooms (native: in steps of about 1.5%); a part opens its code; crumbs, layer meter, slider; ← → enter esc
-- [~] Map's banners (redrawing, failed, stale) and Redraw
+- [x] Map's banners (redrawing, failed, stale) and Redraw
 - [x] Map in the view switcher, Ctrl+2, the tour and the help sheet
 - [x] Map: opening the view reads the map again and starts at layer 1, after, fitted
-- [~] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
-- [~] Map: the drawing card's clock ticks each second
+- [x] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
+- [x] Map: the drawing card's clock ticks each second
 - [x] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
 - [~] The answered notice holds off only when the thread is open and in sight, and counts its time while the app is in front
 
