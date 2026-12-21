@@ -209,12 +209,13 @@ impl LensView {
         )
     }
 
-    fn side(&self, heading: &'static str, empty: &'static str, edges: Vec<&GEdge>, upstream: bool, cx: &App) -> Div {
+    /// A side of the ring. `wide`: the focus card carries its code, and the sides share what it leaves, as the
+    /// web's `.ring.wide` (`minmax(200px, 1fr)` each side of a `minmax(480px, 760px)` focus).
+    fn side(&self, heading: &'static str, empty: &'static str, edges: Vec<&GEdge>, upstream: bool, wide: bool, cx: &App) -> Div {
         let muted = cx.theme().muted_foreground;
         let cards: Vec<AnyElement> = edges.into_iter().filter_map(|e| self.neighbour(e, upstream, cx)).collect();
         v_flex()
-            .w(px(SIDE))
-            .flex_none()
+            .map(|side| if wide { side.flex_1().min_w(px(200.)) } else { side.w(px(SIDE)).flex_none() })
             .gap_2()
             .when(upstream, |side| side.items_end())
             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(heading.to_uppercase()))
@@ -282,9 +283,9 @@ impl Render for LensView {
             None => String::new(),
         };
         let model = self.review.clone();
+        // With its code the focus takes up to 760px, and no less than 480: the sides give way first, as the web's grid.
         let centre = v_flex()
-            .flex_1()
-            .min_w_0()
+            .map(|centre| if paged { centre.flex_1().min_w_0() } else { centre.flex_none().flex_shrink(1.).flex_basis(px(760.)).min_w(px(480.)) })
             .h_full()
             .gap_2()
             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(format!("{} · CORE {}/{}", placed.pl.band.text().to_uppercase(), placed.ci + 1, review.graph.cores.len())))
@@ -404,9 +405,9 @@ impl Render for LensView {
             .gap(px(gutter))
             .px(px(EDGE))
             .pt_4()
-            .child(self.side("relies on", "nothing upstream in this core", up, true, cx).when(!paged, |s| s.pt_8()))
+            .child(self.side("relies on", "nothing upstream in this core", up, true, !paged, cx).when(!paged, |s| s.pt_8()))
             .child(centre)
-            .child(self.side("affects", "nothing downstream in this core", down, false, cx).when(!paged, |s| s.pt_8()))
+            .child(self.side("affects", "nothing downstream in this core", down, false, !paged, cx).when(!paged, |s| s.pt_8()))
             .children(labels);
         // Moving to a neighbour, the ring slides in from the side it was on, faint at first.
         let ring = match self.slide {
