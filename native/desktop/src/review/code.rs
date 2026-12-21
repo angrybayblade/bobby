@@ -1717,8 +1717,9 @@ impl CodePane {
             }
             card = card.child(footer);
         }
-        // Just gone to with `N`: a ring that holds, then fades.
-        match model.reveal_thread.as_ref().filter(|(id, at)| *id == root.id && at.elapsed() < std::time::Duration::from_millis(1400)) {
+        // Just gone to with `N`: a ring that holds, then fades; none with motion off, as the web stops every animation.
+        let moves = crate::ui::moves(model.setting("motion", "system"));
+        match model.reveal_thread.as_ref().filter(|(id, at)| moves && *id == root.id && at.elapsed() < std::time::Duration::from_millis(1400)) {
             Some((id, at)) => {
                 let signal = crate::ui::look(cx).signal;
                 card.with_animation(SharedString::from(format!("flash:{id}:{at:?}")), Animation::new(std::time::Duration::from_millis(1400)), move |card, t| {

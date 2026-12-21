@@ -18,8 +18,16 @@ pub struct ClaudeSetup {
     code: Entity<InputState>,
     /// Bumped by each look again, so only the latest goes on.
     polls: usize,
+    /// Drawn into the welcome page's step, not a dialog (`crate::gh::Setup` says when it's set up or skipped); and
+    /// whether it was set up when last drawn.
+    inline: bool,
+    was_ready: bool,
+    /// The code box has had the focus since the sign-in link came: it's ready to paste into, as on the web.
+    focused: bool,
     _subscription: Subscription,
 }
+
+impl EventEmitter<crate::gh::Setup> for ClaudeSetup {}
 
 /// Whether Claude Code is installed and signed in.
 pub fn ready(status: &Value) -> bool {
@@ -45,18 +53,19 @@ pub fn offer(client: Client, force: bool, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-/// What a review offers a moment after it opens: GitHub's CLI if it isn't set up and you haven't said not to ask,
-/// then, once that has closed, Claude Code on the same terms. Waits while another dialog is open, as long as five
-/// minutes.
-pub fn offer_setup(client: Client, window: &mut Window, cx: &mut App) {
-    if crate::ui::shot() {
+/// GitHub's CLI if it isn't set up and you haven't said not to ask, then, once that has closed, Claude Code on the
+/// same terms: what the home page offers as it opens, and a review `first` (a moment) after it opens. Waits while a
+/// dialog is open or `busy` says something else is (the tour), as long as five minutes. `gh_then`: what GitHub's setup
+/// does once it's ready. A screenshot run offers neither, unless $BOBBY_SHOT_SETUP asks it to.
+pub fn offer_setup(client: Client, first: Duration, busy: Box<dyn Fn(&mut Window, &mut App) -> bool>, gh_then: Option<Box<dyn FnOnce(&mut Window, &mut App)>>, window: &mut Window, cx: &mut App) {
+    if crate::ui::shot() && std::env::var_os("BOBBY_SHOT_SETUP").is_none() {
         return;
     }
     window
         .spawn(cx, async move |cx| {
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            cx.background_executor().timer(first).await;
             for _ in 0..150 {
-                if !cx.update(|window, cx| window.has_active_dialog(cx)).unwrap_or(true) {
+                if !cx.update(|window, cx| window.has_active_dialog(cx) || busy(window, cx)).unwrap_or(true) {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(2000)).await;
@@ -65,7 +74,7 @@ pub fn offer_setup(client: Client, window: &mut Window, cx: &mut App) {
             let gh = cx.background_spawn(async move { asked.global("gh", None) }).await.unwrap_or_default();
             if gh["ask"].as_bool().unwrap_or(false) {
                 let shown = client.clone();
-                cx.update(|window, cx| crate::gh::GhSetup::open(shown, gh, window, cx)).ok();
+                cx.update(|window, cx| crate::gh::GhSetup::open_then(shown, gh, gh_then, window, cx)).ok();
                 // Claude's turn comes when GitHub's setup has closed, however long that takes.
                 loop {
                     cx.background_executor().timer(Duration::from_millis(1000)).await;
@@ -86,18 +95,39 @@ pub fn offer_setup(client: Client, window: &mut Window, cx: &mut App) {
 }
 
 impl ClaudeSetup {
-    pub fn open(client: Client, status: Value, window: &mut Window, cx: &mut App) {
-        let view = cx.new(|cx| {
-            let code = cx.new(|cx| InputState::new(window, cx).placeholder("Paste the code"));
-            let _subscription = cx.subscribe_in(&code, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.send_code(cx);
-                }
-            });
-            let mut view = Self { client, status, busy: false, code, polls: 0, _subscription };
-            view.poll(cx);
-            view
+    fn new(client: Client, status: Value, inline: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder("Paste the code"));
+        let _subscription = cx.subscribe_in(&code, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.send_code(cx);
+            }
         });
+        let mut view = Self { client, status, busy: false, code, polls: 0, inline, was_ready: false, focused: false, _subscription };
+        view.poll(cx);
+        view
+    }
+
+    /// The setup drawn into a page's own step (the welcome page's): asks how Claude stands, and says `Setup::Ready` at
+    /// once if it already is.
+    pub fn inline(client: Client, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let view = Self::new(client.clone(), json!({ "step": "idle", "asking": true }), true, window, cx);
+            cx.spawn(async move |this, cx| {
+                let status = cx.background_spawn(async move { client.global("claude", None) }).await;
+                this.update(cx, |this, cx| {
+                    this.status = status.unwrap_or_else(|error| json!({ "installed": false, "loggedIn": false, "step": "idle", "error": error }));
+                    cx.notify();
+                    this.poll(cx);
+                })
+                .ok();
+            })
+            .detach();
+            view
+        })
+    }
+
+    pub fn open(client: Client, status: Value, window: &mut Window, cx: &mut App) {
+        let view = cx.new(|cx| Self::new(client, status, false, window, cx));
         // While it installs, or checks a code, it stays: esc and a click outside wait for it.
         window.open_dialog(cx, move |dialog, _, cx| {
             let free = !matches!(view.read(cx).step(), "installing" | "verifying");
@@ -174,12 +204,25 @@ impl ClaudeSetup {
 }
 
 impl Render for ClaudeSetup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(cx);
         let s = &self.status;
         let text = |key: &str| s[key].as_str().unwrap_or("").to_string();
         let (installed, signed_in, step) = (s["installed"].as_bool().unwrap_or(false), s["loggedIn"].as_bool().unwrap_or(false), self.step().to_string());
+        let inline = self.inline;
+        if inline && !self.was_ready && ready(s) {
+            self.was_ready = true;
+            cx.emit(crate::gh::Setup::Ready(s.clone()));
+        }
+        let s = &self.status;
         let later = |cx: &mut Context<Self>| {
+            if inline {
+                // On the welcome page: skipped is "don't ask again"; Settings and the palette still set it up.
+                return h_flex().child(Button::new("skip").ghost().label("Skip for now").tooltip("You can still set it up from Settings, or the command palette").on_click(cx.listener(|this, _, _, cx| {
+                    this.act("claude/dismiss", json!({ "never": true }), cx);
+                    cx.emit(crate::gh::Setup::Skipped);
+                })));
+            }
             h_flex()
                 .gap_2()
                 .child(Button::new("later").label("Not now").on_click(cx.listener(|this, _, window, cx| {
@@ -191,7 +234,8 @@ impl Render for ClaudeSetup {
                     window.close_dialog(cx);
                 })))
         };
-        let title = |t: &'static str| div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t);
+        // In a step, its headings are the size of its text.
+        let title = |t: &'static str| if inline { div().text_sm() } else { div().text_lg() }.font_weight(FontWeight::SEMIBOLD).child(t);
         let para = |t: String| div().text_sm().text_color(l.muted).child(t);
         let signed_as = || {
             let mut said = format!("Claude Code {} is signed in", text("version"));
@@ -203,8 +247,14 @@ impl Render for ClaudeSetup {
             }
             said
         };
+        if text("url").is_empty() {
+            self.focused = false;
+        }
         let mut body = v_flex().gap_3();
-        body = if step == "installing" {
+        // Nothing to say until the server has said how it stands.
+        body = if s["asking"].as_bool().unwrap_or(false) {
+            body
+        } else if step == "installing" {
             body.child(title("Installing Claude Code…"))
                 .child(para("Anthropic's installer is running. It takes about a minute.".into()))
                 .child(div().p_2().rounded_md().bg(l.raised).font_family(l.mono.clone()).text_xs().child(if text("log").is_empty() { "Starting…".to_string() } else { text("log") }))
@@ -220,6 +270,9 @@ impl Render for ClaudeSetup {
                 .child(div().p_2().rounded_md().bg(l.raised).font_family(l.mono.clone()).text_xs().child(text("install")))
                 .child(h_flex().gap_2().child(Button::new("install").primary().label("Install Claude Code").on_click(cx.listener(|this, _, _, cx| this.act("claude/install", json!({}), cx)))).child(later(cx)))
         } else if !signed_in && !text("url").is_empty() && step != "idle" {
+            if !std::mem::replace(&mut self.focused, true) {
+                self.code.update(cx, |state, cx| state.focus(window, cx));
+            }
             let (url, verifying) = (text("url"), step == "verifying");
             body.child(title("Sign in to Claude"))
                 .child(para("Open the sign-in page, sign in with your Claude account, and authorize Claude Code. It then shows a code: paste it here.".into()))
@@ -245,6 +298,8 @@ impl Render for ClaudeSetup {
                         })))
                         .child(later(cx)),
                 )
+        } else if inline {
+            body.child(div().text_sm().child(format!("{}.", signed_as())))
         } else {
             body.child(title("Claude is ready"))
                 .child(para(format!("{}. Bobby asks it for the reviews you open, and the open ones that went without are asking it now.", signed_as())))
