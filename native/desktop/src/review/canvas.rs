@@ -18,8 +18,8 @@ const GX: f32 = 200.;
 const GY: f32 = 64.;
 const TOP: f32 = 34.;
 const FRAME_PAD: f32 = 40.;
-/// The margin round a fitted viewer, on all four sides: small, for room to read.
-const FIT_PAD: f32 = 12.;
+/// The margin round a fitted viewer, on all four sides: room to read, and stage enough round it to grab and pan.
+const FIT_PAD: f32 = 32.;
 /// A viewer's own header, in the world's pixels.
 const HEAD: f32 = 36.;
 /// Below this zoom a viewer's code is too small to read (under six pixels): it's drawn in miniature, a bar a line.
