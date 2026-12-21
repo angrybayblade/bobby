@@ -1,5 +1,5 @@
 //! The review's dialogs: submitting, your notes, parking a thought, settings and the keys (native/WEBAPP.md §3.7).
-use crate::api::{ago, Comment, Discussion, PendingReview};
+use crate::api::{ago, Comment, Discussion, PendingReview, Recent};
 use crate::model::{Changed, Review};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -787,16 +787,7 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
     }
     let (here, here_id, client) = {
         let r = review.read(cx);
-        for x in &r.recents {
-            let local = x.kind == "local";
-            let at = x.commit.as_ref().map(|c| format!(" @ {}", c.sha.chars().take(7).collect::<String>())).unwrap_or_default();
-            let title = if local { format!("⎇ {}", x.branch.clone().unwrap_or_default()) } else { format!("#{}{at} {}", x.number, x.title) };
-            let progress = x.progress.as_ref().filter(|p| p.total > 0).map(|p| format!(" · {}/{} reviewed", p.done, p.total)).unwrap_or_default();
-            let sub = if local { format!("local · {}{}", x.repo, x.base_ref.as_ref().map(|b| format!(" vs {b}")).unwrap_or_default()) } else { format!("{}/{}{}{progress}", x.owner, x.repo, x.author.as_ref().map(|a| format!(" · {a}")).unwrap_or_default()) };
-            let body = if local { json!({ "repo": x.repo_dir, "base": x.base_ref }) } else { json!({ "arg": x.arg, "repo": x.repo_dir }) };
-            let what = if local { x.branch.clone().unwrap_or_default() } else { format!("#{}", x.number) };
-            items.push(Item { id: format!("pr:{}", x.id), group: "pr", title, sub, keys: String::new(), tag: if x.open { "open" } else { "" }, pin: x.open, run: Run::Other(x.open.then(|| x.id.clone()), body, what) });
-        }
+        items.extend(r.recents.iter().map(recent_item));
         let pr = &r.graph.pr;
         (if pr.local() { (String::new(), String::new(), 0) } else { (pr.owner.clone(), pr.repo.clone(), pr.number) }, r.id.clone(), r.client.clone())
     };
@@ -812,8 +803,30 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
             InputEvent::PressEnter { .. } => this.run(this.active, window, cx),
             _ => {}
         });
-        // GitHub's lists come when gh answers: added in place, keeping the row you're on.
+        // The reviews you've opened, as the server has them now (one opened since, or one closed, shows as it is);
+        // then GitHub's lists when gh answers. Each is added in place, keeping the row you're on.
         cx.spawn(async move |this, cx| {
+            let c = client.clone();
+            if let Ok(home) = cx.background_spawn(async move { c.home() }).await {
+                this.update(cx, |this: &mut Palette, cx| {
+                    let on = this.rows.get(this.active).map(|row| row.item.id.clone());
+                    let recents: Vec<Recent> = home.recents.into_iter().filter(|x| x.id != this.here_id).collect();
+                    for x in &recents {
+                        let item = recent_item(x);
+                        match this.items.iter_mut().find(|it| it.id == item.id) {
+                            Some(it) => *it = item,
+                            None => this.items.push(item),
+                        }
+                    }
+                    this.review.update(cx, |r, _| r.recents = recents);
+                    this.refresh(cx);
+                    if let Some(at) = on.and_then(|on| this.rows.iter().position(|row| row.item.id == on)) {
+                        this.active = at;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
             let Ok(lists) = cx.background_spawn(async move { client.pr_lists("", "", "", "") }).await else { return };
             this.update(cx, |this: &mut Palette, cx| {
                 let on = this.rows.get(this.active).map(|row| row.item.id.clone());
@@ -846,6 +859,19 @@ pub fn open_palette(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>
         }
         dialog.close_button(false).w(px(680.)).p_0().child(view.clone())
     });
+}
+
+/// A review you've opened, as the palette lists it: `#12 @ 4a16c2d Title` (or `⎇ branch`), where it's from, who
+/// opened it and how far you are; open in this Bobby, it's pinned and goes straight there.
+fn recent_item(x: &Recent) -> Item {
+    let local = x.kind == "local";
+    let at = x.commit.as_ref().map(|c| format!(" @ {}", c.sha.chars().take(7).collect::<String>())).unwrap_or_default();
+    let title = if local { format!("⎇ {}", x.branch.clone().unwrap_or_default()) } else { format!("#{}{at} {}", x.number, x.title) };
+    let progress = x.progress.as_ref().filter(|p| p.total > 0).map(|p| format!(" · {}/{} reviewed", p.done, p.total)).unwrap_or_default();
+    let sub = if local { format!("local · {}{}", x.repo, x.base_ref.as_ref().map(|b| format!(" vs {b}")).unwrap_or_default()) } else { format!("{}/{}{}{progress}", x.owner, x.repo, x.author.as_ref().map(|a| format!(" · {a}")).unwrap_or_default()) };
+    let body = if local { json!({ "repo": x.repo_dir, "base": x.base_ref }) } else { json!({ "arg": x.arg, "repo": x.repo_dir }) };
+    let what = if local { x.branch.clone().unwrap_or_default() } else { format!("#{}", x.number) };
+    Item { id: format!("pr:{}", x.id), group: "pr", title, sub, keys: String::new(), tag: if x.open { "open" } else { "" }, pin: x.open, run: Run::Other(x.open.then(|| x.id.clone()), body, what) }
 }
 
 /// One thing the palette can run.
