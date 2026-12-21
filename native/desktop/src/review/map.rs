@@ -158,6 +158,9 @@ pub struct MapView {
     drawings: HashMap<String, Rc<Drawing>>,
     /// Bumped by each load, so only the latest goes on polling.
     loads: usize,
+    /// While Claude draws: a tick a second, so the drawing card's clock moves between polls. One at a time: dropped
+    /// (and so stopped) once the drawing ends.
+    ticker: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -188,7 +191,7 @@ impl MapView {
                 cx.notify()
             }),
         ];
-        let mut view = Self { review, data: None, layer: 0, t: 1., slider, camera: (0., 0., 1.), want: 1., mine: false, framed: String::new(), stage: None, drag: None, dragged: Default::default(), seen_view: String::new(), drawings: HashMap::new(), loads: 0, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, layer: 0, t: 1., slider, camera: (0., 0., 1.), want: 1., mine: false, framed: String::new(), stage: None, drag: None, dragged: Default::default(), seen_view: String::new(), drawings: HashMap::new(), loads: 0, ticker: None, _subscriptions: subscriptions };
         view.load(cx);
         view
     }
@@ -218,6 +221,7 @@ impl MapView {
                         this.layer = this.layer.min(map.layers.len().saturating_sub(1));
                     }
                     this.data = Some(data);
+                    this.tick(running, cx);
                     cx.notify();
                     running
                 })
@@ -228,6 +232,23 @@ impl MapView {
             }
         })
         .detach();
+    }
+
+    /// Starts the clock's tick while Claude draws, and stops it once it's done.
+    fn tick(&mut self, running: bool, cx: &mut Context<Self>) {
+        if !running {
+            self.ticker = None;
+            return;
+        }
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
+            }
+        }));
     }
 
     /// Asks Claude to draw the map, or draw it again.
@@ -419,12 +440,6 @@ impl MapView {
             let steps: Vec<String> = if data.steps.is_empty() { vec!["Starting".into()] } else { data.steps.clone() };
             let shown = &steps[steps.len().saturating_sub(STEPS)..];
             let last = shown.len() - 1;
-            // The clock ticks: drawn again each second while Claude draws.
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                this.update(cx, |_, cx| cx.notify()).ok();
-            })
-            .detach();
             let secs = ((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.) - data.started_at) / 1000.).max(0.).round() as u64;
             let clock = if secs < 60 { format!("{secs}s") } else { format!("{}m {:02}s", secs / 60, secs % 60) };
             card.child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Drawing the map"))
