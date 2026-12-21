@@ -1811,7 +1811,7 @@ pub fn open_stack(review: Entity<Review>, bobby: WeakEntity<crate::app::Bobby>, 
     let input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Add a PR: its number or link"));
     let view = cx.new(|cx| {
         cx.observe(&review, |_, _, cx| cx.notify()).detach();
-        StackView { review, bobby, screen: StackScreen::List, input, on_top: true, error: None, busy: false }
+        StackView { review, bobby, screen: StackScreen::List, input, on_top: true, error: None, busy: false, failed: false }
     });
     let first = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -1839,6 +1839,8 @@ pub struct StackView {
     on_top: bool,
     error: Option<String>,
     busy: bool,
+    /// The last retarget's request failed: its button offers to try again.
+    failed: bool,
 }
 
 /// The layers each PR could be retargeted to: open, on an open PR below whose head isn't its base yet.
@@ -1911,14 +1913,18 @@ impl StackView {
             let answer = cx.background_spawn(async move { client.send_raw(&id, "stack/retarget", json!({})) }).await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                // An answer says what was done and what failed; anything else (an error, or a server that broke
+                // without saying) is a request that didn't go through: the button offers to try again.
+                let answered = |v: &Value| v.get("done").is_some() || v.get("failed").is_some();
+                this.failed = !matches!(&answer, Ok(v) if answered(v));
                 match answer {
-                    Ok(v) if v.get("error").is_none() => {
+                    Ok(v) if answered(&v) => {
                         let mut lines: Vec<String> = v["done"].as_array().into_iter().flatten().map(|d| format!("#{} now targets {}", d["number"], d["to"].as_str().unwrap_or(""))).collect();
                         lines.extend(v["failed"].as_array().into_iter().flatten().map(|f| format!("#{} couldn't be changed: {}", f["number"], f["error"].as_str().unwrap_or(""))));
                         this.screen = StackScreen::Retargeted(lines);
                         this.review.update(cx, |r, cx| r.load_stack(true, cx));
                     }
-                    Ok(v) => this.review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't retarget: {}", v["error"].as_str().unwrap_or(""))))),
+                    Ok(v) => this.review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't retarget: {}", v["error"].as_str().unwrap_or("Bobby's server didn't say why"))))),
                     Err(e) => this.review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't retarget: {e}")))),
                 }
                 cx.notify();
@@ -2149,7 +2155,7 @@ impl StackView {
                         let Some(n) = pr_number(&text, &owner, &repo) else {
                             // A link to a PR somewhere else says so: a stack lives in one repository.
                             let elsewhere = text.contains("github.com/") && text.contains("/pull/");
-                            this.error = Some(if elsewhere { format!("Only PRs in {owner}/{repo}: a stack lives in one repo") } else { "A PR's number, or its link in this repository".into() });
+                            this.error = Some(if elsewhere { format!("Only PRs in {owner}/{repo}: a stack lives in one repo") } else { "A PR's number (1234 or #1234) or its GitHub link".into() });
                             return cx.notify();
                         };
                         if let StackScreen::Edit(list) = &mut this.screen {
@@ -2209,7 +2215,7 @@ impl Render for StackView {
                                 this.screen = StackScreen::List;
                                 cx.notify();
                             })))
-                            .child(Button::new("go").primary().disabled(self.busy).label(if self.busy { "Retargeting…".to_string() } else { format!("Retarget {k} PR{}", if k == 1 { "" } else { "s" }) }).on_click(cx.listener(|this, _, _, cx| this.retarget(cx)))),
+                            .child(Button::new("go").primary().disabled(self.busy).label(if self.busy { "Retargeting…".to_string() } else if self.failed { "Try again".to_string() } else { format!("Retarget {k} PR{}", if k == 1 { "" } else { "s" }) }).on_click(cx.listener(|this, _, _, cx| this.retarget(cx)))),
                     )
                     .into_any_element()
             }
