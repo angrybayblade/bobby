@@ -231,33 +231,46 @@ impl Render for Notes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = self.review.read(cx);
         let theme = cx.theme();
-        let (muted, border, hover, danger) = (theme.muted_foreground, theme.border, theme.list_hover, theme.red);
+        let (muted, hover, danger) = (theme.muted_foreground, theme.list_hover, theme.red);
         let heading = |text: &'static str| div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(text.to_uppercase());
         let mut on_code: Vec<_> = review.state.notes.iter().filter(|n| n.path.is_some()).cloned().collect();
         on_code.sort_by(|a, b| (a.path.clone(), a.line).cmp(&(b.path.clone(), b.line)));
+        // Delete, from a note's head: it says Note deleted, with Undo.
+        let del = |id: &str| {
+            let (model, id) = (self.review.clone(), id.to_string());
+            div().id(SharedString::from(format!("drop:{id}"))).flex_none().text_xs().text_color(muted).cursor_pointer().hover(|x| x.text_color(danger)).child("✕").tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Delete note").build(window, cx)).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                model.update(cx, |r, cx| r.delete_note(&id, cx))
+            })
+        };
+        // As the web has it: the PR's notes and a box to add one, then each note on code, in full, that goes to it.
         v_flex()
             .gap_2()
             .child(div().text_sm().text_color(muted).child("Private: only you see these. They're never posted to GitHub."))
             .child(heading("On this PR"))
             .children(review.state.notes.iter().filter(|n| n.path.is_none()).map(|n| {
-                let (model, id) = (self.review.clone(), n.id.clone());
-                h_flex()
-                    .gap_2()
-                    .items_start()
+                v_flex()
+                    .gap_0p5()
                     .text_sm()
-                    .child(div().flex_1().child(n.body.clone()))
-                    .child(div().flex_none().text_xs().text_color(muted).child(ago(&n.created_at)))
-                    .child(Button::new(SharedString::from(format!("del:{}", n.id))).xsmall().ghost().icon(IconName::Close).on_click(move |_, _, cx| model.update(cx, |r, cx| r.delete_note(&id, cx))))
+                    .child(h_flex().gap_2().child(div().flex_1().text_xs().text_color(muted).child(ago(&n.created_at))).child(del(&n.id)))
+                    .child(div().whitespace_normal().child(n.body.clone()))
             }))
             .child(Textarea::new(&self.input))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Button::new("add").primary().label("Add note").on_click(cx.listener(|this, _, window, cx| this.add(window, cx))))
+                    .child(div().flex_1())
+                    .child(Button::new("done").label("Done").on_click(|_, window, cx| window.close_dialog(cx))),
+            )
             .when(!on_code.is_empty(), |list| list.child(heading("On code")))
-            .child(v_flex().id("code-notes").max_h(px(240.)).overflow_y_scrollbar().children(on_code.into_iter().map(|n| {
+            .child(v_flex().id("code-notes").max_h(px(320.)).overflow_y_scrollbar().children(on_code.into_iter().map(|n| {
                 let path = n.path.clone().unwrap_or_default();
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
                 let (model, line) = (self.review.clone(), n.line);
-                h_flex()
+                v_flex()
                     .id(SharedString::from(format!("note:{}", n.id)))
-                    .gap_2()
+                    .gap_0p5()
                     .px_2()
                     .py_1()
                     .rounded_md()
@@ -268,29 +281,17 @@ impl Render for Notes {
                         window.close_dialog(cx);
                         model.update(cx, |r, cx| r.go_to_line(&path, line, 2, cx))
                     })
-                    .child(div().flex_none().font_family(theme.mono_font_family.clone()).text_xs().text_color(muted).child(match n.line {
-                        Some(line) => format!("{name}:{line}"),
-                        None => format!("{name} · whole file"),
-                    }))
-                    .child(div().flex_1().min_w_0().truncate().child(n.body.clone()))
-                    .child({
-                        let (model, id) = (self.review.clone(), n.id.clone());
-                        div().id(SharedString::from(format!("drop:{}", n.id))).flex_none().text_xs().text_color(muted).cursor_pointer().hover(|x| x.text_color(danger)).child("✕").on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            model.update(cx, |r, cx| r.delete_note(&id, cx))
-                        })
-                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().font_family(theme.mono_font_family.clone()).text_xs().text_color(muted).child(match n.line {
+                                Some(line) => format!("{name}:{line}"),
+                                None => format!("{name} · whole file"),
+                            }))
+                            .child(del(&n.id)),
+                    )
+                    .child(div().whitespace_normal().child(n.body.clone()))
             })))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(Button::new("add").label("Add note").on_click(cx.listener(|this, _, window, cx| this.add(window, cx))))
-                    .child(Button::new("done").primary().label("Done").on_click(|_, window, cx| window.close_dialog(cx))),
-            )
     }
 }
 
