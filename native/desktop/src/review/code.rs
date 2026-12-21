@@ -199,6 +199,11 @@ pub struct CodePane {
     follows: HashMap<String, (Entity<TextareaState>, Subscription)>,
     /// The line a jump last brought into view here.
     scrolled_to: Option<(String, u32)>,
+    /// When the thread last gone to here was gone to: a second go at the same one scrolls again.
+    revealed: Option<std::time::Instant>,
+    /// An answer to centre in the body as the frames after the jump draw it, by its card's key; the frame to stop
+    /// at, and the last frame measured.
+    centre: Option<(String, u64, u64)>,
     /// Where this frame drew the pages' headings: the canvas reads it back.
     pub drawn: Rc<std::cell::RefCell<Drawn>>,
     /// Where the viewer was scrolled to when each page was last the one being read, as rows past the page's own
@@ -238,6 +243,11 @@ pub struct Drawn {
     top: usize,
     /// The body's size and rem when last drawn.
     drawn_at: (Size<Pixels>, Pixels),
+    /// Each open thread of Claude's painted, by its card's key (`q:<id>`), and its size. Only its size: a list
+    /// scrolls a cached layer without painting it again, so where it was painted isn't where it is.
+    pub threads: Vec<(String, Size<Pixels>)>,
+    /// Frames drawn: tells a frame drawn after a scroll from the one before it.
+    frames: u64,
 }
 
 /// Further than any window reaches: where a page out of sight starts.
@@ -253,6 +263,8 @@ impl Drawn {
     fn begin(&mut self, body: Bounds<Pixels>, rem: Pixels) -> bool {
         self.body = body;
         self.heads.clear();
+        self.threads.clear();
+        self.frames += 1;
         let changed = self.drawn_at != (body.size, rem);
         self.drawn_at = (body.size, rem);
         changed
@@ -482,12 +494,19 @@ impl CodePane {
                     this.reply = None;
                 }
                 // A jump to a line (a thread, a finding, an answer) brings it into view here, once.
+                // Going to the same thread again brings it back too.
                 let target = review.read(cx).target.clone();
-                if target != this.scrolled_to {
+                let reveal = review.read(cx).reveal_thread.clone().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(2));
+                let again = reveal.as_ref().is_some_and(|(_, at)| this.revealed != Some(*at));
+                if target != this.scrolled_to || again {
                     this.scrolled_to = target.clone();
-                    // `N` went to a thread here: it opens, however it was folded.
-                    if let Some((id, _)) = review.read(cx).reveal_thread.clone().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        this.folds.insert(id, true);
+                    // `N` or a notice went to a thread here: it opens, however it was folded; Claude's answer is
+                    // then centred, once it's drawn.
+                    if let Some((id, at)) = reveal {
+                        this.revealed = Some(at);
+                        this.folds.insert(id.clone(), true);
+                        let frames = this.drawn.borrow().frames;
+                        this.centre = id.starts_with("q:").then(|| (id, frames + 12, frames));
                     }
                     if let Some(at) = target.and_then(|(path, line)| this.place(&path, DiffSide::Modified, line, cx)) {
                         this.diff.update(cx, |diff, cx| diff.scroll_to_line(at, cx));
@@ -511,7 +530,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), saving: Vec::new(), tickets: 0, refocus: false, edit_saving: false, box_at: Default::default(), stage_me: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, revealed: None, centre: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), saving: Vec::new(), tickets: 0, refocus: false, edit_saving: false, box_at: Default::default(), stage_me: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
         pane.window(cx);
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
@@ -765,6 +784,50 @@ impl CodePane {
 
     /// A box for the next question under each answered one here: made when a question first shows, as boxes need a
     /// window to be made in.
+    /// Where an open answer is in the window: at the foot of its line's row, which holds the line and the cards
+    /// under it. `None` if it's folded, not drawn, or its row isn't laid out.
+    fn answer_bounds(&self, a: &crate::api::Ask, cx: &App) -> Option<Bounds<Pixels>> {
+        let key = format!("q:{}", a.id);
+        let size = self.drawn.borrow().threads.iter().find(|(k, _)| *k == key).map(|(_, s)| *s).filter(|s| s.width > px(0.))?;
+        let diff = self.diff.read(cx);
+        let (left, line) = (diff.viewport_bounds().left(), px(18.));
+        // The annotation's own padding round the card (`py_3` and a border); the line above it.
+        let bottom = match diff.line_span(&self.place(&a.path, side_of(&a.side), a.line, cx)?) {
+            (_, Some(end)) => end - px(13.),
+            (Some(start), None) => start + line + px(13.) + size.height,
+            (None, None) => return None,
+        };
+        Some(Bounds::new(point(left, bottom - size.height), size))
+    }
+
+    /// Centres the answer a jump went to: as the web's `scrollIntoView({ block: "center" })`. One taller than the
+    /// viewer comes to its top instead. The viewer's first frames lay out at a size it had before and its rows settle
+    /// as they're measured: it measures again each frame for a few, and scrolls as far as is left.
+    fn centre_answer(&mut self, cx: &mut Context<Self>) {
+        let Some((key, until, seen)) = self.centre.clone() else { return };
+        let frames = self.drawn.borrow().frames;
+        if frames >= until {
+            self.centre = None;
+            return;
+        }
+        if frames != seen {
+            self.centre = Some((key.clone(), until, frames));
+            let ask = self.review.read(cx).asks.iter().find(|a| format!("q:{}", a.id) == key).cloned();
+            let view = self.diff.read(cx).viewport_bounds();
+            if let Some(card) = ask.and_then(|a| self.answer_bounds(&a, cx)).filter(|_| view.size.height > px(0.)) {
+                let by = if card.size.height > view.size.height { card.top() - view.top() } else { card.center().y - view.center().y };
+                if by.abs() > px(4.) {
+                    self.diff.update(cx, |diff, cx| diff.scroll_by(by, cx));
+                }
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     fn keep_follows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<String> = self.review.read(cx).asks.iter().map(|a| a.id.clone()).collect();
         self.follows.retain(|id, _| ids.contains(id));
@@ -1532,7 +1595,7 @@ impl CodePane {
         } else {
             div().into_any_element()
         };
-        card.child(
+        let card = card.child(
             h_flex()
                 .id(SharedString::from(format!("head:{key}")))
                 .gap_2()
@@ -1547,8 +1610,8 @@ impl CodePane {
                 .child(div().flex_1()),
         )
         .child(body.children(acts))
-        .child(foot)
-        .into_any_element()
+        .child(foot);
+        flashed(card, &key, review.read(cx), cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1853,19 +1916,7 @@ impl CodePane {
             }
             card = card.child(footer);
         }
-        // Just gone to with `N`: a ring that holds, then fades; none with motion off, as the web stops every animation.
-        let moves = crate::ui::moves(model.setting("motion", "system"));
-        match model.reveal_thread.as_ref().filter(|(id, at)| moves && *id == root.id && at.elapsed() < std::time::Duration::from_millis(1400)) {
-            Some((id, at)) => {
-                let signal = crate::ui::look(cx).signal;
-                card.with_animation(SharedString::from(format!("flash:{id}:{at:?}")), Animation::new(std::time::Duration::from_millis(1400)), move |card, t| {
-                    let alpha = if t < 0.4 { 0.35 } else { 0.35 * (1. - (t - 0.4) / 0.6) };
-                    card.shadow(vec![BoxShadow { color: signal.opacity(alpha), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }])
-                })
-                .into_any_element()
-            }
-            None => card.into_any_element(),
-        }
+        flashed(card, &root.id, model, cx)
     }
 
     fn render_card(pane: &WeakEntity<Self>, review: &Entity<Review>, id: &SharedString, card: &Card, cx: &App) -> AnyElement {
@@ -2233,6 +2284,7 @@ impl Render for CodePane {
                 composer.input.update(cx, |state, cx| state.focus(window, cx));
             }
         }
+        self.centre_answer(cx);
         // Where the body is this frame: laid out before the headings in it, which then say where they are.
         let (drawn, me) = (self.drawn.clone(), cx.entity_id());
         let diff = div().relative().size_full().child(canvas(
@@ -2388,22 +2440,31 @@ impl CodePane {
                 _ => bar_del,
             })))
             .annotations(annotations)
-            .render_annotation(move |annotation, _, cx| {
-                let id: SharedString = annotation.id().to_string().into();
-                // A floating note's place: where its line is, told to the layer that draws the notes.
-                if annotation.is_float() {
-                    let floats = floats.clone();
-                    return canvas(move |bounds, _, _| floats.borrow_mut().push((id, bounds)), |_, _, _, _| {}).size_full().into_any_element();
-                }
-                // An ElementId prints as its name: the id each annotation was made with.
-                match cards.iter().find(|(key, _)| ElementId::from((*key).clone()) == *annotation.id()) {
-                    // A box you're writing in says where it's drawn, for the canvas to keep it on stage.
-                    Some((key, card)) if writing_in(card) => {
-                        let at = box_at.clone();
-                        div().relative().w_full().child(Self::render_card(&pane, &card_review, key, card, cx)).child(canvas(move |bounds, _, _| *at.borrow_mut() = Some(bounds), |_, _, _, _| {}).absolute().size_full()).into_any_element()
+            .render_annotation({
+                let drawn = self.drawn.clone();
+                move |annotation, _, cx| {
+                    let id: SharedString = annotation.id().to_string().into();
+                    // A floating note's place: where its line is, told to the layer that draws the notes.
+                    if annotation.is_float() {
+                        let floats = floats.clone();
+                        return canvas(move |bounds, _, _| floats.borrow_mut().push((id, bounds)), |_, _, _, _| {}).size_full().into_any_element();
                     }
-                    Some((key, card)) => Self::render_card(&pane, &card_review, key, card, cx),
-                    None => div().child(id).into_any_element(),
+                    // An ElementId prints as its name: the id each annotation was made with.
+                    match cards.iter().find(|(key, _)| ElementId::from((*key).clone()) == *annotation.id()) {
+                        // A box you're writing in says where it's drawn, for the canvas to keep it on stage.
+                        Some((key, card)) if writing_in(card) => {
+                            let at = box_at.clone();
+                            div().relative().w_full().child(Self::render_card(&pane, &card_review, key, card, cx)).child(canvas(move |bounds, _, _| *at.borrow_mut() = Some(bounds), |_, _, _, _| {}).absolute().size_full()).into_any_element()
+                        }
+                        // An open answer notes its size: where it is, under its line, for whether it's in sight when
+                        // it comes in, and to centre it.
+                        Some((key, card @ Card::Ask { open: true, .. })) => {
+                            let (drawn, at) = (drawn.clone(), key.to_string());
+                            div().relative().w_full().child(Self::render_card(&pane, &card_review, key, card, cx)).child(canvas(|_, _, _| {}, move |bounds, _, _, _| drawn.borrow_mut().threads.push((at, bounds.size))).absolute().size_full()).into_any_element()
+                        }
+                        Some((key, card)) => Self::render_card(&pane, &card_review, key, card, cx),
+                        None => div().child(id).into_any_element(),
+                    }
                 }
             })
             .on_add_annotation(cx.listener(|this, range: &DiffLineRange, window, cx| this.compose(range, Kind::Comment, window, cx)))
@@ -2762,6 +2823,23 @@ fn more_button(id: SharedString, label: &'static str, hover: Hsla, on: impl Fn(&
         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("12 more lines of the file · e opens 10 around every change").build(window, cx))
         .on_click(move |_, _, cx| on(cx))
         .child(label)
+}
+
+/// A thread just gone to (with `N`, or a notice's Show answer): a ring that holds, then fades.
+fn flashed<E: Styled + IntoElement + 'static>(card: E, key: &str, model: &Review, cx: &App) -> AnyElement {
+    // None with motion off, as the web stops every animation.
+    let moves = crate::ui::moves(model.setting("motion", "system"));
+    match model.reveal_thread.as_ref().filter(|(id, at)| moves && id == key && at.elapsed() < std::time::Duration::from_millis(1400)) {
+        Some((id, at)) => {
+            let signal = crate::ui::look(cx).signal;
+            card.with_animation(SharedString::from(format!("flash:{id}:{at:?}")), Animation::new(std::time::Duration::from_millis(1400)), move |card, t| {
+                let alpha = if t < 0.4 { 0.35 } else { 0.35 * (1. - (t - 0.4) / 0.6) };
+                card.shadow(vec![BoxShadow { color: signal.opacity(alpha), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }])
+            })
+            .into_any_element()
+        }
+        None => card.into_any_element(),
+    }
 }
 
 #[cfg(test)]

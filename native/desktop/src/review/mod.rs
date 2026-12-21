@@ -715,8 +715,13 @@ impl ReviewView {
         let found = self.review.update(cx, |r, cx| {
             let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return true };
             match r.pid_at(&a.path, Some(a.line)) {
+                // Its page at level 2, the thread opened, centred and flashed; from a view that shows no code, in Diff.
                 Some(_) => {
-                    let (path, line) = (a.path.clone(), a.line);
+                    let (path, line, key) = (a.path.clone(), a.line, format!("q:{}", a.id));
+                    if matches!(r.view.as_str(), "conversation" | "map") {
+                        r.set_view("diff", cx);
+                    }
+                    r.reveal_thread = Some((key, std::time::Instant::now()));
                     r.go_to_line(&path, Some(line), 2, cx);
                     true
                 }
