@@ -664,16 +664,27 @@ thread_local! {
     static RAN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The PR a typed query names: a link, `owner/repo#12`, or `#12` in this review's repository.
-fn typed_pr(query: &str, owner: &str, repo: &str) -> Option<(String, String, u64)> {
+/// The PR a typed query names: a link, `owner/repo#12`, or `#12` in this review's repository. A link to one of its
+/// commits (`…/pull/12/commits/<sha>`, `/changes/<sha>`, `/files/<sha>`) or to a range (`/changes/<from>..<to>`)
+/// names just those, as the review's id has them: `@4a16c2d`, or `@ba08e21..3e6d41b`.
+fn typed_pr(query: &str, owner: &str, repo: &str) -> Option<(String, String, u64, String)> {
     let q = query.trim();
-    let link = regex::Regex::new(r"github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)").ok()?;
+    let link = regex::Regex::new(r"(?i)github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)(?:/(?:changes|commits|files)/([0-9a-f]{7,40})(?:\.\.\.?([0-9a-f]{7,40}))?)?").ok()?;
     let short = regex::Regex::new(r"^([\w.-]+)/([\w.-]+)#(\d+)$").ok()?;
-    if let Some(c) = link.captures(q).or_else(|| short.captures(q)) {
-        return Some((c[1].to_string(), c[2].to_string(), c[3].parse().ok()?));
+    if let Some(c) = link.captures(q) {
+        let sha7 = |m: regex::Match| m.as_str().chars().take(7).collect::<String>().to_lowercase();
+        let at = match (c.get(4), c.get(5)) {
+            (Some(from), Some(to)) => format!("@{}..{}", sha7(from), sha7(to)),
+            (Some(one), None) => format!("@{}", sha7(one)),
+            _ => String::new(),
+        };
+        return Some((c[1].to_string(), c[2].to_string(), c[3].parse().ok()?, at));
+    }
+    if let Some(c) = short.captures(q) {
+        return Some((c[1].to_string(), c[2].to_string(), c[3].parse().ok()?, String::new()));
     }
     let n = q.strip_prefix('#')?.parse().ok()?;
-    (!owner.is_empty()).then(|| (owner.to_string(), repo.to_string(), n))
+    (!owner.is_empty()).then(|| (owner.to_string(), repo.to_string(), n, String::new()))
 }
 
 /// ⌘K: every command, core, file and page, searched as you type.
@@ -999,16 +1010,24 @@ impl Palette {
             rows.extend(rest.iter().filter(|item| !item.pin).map(|item| plain(item)));
         } else {
             // A PR's link or number, typed: opening it comes first.
-            if let Some((owner, repo, n)) = typed_pr(&query, &self.here.0, &self.here.1).filter(|t| *t != self.here) {
-                let id = format!("pr:{owner}/{repo}/{n}");
-                if !self.items.iter().any(|item| item.id == id) {
-                    // A link is opened as it was typed: one to a commit of a PR opens that commit.
-                    let what = format!("{owner}/{repo}#{n}");
-                    let arg = Some(query.trim().to_string()).filter(|q| q.starts_with("http") && q.contains("/pull/")).unwrap_or_else(|| format!("https://github.com/{owner}/{repo}/pull/{n}"));
-                    rows.push(Row { item: Item { id: format!("open:{id}"), group: "pr", title: format!("Open {what}"), sub: "review this PR in Bobby".into(), keys: String::new(), tag: "", pin: false, run: Run::Other(None, json!({ "arg": arg }), what) }, title_hits: Vec::new(), sub_hits: Vec::new() });
+            // One already listed (a review you've opened: the PR, or just that commit) shows as itself instead.
+            if let Some((owner, repo, n, at)) = typed_pr(&query, &self.here.0, &self.here.1) {
+                let id = format!("{owner}/{repo}/{n}{at}");
+                if let Some(same) = self.items.iter().find(|item| item.id == format!("pr:{id}")) {
+                    rows.push(Row { item: same.clone(), title_hits: Vec::new(), sub_hits: Vec::new() });
+                } else if id != self.here_id {
+                    // A link is opened as it was typed, less its query and anchor: one to a commit opens that commit.
+                    let what = if at.is_empty() { format!("{owner}/{repo}#{n}") } else { format!("{owner}/{repo}#{n} {}", at.replacen('@', "@ ", 1)) };
+                    let arg = Some(query.trim().split(['?', '#']).next().unwrap_or_default().to_string()).filter(|q| q.starts_with("http") && q.contains("/pull/")).unwrap_or_else(|| format!("https://github.com/{owner}/{repo}/pull/{n}"));
+                    let sub = match (at.is_empty(), at.contains("..")) {
+                        (true, _) => "review this PR in Bobby",
+                        (false, false) => "review this commit in Bobby",
+                        (false, true) => "review these commits in Bobby",
+                    };
+                    rows.push(Row { item: Item { id: format!("open:{id}"), group: "pr", title: format!("Open {what}"), sub: sub.into(), keys: String::new(), tag: "", pin: false, run: Run::Other(None, json!({ "arg": arg }), what) }, title_hits: Vec::new(), sub_hits: Vec::new() });
                 }
             }
-            let mut scored: Vec<(f32, Row)> = self.items.iter().filter_map(|item| palette_score(&words, item).map(|(score, title_hits, sub_hits)| (score, Row { item: item.clone(), title_hits, sub_hits }))).collect();
+            let mut scored: Vec<(f32, Row)> = self.items.iter().filter(|item| !rows.iter().any(|row| row.item.id == item.id)).filter_map(|item| palette_score(&words, item).map(|(score, title_hits, sub_hits)| (score, Row { item: item.clone(), title_hits, sub_hits }))).collect();
             scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             rows.extend(scored.into_iter().map(|x| x.1));
         }
@@ -2383,7 +2402,18 @@ pub fn open_ref(review: Entity<Review>, path: String, base: bool, from: u32, to:
 
 #[cfg(test)]
 mod tests {
-    use super::parse_ref;
+    use super::{parse_ref, typed_pr};
+
+    #[test]
+    fn a_typed_link_to_a_commit_names_that_commit() {
+        let o = |owner: &str, repo: &str, n: u64, at: &str| Some((owner.to_string(), repo.to_string(), n, at.to_string()));
+        assert_eq!(typed_pr("https://github.com/a/b/pull/12/commits/3E6D41B551A9a04bab0e?w=1", "", ""), o("a", "b", 12, "@3e6d41b"));
+        assert_eq!(typed_pr("https://github.com/a/b/pull/12/changes/ba08e21adbdbf..3e6d41b551a9", "", ""), o("a", "b", 12, "@ba08e21..3e6d41b"));
+        assert_eq!(typed_pr("https://github.com/a/b/pull/12/files", "", ""), o("a", "b", 12, ""));
+        assert_eq!(typed_pr("a/b#12", "", ""), o("a", "b", 12, ""));
+        assert_eq!(typed_pr("#7", "c", "d"), o("c", "d", 7, ""));
+        assert_eq!(typed_pr("#7", "", ""), None);
+    }
 
     #[test]
     fn a_reference_names_its_side_path_and_lines() {
