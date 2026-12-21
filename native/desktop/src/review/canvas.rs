@@ -741,6 +741,11 @@ impl DiffCanvas {
     }
 
     /// The viewer of the file you're in, once it has been drawn.
+    /// The file you're in's viewer, if it's drawn with its code: zoomed far out, viewers are drawn in miniature.
+    pub fn shown_pane(&self, cx: &App) -> Option<Entity<CodePane>> {
+        self.active_pane(cx).filter(|_| self.camera.s >= MIN_CODE)
+    }
+
     pub fn active_pane(&self, cx: &App) -> Option<Entity<CodePane>> {
         self.active(cx).and_then(|f| self.panes.get(&self.files[f].path)).cloned()
     }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Context, ElementId, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    App, AppContext as _, Bounds, Context, ElementId, EventEmitter, FocusHandle, Focusable, HighlightStyle,
     ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Size, Subscription,
     Task, Window, WindowId, point, px,
 };
@@ -647,6 +647,35 @@ impl DiffState {
         let last = self.list.bounds_for_item(n - 1)?;
         let scrolled = -self.list.scroll_px_offset_for_scrollbar().y;
         Some((last.bottom() - view.top() + scrolled, true, view.size.height))
+    }
+
+    /// Where the row showing the source line at `position` starts and ends in the window, from the list's own
+    /// measure of its rows (not where a cached layer last painted them): each `None` when it isn't known. A row
+    /// holding annotations, under its line, stays unmeasured so it measures again as they change: it then runs from
+    /// the end of the row before it to the start of the row after. (Bobby's addition.)
+    pub fn line_span(&self, position: &DiffLinePosition) -> (Option<Pixels>, Option<Pixels>) {
+        let Some(row) = self.source_row(position) else { return (None, None) };
+        if let Some(bounds) = self.list.bounds_for_item(row) {
+            return (Some(bounds.top()), Some(bounds.bottom()));
+        }
+        let top = self.list.logical_scroll_top();
+        let start = if top.item_ix == row {
+            Some(self.list.viewport_bounds().top() - top.offset_in_item)
+        } else {
+            row.checked_sub(1).and_then(|before| self.list.bounds_for_item(before)).map(|b| b.bottom())
+        };
+        (start, self.list.bounds_for_item(row + 1).map(|b| b.top()))
+    }
+
+    /// Where the list's viewport is in the window, as last laid out. (Bobby's addition.)
+    pub fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
+    /// Scrolls the list down by `distance`, up when it's negative. (Bobby's addition.)
+    pub fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
+        self.list.scroll_by(distance);
+        cx.notify();
     }
 
     pub(crate) fn list(&self) -> &ListState {

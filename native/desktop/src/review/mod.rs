@@ -166,7 +166,7 @@ impl ReviewView {
                     Changed::Release => this.tell_release(cx),
                     Changed::ClaudeReady => {
                         let key = keys::ACTIONS.iter().find(|a| a.id == "switchTree").and_then(|a| keys::keys_of(&review.read(cx).settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_else(|| "R".into());
-                        this.say_lines(String::new(), vec![Line::plain(format!("Claude's tree is ready. {key} switches; you keep your place."))], 0, cx);
+                        this.say_lines(String::new(), vec![Line::keyed("Claude's tree is ready. {key} switches; you keep your place.", key)], 0, cx);
                     }
                     Changed::Update => this.tell_update(cx),
                     Changed::Deleted(what) => {
@@ -673,28 +673,21 @@ impl ReviewView {
         div().id("agent").cursor_pointer().child(pill(text, signal, &l)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).on_click(click).into_any_element()
     }
 
-    /// An answer from Claude came in: a notice in the corner, unless you're reading its page. It goes after 30 s, or
-    /// when you look or dismiss it; three at most.
+    /// An answer from Claude came in: a notice in the corner, unless you can see it. It goes after 30 s of Bobby in
+    /// front, or when you look or dismiss it; three at most.
     fn tell_answer(&mut self, ask: String, window: &mut Window, cx: &mut Context<Self>) {
-        let r = self.review.read(cx);
-        let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return };
-        // No notice only if you can see the answer now: Bobby in front, on the page it's on, its thread not folded.
-        let in_sight = window.is_window_active() && r.level == 2 && r.setting("comments", "open") != "collapsed" && r.pid_at(&a.path, Some(a.line)).is_some_and(|pid| pid == r.focus);
-        if in_sight {
-            return;
-        }
-        self.notices.retain(|n| *n != ask);
-        self.notices.push(ask.clone());
-        if self.notices.len() > 3 {
-            self.notices.remove(0);
-        }
-        cx.notify();
-        // It stays for thirty seconds of Bobby being in front: time away doesn't count.
         cx.spawn_in(window, async move |this, cx| {
+            // Decided once the answer has been drawn in its place, as the web looks after redrawing the thread: a
+            // viewer measures its rows as it lays them out.
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            if !this.update_in(cx, |this, window, cx| this.notice(&ask, window, cx)).unwrap_or(false) {
+                return;
+            }
+            // It stays for thirty seconds of Bobby being in front: time away doesn't count.
             let mut shown = 0;
             while shown < 30 {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                match this.update_in(cx, |this, window, _| (this.notices.contains(&ask), window.is_window_active())) {
+                match this.update_in(cx, |this, window, _| (this.notices.contains(&ask), in_front(window))) {
                     Ok((true, front)) => shown += front as u32,
                     _ => return,
                 }
@@ -708,6 +701,27 @@ impl ReviewView {
         .detach();
     }
 
+    /// Puts up the notice of an answer, unless you can see the answer now: Bobby in front, and its thread open in the
+    /// code you're reading, at least partly in sight. Says whether it did.
+    fn notice(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let r = self.review.read(cx);
+        let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return false };
+        // Where the viewer can't place its row: in sight if it's open on the page you're reading, at level 2.
+        let on_page = r.level == 2 && r.pid_at(&a.path, Some(a.line)).is_some_and(|pid| pid == r.focus);
+        let pane = if r.view == "diff" { self.diff.read(cx).shown_pane(cx) } else { self.pane(cx) };
+        let in_sight = pane.is_some_and(|pane| pane.read(cx).answer_in_sight(a, cx).unwrap_or_else(|| on_page && pane.read(cx).answer_open(a, cx)));
+        if in_front(window) && in_sight {
+            return false;
+        }
+        self.notices.retain(|n| n != ask);
+        self.notices.push(ask.to_string());
+        if self.notices.len() > 3 {
+            self.notices.remove(0);
+        }
+        cx.notify();
+        true
+    }
+
     /// Goes to a question's lines: its page, on its own.
     fn show_ask(&mut self, ask: &str, cx: &mut Context<Self>) {
         self.notices.retain(|n| n != ask);
@@ -715,8 +729,13 @@ impl ReviewView {
         let found = self.review.update(cx, |r, cx| {
             let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return true };
             match r.pid_at(&a.path, Some(a.line)) {
+                // Its page at level 2, the thread opened, centred and flashed; from a view that shows no code, in Diff.
                 Some(_) => {
-                    let (path, line) = (a.path.clone(), a.line);
+                    let (path, line, key) = (a.path.clone(), a.line, format!("q:{}", a.id));
+                    if matches!(r.view.as_str(), "conversation" | "map") {
+                        r.set_view("diff", cx);
+                    }
+                    r.reveal_thread = Some((key, std::time::Instant::now()));
                     r.go_to_line(&path, Some(line), 2, cx);
                     true
                 }
@@ -1934,7 +1953,14 @@ impl Render for ReviewView {
                         cx.notify();
                     })))
                     .when(!title.is_empty(), |toast| toast.child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
-                    .children(lines.into_iter().map(|line| div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone()).child(line.text)))
+                    .children(lines.into_iter().map(|line| {
+                        let text = div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone());
+                        match line.key {
+                            // Word by word, so it wraps as text does, with the key among the words.
+                            Some(key) => text.flex().flex_wrap().items_center().gap_x(px(4.)).children(line.text.split(' ').map(|word| if word == "{key}" { kbd(key.clone(), &l).into_any_element() } else { div().child(word.to_string()).into_any_element() })),
+                            None => text.child(line.text),
+                        }
+                    }))
                     .children(act.map(|(label, act)| match act {
                         ToastAct::Open(url) => div().id("toast-link").text_color(l.signal).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(&url)).into_any_element(),
                         ToastAct::FlagOn => h_flex()
@@ -1980,11 +2006,19 @@ impl Render for ReviewView {
     }
 }
 
+/// Whether Bobby is the app in front. A screenshot run's window is off-screen, never in front: it stands for one
+/// that is, so a shot shows what you'd see looking at it.
+fn in_front(window: &Window) -> bool {
+    window.is_window_active() || crate::ui::shot()
+}
+
 /// A line of a toast: muted, or in the text's own colour.
 #[derive(Clone)]
 struct Line {
     text: String,
     muted: bool,
+    /// A key named in the text, where it says `{key}`: drawn as a key, as the web's `<kbd>`.
+    key: Option<String>,
 }
 
 /// One callout: the part of the page it points at (a place among `SPOTS`), what it says, what its button says if
@@ -2024,10 +2058,14 @@ fn spot(ix: usize) -> impl IntoElement {
 
 impl Line {
     fn muted(text: String) -> Self {
-        Self { text, muted: true }
+        Self { text, muted: true, key: None }
     }
     fn plain(text: String) -> Self {
-        Self { text, muted: false }
+        Self { text, muted: false, key: None }
+    }
+    /// Plain text with a key in it where it says `{key}`.
+    fn keyed(text: &str, key: String) -> Self {
+        Self { text: text.into(), muted: false, key: Some(key) }
     }
 }
 

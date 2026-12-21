@@ -151,7 +151,8 @@ pub struct Review {
     pub conv_target: Option<String>,
     /// An outdated thread Conversation is to open on, by its first comment's id (`N` sends it there).
     pub conv_thread: Option<String>,
-    /// The thread `N` went to, by its first comment's id, and when: it opens, and flashes for a moment.
+    /// The thread `N` went to, by its first comment's id (an answer's, `q:<ask id>`, from its notice), and when: it
+    /// opens, and flashes for a moment.
     pub reveal_thread: Option<(String, std::time::Instant)>,
 }
 
