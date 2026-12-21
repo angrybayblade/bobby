@@ -18,6 +18,8 @@ const GX: f32 = 200.;
 const GY: f32 = 64.;
 const TOP: f32 = 34.;
 const FRAME_PAD: f32 = 40.;
+/// The margin round a filled viewer, on all four sides: small, for room to read.
+const FILL_PAD: f32 = 12.;
 /// A viewer's own header, in the world's pixels.
 const HEAD: f32 = 36.;
 /// Below this zoom a viewer's code is too small to read (under six pixels): it's drawn in miniature, a bar a line.
@@ -831,8 +833,8 @@ impl DiffCanvas {
         let ((sw, _), file) = (self.stage_size(), &self.files[f]);
         match how {
             Framing::Fill => {
-                let s = sw / file.w;
-                Camera { s, tx: -file.x * s, ty: -file.y * s }
+                let s = (sw - 2. * FILL_PAD) / file.w;
+                Camera { s, tx: FILL_PAD - file.x * s, ty: FILL_PAD - file.y * s }
             }
             Framing::Fit => {
                 let s = self.fit_scale(file.w);
@@ -883,6 +885,15 @@ impl DiffCanvas {
         // Past the zoom its text stops growing at, a viewer grows to show more of its file, and no further than
         // all of it: a short file isn't left with blank space under its code.
         let h = if c.s > MAX_TEXT { (file.h * c.s).min((file.full * text_step(c.s)).max(file.h * MAX_TEXT)) } else { file.h * c.s };
+        // Filled: the viewer takes the stage less its margin, however long the file, and its code scrolls inside, as
+        // the web pins it. Kept in the canvas's units, so it grows and shrinks with the camera as it glides.
+        let h = match &self.before_fit {
+            Some(kept) if kept.how == Framing::Fill && kept.on == file.path => {
+                let (_, sh) = self.stage_size();
+                (sh - 2. * FILL_PAD) / self.framed_as(Framing::Fill, f).s * c.s
+            }
+            _ => h,
+        };
         (file.x * c.s + c.tx, file.y * c.s + c.ty, file.w * c.s, h)
     }
 
