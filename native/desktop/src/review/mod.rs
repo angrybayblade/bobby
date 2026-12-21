@@ -673,28 +673,21 @@ impl ReviewView {
         div().id("agent").cursor_pointer().child(pill(text, signal, &l)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).on_click(click).into_any_element()
     }
 
-    /// An answer from Claude came in: a notice in the corner, unless you're reading its page. It goes after 30 s, or
-    /// when you look or dismiss it; three at most.
+    /// An answer from Claude came in: a notice in the corner, unless you can see it. It goes after 30 s of Bobby in
+    /// front, or when you look or dismiss it; three at most.
     fn tell_answer(&mut self, ask: String, window: &mut Window, cx: &mut Context<Self>) {
-        let r = self.review.read(cx);
-        let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return };
-        // No notice only if you can see the answer now: Bobby in front, on the page it's on, its thread not folded.
-        let in_sight = window.is_window_active() && r.level == 2 && r.setting("comments", "open") != "collapsed" && r.pid_at(&a.path, Some(a.line)).is_some_and(|pid| pid == r.focus);
-        if in_sight {
-            return;
-        }
-        self.notices.retain(|n| *n != ask);
-        self.notices.push(ask.clone());
-        if self.notices.len() > 3 {
-            self.notices.remove(0);
-        }
-        cx.notify();
-        // It stays for thirty seconds of Bobby being in front: time away doesn't count.
         cx.spawn_in(window, async move |this, cx| {
+            // Decided once the answer has been drawn in its place, as the web looks after redrawing the thread: a
+            // viewer measures its rows as it lays them out.
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            if !this.update_in(cx, |this, window, cx| this.notice(&ask, window, cx)).unwrap_or(false) {
+                return;
+            }
+            // It stays for thirty seconds of Bobby being in front: time away doesn't count.
             let mut shown = 0;
             while shown < 30 {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                match this.update_in(cx, |this, window, _| (this.notices.contains(&ask), window.is_window_active())) {
+                match this.update_in(cx, |this, window, _| (this.notices.contains(&ask), in_front(window))) {
                     Ok((true, front)) => shown += front as u32,
                     _ => return,
                 }
@@ -706,6 +699,27 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// Puts up the notice of an answer, unless you can see the answer now: Bobby in front, and its thread open in the
+    /// code you're reading, at least partly in sight. Says whether it did.
+    fn notice(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let r = self.review.read(cx);
+        let Some(a) = r.asks.iter().find(|a| a.id == ask) else { return false };
+        // Where the viewer can't place its row: in sight if it's open on the page you're reading, at level 2.
+        let on_page = r.level == 2 && r.pid_at(&a.path, Some(a.line)).is_some_and(|pid| pid == r.focus);
+        let pane = if r.view == "diff" { self.diff.read(cx).shown_pane(cx) } else { self.pane(cx) };
+        let in_sight = pane.is_some_and(|pane| pane.read(cx).answer_in_sight(a, cx).unwrap_or_else(|| on_page && pane.read(cx).answer_open(a, cx)));
+        if in_front(window) && in_sight {
+            return false;
+        }
+        self.notices.retain(|n| n != ask);
+        self.notices.push(ask.to_string());
+        if self.notices.len() > 3 {
+            self.notices.remove(0);
+        }
+        cx.notify();
+        true
     }
 
     /// Goes to a question's lines: its page, on its own.
@@ -1990,6 +2004,12 @@ impl Render for ReviewView {
                     })
             })))
     }
+}
+
+/// Whether Bobby is the app in front. A screenshot run's window is off-screen, never in front: it stands for one
+/// that is, so a shot shows what you'd see looking at it.
+fn in_front(window: &Window) -> bool {
+    window.is_window_active() || crate::ui::shot()
 }
 
 /// A line of a toast: muted, or in the text's own colour.

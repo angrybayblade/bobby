@@ -39,6 +39,11 @@ fn file_pages(review: &Review) -> Vec<String> {
 }
 
 impl DiffView {
+    /// The code on screen: details' viewer, or the canvas's file you're in when it's drawn with its code.
+    pub fn shown_pane(&self, cx: &App) -> Option<Entity<CodePane>> {
+        if self.review.read(cx).level < 2 { self.canvas.read(cx).shown_pane(cx) } else { Some(self.one.clone()) }
+    }
+
     /// Fit: the file you're on as wide as the stage; again to go back.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, cx| canvas.fit(cx));

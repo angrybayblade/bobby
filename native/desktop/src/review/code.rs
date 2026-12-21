@@ -800,6 +800,23 @@ impl CodePane {
         Some(Bounds::new(point(left, bottom - size.height), size))
     }
 
+    /// Whether an answer is open here and at least partly in sight; `None` when the list can't say where its row
+    /// is (it hasn't measured the rows round it since they last changed: a painted card's place is no guide, as the
+    /// list paints rows into a layer it moves without painting again).
+    pub fn answer_in_sight(&self, a: &crate::api::Ask, cx: &App) -> Option<bool> {
+        if !self.answer_open(a, cx) {
+            return Some(false);
+        }
+        let view = self.diff.read(cx).viewport_bounds();
+        self.answer_bounds(a, cx).map(|b| b.bottom() > view.top() && b.top() < view.bottom())
+    }
+
+    /// Whether an answer's thread is open here: as you left it, else as threads start out.
+    pub fn answer_open(&self, a: &crate::api::Ask, cx: &App) -> bool {
+        let open = !self.quiet && self.review.read(cx).setting("comments", "open") != "collapsed";
+        self.folds.get(&format!("q:{}", a.id)).copied().unwrap_or(open)
+    }
+
     /// Centres the answer a jump went to: as the web's `scrollIntoView({ block: "center" })`. One taller than the
     /// viewer comes to its top instead. The viewer's first frames lay out at a size it had before and its rows settle
     /// as they're measured: it measures again each frame for a few, and scrolls as far as is left.
