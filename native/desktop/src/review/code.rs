@@ -204,6 +204,9 @@ pub struct CodePane {
     /// Where the viewer was scrolled to when each page was last the one being read, as rows past the page's own
     /// heading: a page you come back to opens there, wherever the rows above it have gone since.
     pub left: HashMap<String, (i64, Pixels)>,
+    /// Where this frame laid out the lines that private notes float beside: each note's card id, and its line's
+    /// cell. Filled as the viewer lays its rows out, then read (and emptied) by the layer that draws the notes.
+    floats: Rc<std::cell::RefCell<Vec<(SharedString, Bounds<Pixels>)>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -382,6 +385,17 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
     out
 }
 
+impl Card {
+    /// A private note on a line, or an unfinished one: it floats beside its line rather than sitting under it.
+    fn floats(&self) -> bool {
+        match self {
+            Card::Note(note, _) => note.line.is_some(),
+            Card::Draft(draft, _) => draft.wip && draft.kind.as_deref() == Some("note"),
+            _ => false,
+        }
+    }
+}
+
 impl CodePane {
     /// Saves an edit to a comment of yours on GitHub. The box closes once it's saved; a failed save keeps it open
     /// with what went wrong, and an empty one does nothing, as on the web.
@@ -471,7 +485,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
         pane.window(cx);
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
@@ -2141,8 +2155,18 @@ impl CodePane {
             let id = a.id().to_string();
             id.starts_with("why:") || id.starts_with("stack:") || id.starts_with("outdated:") || !self.diff.read(cx).is_file_collapsed(a.path())
         });
+        // Private notes on lines (an unfinished one too) float beside their line, as the web's do: they take no rows.
+        let annotations: Vec<DiffAnnotation> = annotations
+            .into_iter()
+            .map(|a| match (cards.get(&SharedString::from(a.id().to_string())), a.position()) {
+                (Some(card), Some(at)) if card.floats() => DiffAnnotation::float(a.id().clone(), at.clone()),
+                _ => a,
+            })
+            .collect();
         let cards = Rc::new(cards);
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());
+        let layer = self.float_layer(cards.clone(), cx);
+        let floats = self.floats.clone();
         let header_pane = cx.weak_entity();
         let in_file = self.in_file;
         // A pane of one page is that page: its header wears the page's badges, as the web's page title does.
@@ -2202,7 +2226,7 @@ impl CodePane {
                 }
             }
         }
-        Diff::new(&self.diff)
+        let diff = Diff::new(&self.diff)
             .size_full()
             .span_highlights(lit)
             .when(pointed.held, |diff| diff.text_cursor(CursorStyle::PointingHand))
@@ -2237,6 +2261,11 @@ impl CodePane {
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
                 let id: SharedString = annotation.id().to_string().into();
+                // A floating note's place: where its line is, told to the layer that draws the notes.
+                if annotation.is_float() {
+                    let floats = floats.clone();
+                    return canvas(move |bounds, _, _| floats.borrow_mut().push((id, bounds)), |_, _, _, _| {}).size_full().into_any_element();
+                }
                 // An ElementId prints as its name: the id each annotation was made with.
                 match cards.iter().find(|(key, _)| ElementId::from((*key).clone()) == *annotation.id()) {
                     Some((key, card)) => Self::render_card(&pane, &card_review, key, card, cx),
@@ -2358,7 +2387,127 @@ impl CodePane {
                         mark_review.update(cx, |r, cx| r.mark(&pid, (!reviewed).then_some("reviewed"), cx))
                     }))
                     .into_any_element()
-            })
+            });
+        div().relative().size_full().child(diff).child(layer)
+    }
+
+    /// The layer the private notes on lines float in, over the code's right edge beside their lines, as the web's
+    /// do: each at its line's top, stacked down with a gap so none covers another, and drawn only while its line is.
+    /// Laid out after the viewer's rows, which say where the lines are this frame (`floats`), so a note moves with
+    /// its line as you scroll, not a frame behind.
+    fn float_layer(&self, cards: Rc<HashMap<SharedString, Card>>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (floats, pane, review) = (self.floats.clone(), cx.weak_entity(), self.review.clone());
+        canvas(
+            move |bounds, window, cx| {
+                let mut marks = std::mem::take(&mut *floats.borrow_mut());
+                marks.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap_or(std::cmp::Ordering::Equal));
+                let mut seen = std::collections::HashSet::new();
+                marks.retain(|m| seen.insert(m.0.clone()));
+                let width = (bounds.size.width * 0.45).min(px(300.));
+                let mut below = px(-1e9);
+                let mut notes = Vec::new();
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for (id, line) in marks {
+                        let Some(card) = cards.get(&id) else { continue };
+                        let mut note = Self::render_float(&pane, &review, &id, card, width, cx);
+                        let size = note.layout_as_root(size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
+                        let top = line.top().max(below);
+                        note.prepaint_at(point(bounds.right() - px(12.) - size.width, top), window, cx);
+                        below = top + size.height + px(4.);
+                        notes.push(note);
+                    }
+                });
+                notes
+            },
+            |bounds, notes, window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for mut note in notes {
+                        note.paint(window, cx);
+                    }
+                })
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// A private note (or an unfinished one) beside its line: what it is, its lines, when, Continue for an unfinished
+    /// one, delete and fold, then its text. Folded, its icon alone, its first words on hover.
+    fn render_float(pane: &WeakEntity<Self>, review: &Entity<Review>, id: &SharedString, card: &Card, width: Pixels, cx: &App) -> AnyElement {
+        let l = crate::ui::look(cx);
+        let tint = cx.theme().magenta;
+        let (body, open, wip, start, line, created) = match card {
+            Card::Note(n, open) => (n.body.clone(), *open, false, n.start_line, n.line.unwrap_or(0), n.created_at.clone()),
+            Card::Draft(d, open) => (d.body.clone(), *open, true, d.start_line, d.line, String::new()),
+            _ => return div().into_any_element(),
+        };
+        let fold = fold_of(pane, id, open);
+        if !open {
+            let tip = SharedString::from(format!("Your private note: {}", first_words(&body)));
+            return div()
+                .id(SharedString::from(format!("unfold:{id}")))
+                .px(px(5.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(tint.opacity(0.35))
+                .bg(l.bg.blend(tint.opacity(0.1)))
+                .text_color(tint.opacity(0.8))
+                .cursor_pointer()
+                .block_mouse_except_scroll()
+                .on_click(fold)
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .child(gpui_kit::component::Icon::new(IconName::FileText).size(px(13.)))
+                .into_any_element();
+        }
+        let delete = {
+            let (review, gone) = (review.clone(), id.split_once(':').map(|(_, gone)| gone.to_string()).unwrap_or_default());
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                review.update(cx, |r, cx| if wip { r.delete_draft(&gone, cx) } else { r.delete_note(&gone, cx) });
+            }
+        };
+        let label = match (wip, start.filter(|s| *s != line)) {
+            (true, Some(s)) => format!("unfinished note · L{s}–L{line}"),
+            (true, None) => "unfinished note".to_string(),
+            (false, Some(s)) => format!("private note · L{s}–L{line}"),
+            (false, None) => "private note".to_string(),
+        };
+        v_flex()
+            .id(SharedString::from(format!("float:{id}")))
+            .w(width)
+            .gap(px(4.))
+            .px(px(10.))
+            .pt(px(6.))
+            .pb(px(8.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(tint.opacity(0.35))
+            .when(wip, |card| card.border_dashed())
+            .bg(l.bg.blend(tint.opacity(0.1)))
+            .shadow_md()
+            .block_mouse_except_scroll()
+            .font_family(l.prose.clone())
+            .text_size(px(13.))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(l.muted)
+                    .child(div().flex_none().text_color(tint.opacity(0.8)).child(gpui_kit::component::Icon::new(IconName::FileText).size(px(13.))))
+                    .child(div().flex_none().child(label))
+                    .when(!created.is_empty(), |row| row.child(div().flex_none().child(ago(&created))))
+                    .child(div().flex_1())
+                    .when(wip, |row| {
+                        let (pane, draft) = (pane.clone(), id.trim_start_matches("d:").to_string());
+                        row.child(Button::new(SharedString::from(format!("wip:{id}"))).xsmall().ghost().label("Continue").tooltip("Open it again to finish").on_click(move |_, window, cx| {
+                            pane.update(cx, |this, cx| this.continue_draft(&draft, window, cx)).ok();
+                        }))
+                    })
+                    .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().label("✕").tooltip("Delete").on_click(delete))
+                    .child(Button::new(SharedString::from(format!("fold:{id}"))).xsmall().ghost().label("–").tooltip("Collapse").on_click(fold)),
+            )
+            .child(super::dialogs::claude_md(SharedString::from(format!("body:{id}")), body, review))
+            .into_any_element()
     }
 }
 

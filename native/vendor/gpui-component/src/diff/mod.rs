@@ -160,6 +160,7 @@ pub struct DiffAnnotation {
     id: ElementId,
     path: SharedString,
     position: Option<DiffLinePosition>,
+    float: bool,
 }
 
 impl DiffAnnotation {
@@ -169,7 +170,21 @@ impl DiffAnnotation {
             id: id.into(),
             path: position.path().clone(),
             position: Some(position),
+            float: false,
         }
+    }
+    /// Attaches content at a source line that takes no room in the rows: it
+    /// is drawn at the top of the line's cell, as wide as the cell and no
+    /// height, for the owner to float something beside the line from.
+    pub fn float(id: impl Into<ElementId>, position: DiffLinePosition) -> Self {
+        Self {
+            float: true,
+            ..Self::line(id, position)
+        }
+    }
+    /// Whether this annotation takes no room in the rows (see [`Self::float`]).
+    pub fn is_float(&self) -> bool {
+        self.float
     }
     /// Attaches content beneath the header of the file at `path`.
     pub fn file(id: impl Into<ElementId>, path: impl Into<SharedString>) -> Self {
@@ -177,6 +192,7 @@ impl DiffAnnotation {
             id: id.into(),
             path: path.into(),
             position: None,
+            float: false,
         }
     }
     pub fn id(&self) -> &ElementId {
@@ -2164,6 +2180,17 @@ fn annotation_elements(
     ixs.iter()
         .map(|ix| {
             let annotation = &code.annotations.items[*ix];
+            if annotation.float {
+                return div()
+                    .id(annotation.id.clone())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h_0()
+                    .child(render(annotation, window, cx))
+                    .into_any_element();
+            }
             div()
                 .id(annotation.id.clone())
                 .map(|this| match placement {
