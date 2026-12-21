@@ -324,6 +324,9 @@ pub struct GDiscussion {
     pub author: String,
     #[serde(default)]
     pub body: String,
+    /// GitHub's own rendering of the body, when it gave one.
+    #[serde(default)]
+    pub html: Option<String>,
     #[serde(default)]
     pub url: String,
     #[serde(default)]
@@ -693,6 +696,9 @@ pub struct TimelineItem {
     pub author: Person,
     #[serde(default)]
     pub body: String,
+    /// GitHub's own rendering of the body, when it gave one.
+    #[serde(default)]
+    pub html: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -713,6 +719,9 @@ pub struct ThreadComment {
     pub author: Person,
     #[serde(default)]
     pub body: String,
+    /// GitHub's own rendering of the body, when it gave one.
+    #[serde(default)]
+    pub html: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -773,6 +782,9 @@ pub struct Conversation {
     pub author: Person,
     #[serde(default)]
     pub body: String,
+    /// GitHub's own rendering of the body, when it gave one.
+    #[serde(default)]
+    pub html: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

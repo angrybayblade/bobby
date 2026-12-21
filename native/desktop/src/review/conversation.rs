@@ -4,7 +4,6 @@ use crate::api::{ago, Check, Conversation, Reaction, Thread, TimelineItem};
 use crate::model::{Changed, Review};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -285,9 +284,9 @@ impl ConversationView {
     }
 
     /// A comment's text; or, while you're editing it, the box and its Save.
-    fn body_of(&self, kind: &'static str, id: &str, body: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn body_of(&self, kind: &'static str, id: &str, body: &str, html: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let Some((_, input)) = self.editing.clone().filter(|e| e.0 == id) else {
-            return div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{id}")), body.to_string()).selectable(true)).into_any_element();
+            return div().font_family(crate::ui::look(cx).prose).child(super::code::gh_body(format!("body:{id}"), html, body.to_string(), &self.review)).into_any_element();
         };
         let (id, saved) = (id.to_string(), input.clone());
         v_flex()
@@ -321,7 +320,7 @@ impl ConversationView {
     }
 
     /// A card with a header line and a Markdown body.
-    fn card(&self, key: &str, login: &str, avatar: &Option<String>, verb: &str, at: &str, body: &str, node: &Option<String>, reactions: &[Reaction], cx: &mut Context<Self>) -> Div {
+    fn card(&self, key: &str, login: &str, avatar: &Option<String>, verb: &str, at: &str, body: &str, html: Option<&str>, node: &Option<String>, reactions: &[Reaction], cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         h_flex().items_start().gap_3().child(self.avatar(login, avatar, 32., cx)).child(
             v_flex()
@@ -331,7 +330,7 @@ impl ConversationView {
                 .border_1()
                 .border_color(theme.border)
                 .child(h_flex().gap_1p5().px_3().py_2().bg(theme.muted).rounded_t_md().border_b_1().border_color(theme.border).text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(login.to_string())).child(div().text_color(theme.muted_foreground).child(format!("{verb} {}", ago(at)))))
-                .child(v_flex().gap_2().px_3().py_2().child(if body.trim().is_empty() { div().italic().text_color(theme.muted_foreground).child("No description provided.").into_any_element() } else { TextView::markdown(SharedString::from(format!("body:{key}")), body.to_string()).selectable(true).into_any_element() }).child(self.reactions(key, node, reactions, cx))),
+                .child(v_flex().gap_2().px_3().py_2().child(if body.trim().is_empty() { div().italic().text_color(theme.muted_foreground).child("No description provided.").into_any_element() } else { super::code::gh_body(format!("body:{key}"), html, body.to_string(), &self.review).into_any_element() }).child(self.reactions(key, node, reactions, cx))),
         )
     }
 
@@ -462,7 +461,8 @@ impl ConversationView {
                             (true, Some(line)) => super::code::suggestion_md(&c.body, &self.review.read(cx).graph.hunks, &thread.path, thread.start_line.unwrap_or(line), line),
                             _ => c.body.clone(),
                         };
-                        self.body_of("review", &c.id, &shown, cx)
+                        let html = c.html.as_deref().filter(|_| shown == c.body);
+                        self.body_of("review", &c.id, &shown, html, cx)
                     })
                     .child(self.reactions(&c.id, &c.node, &c.reactions, cx)),
             );
@@ -665,7 +665,7 @@ impl ConversationView {
                     })
                     .into_any_element()
             }
-            Row::Description => self.card("description", &data.author.login, &data.author.avatar, "opened this", &data.created_at, &data.body, &data.node, &data.reactions, cx).into_any_element(),
+            Row::Description => self.card("description", &data.author.login, &data.author.avatar, "opened this", &data.created_at, &data.body, data.html.as_deref(), &data.node, &data.reactions, cx).into_any_element(),
             Row::Commits(i, end) => {
                 let commits = &data.timeline[i..=end];
                 let mut who: Vec<&str> = commits.iter().map(|c| c.author.login.as_str()).collect();
@@ -682,7 +682,7 @@ impl ConversationView {
             }
             Row::Comment(i) => {
                 let item: &TimelineItem = &data.timeline[i];
-                let (actions, text) = (self.own_actions("issue", &item.id, &item.author.login, &item.body, cx), self.body_of("issue", &item.id, &item.body, cx));
+                let (actions, text) = (self.own_actions("issue", &item.id, &item.author.login, &item.body, cx), self.body_of("issue", &item.id, &item.body, item.html.as_deref(), cx));
                 h_flex()
                     .items_start()
                     .gap_3()
@@ -711,7 +711,7 @@ impl ConversationView {
             }
             Row::ReviewBody(i) => {
                 let item = &data.timeline[i];
-                div().pl(px(44.)).child(v_flex().gap_2().px_3().py_2().rounded_md().border_1().border_color(border).child(TextView::markdown(SharedString::from(format!("body:{}", item.id)), item.body.clone()).selectable(true)).child(self.reactions(&item.id, &item.node, &item.reactions, cx))).into_any_element()
+                div().pl(px(44.)).child(v_flex().gap_2().px_3().py_2().rounded_md().border_1().border_color(border).child(super::code::gh_body(format!("body:{}", item.id), item.html.as_deref(), item.body.clone(), &self.review)).child(self.reactions(&item.id, &item.node, &item.reactions, cx))).into_any_element()
             }
             Row::Thread(t) => div().pl(px(44.)).child(self.thread(&data.threads[t], cx)).into_any_element(),
             Row::Pending => event("◌", muted, "In a review still pending on GitHub".into()).into_any_element(),

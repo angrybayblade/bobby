@@ -1677,14 +1677,29 @@ impl CodePane {
                         (true, line) if line > 0 => suggestion_md(&c.body, &model.graph.hunks, &root.path, root.start_line.unwrap_or(line), line),
                         _ => c.body.clone(),
                     };
+                    // GitHub's own rendering, unless it's a suggestion shown as its change.
+                    let html = c.html.as_deref().filter(|_| body == c.body);
                     // A long comment shows its first lines, and the rest when asked.
                     let long = body.lines().count() > 14 || body.len() > 1200;
-                    if long && !full.contains(&c.id) {
+                    if long && !full.contains(&c.id) && html.is_some() {
+                        let (pane, id) = (pane.clone(), c.id.clone());
+                        v_flex()
+                            .gap_1()
+                            .child(div().max_h(rems(14.)).overflow_hidden().font_family(crate::ui::look(cx).prose).child(gh_body(format!("body:{}", c.id), html, body, review)))
+                            .child(h_flex().child(Button::new(SharedString::from(format!("more:{}", c.id))).xsmall().outline().label("Show more").on_click(move |_, _, cx| {
+                                pane.update(cx, |this, cx| {
+                                    this.full.insert(id.clone());
+                                    cx.notify();
+                                })
+                                .ok();
+                            })))
+                            .into_any_element()
+                    } else if long && !full.contains(&c.id) {
                         let short: String = body.lines().take(10).collect::<Vec<_>>().join("\n").chars().take(900).collect();
                         let (pane, id) = (pane.clone(), c.id.clone());
                         v_flex()
                             .gap_1()
-                            .child(div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), short).selectable(true)))
+                            .child(div().font_family(crate::ui::look(cx).prose).child(gh_body(format!("body:{}", c.id), None, short, review)))
                             .child(h_flex().child(Button::new(SharedString::from(format!("more:{}", c.id))).xsmall().outline().label("Show more").on_click(move |_, _, cx| {
                                 pane.update(cx, |this, cx| {
                                     this.full.insert(id.clone());
@@ -1694,7 +1709,7 @@ impl CodePane {
                             })))
                             .into_any_element()
                     } else {
-                        div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), body).selectable(true)).into_any_element()
+                        div().font_family(crate::ui::look(cx).prose).child(gh_body(format!("body:{}", c.id), html, body, review)).into_any_element()
                     }
                 }
             };
@@ -2572,6 +2587,30 @@ impl CodePane {
 
 /// A plain message where a view has nothing to draw.
 /// What the composer's box says before you type, by what it writes.
+/// A comment as GitHub rendered it, its images, mentions and task lists, when GitHub gave its HTML; else its Markdown,
+/// Claude's links to code included. A link opens on GitHub's side; one to code, that code.
+pub fn gh_body(id: impl Into<SharedString>, html: Option<&str>, body: String, review: &Entity<Review>) -> TextView {
+    match html.filter(|h| !h.trim().is_empty()) {
+        Some(html) => TextView::html(id.into(), gh_html(html)).selectable(true).on_link_click(|url, _, _, cx| crate::ui::open_url(url, cx)),
+        None => super::dialogs::claude_md(id, body, review),
+    }
+}
+
+/// GitHub's HTML for a comment, to read here: nothing that runs, a task list's boxes as ☐ and ☑ (shown, not ticked
+/// from here; the viewer has no checkboxes), and links and images relative to GitHub made whole.
+pub fn gh_html(html: &str) -> String {
+    use std::sync::LazyLock;
+    static DROP: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let tags = ["script", "style", "iframe", "object", "embed", "form", "template", "noscript", "button", "textarea", "select"];
+        regex::Regex::new(&format!("(?is){}", tags.map(|t| format!(r"<{t}\b.*?</{t}\s*>")).join("|"))).unwrap()
+    });
+    static BOX: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?is)<input\b[^>]*>").unwrap());
+    static ROOTED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?i)\b(href|src)="/([^/"])"#).unwrap());
+    let html = DROP.replace_all(html, "");
+    let html = BOX.replace_all(&html, |c: &regex::Captures| if c[0].to_lowercase().contains("checked") { "☑ " } else { "☐ " });
+    ROOTED.replace_all(&html, "$1=\"https://github.com/$2").into_owned()
+}
+
 /// Where a UTF-16 column falls in a line, in bytes: the server counts the first way, the viewer the second.
 fn bytes_at(text: &str, col: usize) -> usize {
     let mut units = 0;
@@ -2654,4 +2693,18 @@ fn more_button(id: SharedString, label: &'static str, hover: Hsla, on: impl Fn(&
         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("12 more lines of the file · e opens 10 around every change").build(window, cx))
         .on_click(move |_, _, cx| on(cx))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gh_html;
+
+    #[test]
+    fn github_html_reads_here() {
+        let html = r#"<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" checked=""> done</li><li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox"> open</li></ul><p><a class="user-mention" href="/angrybayblade">@angrybayblade</a> <img src="/x.png"><script>alert(1)</script></p>"#;
+        let out = gh_html(html);
+        assert!(out.contains("☑  done") && out.contains("☐  open"), "{out}");
+        assert!(out.contains(r#"href="https://github.com/angrybayblade""#) && out.contains(r#"src="https://github.com/x.png""#), "{out}");
+        assert!(!out.contains("script") && !out.contains("<input"), "{out}");
+    }
 }
