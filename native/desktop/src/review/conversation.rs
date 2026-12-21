@@ -4,7 +4,7 @@ use crate::api::{ago, Check, Conversation, Reaction, Thread, TimelineItem};
 use crate::model::{Changed, Review};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{json, Value};
@@ -18,11 +18,18 @@ pub struct ConversationView {
     data: Option<Conversation>,
     error: Option<String>,
     comment: Entity<TextareaState>,
-    /// The thread being replied to (its first comment's id), and what's being written.
-    reply: Option<(String, Entity<TextareaState>)>,
-    posting: bool,
+    /// The threads being replied to (each by its first comment's id), and what's being written in each: a box per
+    /// thread, kept while the view is, as the web keeps a draft per composer.
+    replies: Vec<(String, Entity<TextareaState>)>,
+    /// The boxes being posted (`new`, or `r:<first comment id>`): their button says so meanwhile.
+    posting: std::collections::HashSet<String>,
+    /// Why posting a box failed, by the same keys: said in it, under what you wrote, which stays to send again.
+    errors: HashMap<String, String>,
     /// The comment box has been posted: emptied the next time it's drawn.
     posted: bool,
+    /// A box was sent, whatever came of it: it lets go of the keys at the next draw, as the web's does, so j and k
+    /// move through the thread again.
+    sent: bool,
     /// Threads you've opened or folded yourself; the rest are open unless resolved or outdated.
     folds: HashMap<String, bool>,
     /// The thread, drawn an item at a time as it scrolls by: only what's on screen is laid out. `rows` are its items.
@@ -57,7 +64,7 @@ impl ConversationView {
                 }
             }),
         ];
-        let mut view = Self { review, data: None, error: None, comment, reply: None, posting: false, posted: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, edit_error: None, centre: None, _subscriptions: subscriptions };
+        let mut view = Self { review, data: None, error: None, comment, replies: Vec::new(), posting: Default::default(), errors: HashMap::new(), posted: false, sent: false, folds: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(600.)), rows: Vec::new(), item: 0, editing: None, confirm: None, picking: None, edit_error: None, centre: None, _subscriptions: subscriptions };
         view.load(false, cx);
         // GitHub moves on while you read: ask again every half minute.
         cx.spawn(async move |this, cx| loop {
@@ -114,32 +121,37 @@ impl ConversationView {
         .detach();
     }
 
-    fn send(&mut self, route: &'static str, body: Value, cx: &mut Context<Self>) {
+    /// Posts a box: `key` is `new` for the comment box, `r:<first comment id>` for a thread's reply.
+    fn send(&mut self, key: String, route: &'static str, body: Value, cx: &mut Context<Self>) {
         let (client, id) = {
             let r = self.review.read(cx);
             (r.client.clone(), r.id.clone())
         };
-        self.posting = true;
+        self.posting.insert(key.clone());
         cx.notify();
         let review = self.review.clone();
         cx.spawn(async move |this, cx| {
             let sent = cx.background_spawn(async move { client.send::<Value>(&id, route, body) }).await;
             this.update(cx, |this, cx| {
-                this.posting = false;
+                this.posting.remove(&key);
+                this.sent = true;
                 match sent {
                     Ok(_) => {
                         this.load(true, cx);
+                        this.errors.remove(&key);
                         // What was written has gone: its box empties. A failure keeps it, to send again.
-                        match route {
-                            "conversation/comment" => this.posted = true,
-                            "conversation/reply" => this.reply = None,
-                            _ => {}
-                        }
-                        if route == "conversation/reply" {
-                            review.update(cx, |r, cx| r.reread_discussion(cx));
+                        match key.strip_prefix("r:") {
+                            None => this.posted = true,
+                            Some(first) => {
+                                this.replies.retain(|r| r.0 != first);
+                                review.update(cx, |r, cx| r.reread_discussion(cx));
+                            }
                         }
                     }
-                    Err(error) => review.update(cx, |_, cx| cx.emit(Changed::Toast(format!("Couldn't post it: {error}")))),
+                    // Said in the box, where what you wrote waits to be sent again.
+                    Err(error) => {
+                        this.errors.insert(key, error);
+                    }
                 }
                 cx.notify();
             })
@@ -150,19 +162,27 @@ impl ConversationView {
 
     fn post_comment(&mut self, cx: &mut Context<Self>) {
         let text = self.comment.read(cx).value().trim().to_string();
-        if text.is_empty() || self.posting {
+        if text.is_empty() || self.posting.contains("new") {
             return;
         }
-        self.send("conversation/comment", json!({ "body": text }), cx);
+        self.send("new".into(), "conversation/comment", json!({ "body": text }), cx);
     }
 
-    fn post_reply(&mut self, cx: &mut Context<Self>) {
-        let Some((to, input)) = self.reply.clone() else { return };
-        let text = input.read(cx).value().trim().to_string();
-        if !text.is_empty() && !self.posting {
-            self.send("conversation/reply", json!({ "body": text, "to": to }), cx);
+    fn post_reply(&mut self, to: &str, cx: &mut Context<Self>) {
+        let Some((_, input)) = self.replies.iter().find(|r| r.0 == to).cloned() else { return };
+        let (text, key) = (input.read(cx).value().trim().to_string(), format!("r:{to}"));
+        if !text.is_empty() && !self.posting.contains(&key) {
+            self.send(key, "conversation/reply", json!({ "body": text, "to": to }), cx);
         }
         cx.notify();
+    }
+
+    /// Under a box: why posting it failed, else how to post it.
+    fn hint(&self, key: &str, cx: &App) -> Div {
+        match self.errors.get(key) {
+            Some(error) => div().flex_1().min_w_0().text_xs().text_color(cx.theme().red).child(error.clone()),
+            None => div().flex_1().text_xs().text_color(cx.theme().muted_foreground).child("Markdown · ⌘+enter posts"),
+        }
     }
 
     fn reactions(&self, key: &str, node: &Option<String>, list: &[Reaction], cx: &mut Context<Self>) -> Div {
@@ -469,24 +489,39 @@ impl ConversationView {
         }
         let Some(first) = first else { return block.into_any_element() };
         let mut footer = h_flex().gap_2().px_3().py_2().border_t_1().border_color(border).bg(panel).rounded_b_md();
-        match self.reply.as_ref().filter(|r| r.0 == first) {
+        match self.replies.iter().find(|r| r.0 == first) {
             Some((_, input)) => {
+                let key = format!("r:{first}");
+                let posting = self.posting.contains(&key);
+                let (esc_first, send_first, cancel_first, esc_input) = (first.clone(), first.clone(), first.clone(), input.clone());
                 footer = footer
-                    .items_end()
-                    // Esc closes the reply box, and goes no further.
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    .flex_col()
+                    .items_stretch()
+                    // Esc closes an empty reply box, and goes no further; one with something in it keeps it.
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
                             cx.stop_propagation();
-                            this.reply = None;
-                            cx.notify();
+                            if esc_input.read(cx).value().trim().is_empty() {
+                                this.replies.retain(|r| r.0 != esc_first);
+                                this.errors.remove(&format!("r:{esc_first}"));
+                                cx.notify();
+                            } else {
+                                window.blur(cx);
+                            }
                         }
                     }))
-                    .child(div().flex_1().child(Textarea::new(input))).child(
-                    v_flex().gap_1().child(Button::new("reply-send").small().primary().label("Reply").on_click(cx.listener(|this, _, _, cx| this.post_reply(cx)))).child(Button::new("reply-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
-                        this.reply = None;
-                        cx.notify();
-                    }))),
-                );
+                    .child(Textarea::new(input))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.hint(&key, cx))
+                            .child(Button::new(SharedString::from(format!("reply-cancel:{first}"))).small().ghost().label("Cancel").on_click(cx.listener(move |this, _, _, cx| {
+                                this.replies.retain(|r| r.0 != cancel_first);
+                                this.errors.remove(&format!("r:{cancel_first}"));
+                                cx.notify();
+                            })))
+                            .child(Button::new(SharedString::from(format!("reply-send:{first}"))).small().primary().label(if posting { "Posting…" } else { "Reply" }).disabled(posting).on_click(cx.listener(move |this, _, _, cx| this.post_reply(&send_first, cx)))),
+                    );
             }
             None => {
                 let (node, fold, resolved, model) = (thread.id.clone(), thread.id.clone(), thread.resolved, self.review.clone());
@@ -495,13 +530,14 @@ impl ConversationView {
                         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10).placeholder("Reply…"));
                         input.update(cx, |state, cx| state.focus(window, cx));
                         // ⌘↵ posts.
-                        cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+                        let to = first.clone();
+                        cx.subscribe(&input, move |this: &mut Self, _, event: &InputEvent, cx| {
                             if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
-                                this.post_reply(cx);
+                                this.post_reply(&to, cx);
                             }
                         })
                         .detach();
-                        this.reply = Some((first.clone(), input));
+                        this.replies.push((first.clone(), input));
                         cx.notify();
                     })))
                     .child(Button::new(SharedString::from(format!("resolve:{}", thread.id))).small().ghost().label(if resolved { "Unresolve conversation" } else { "Resolve conversation" }).on_click(cx.listener(move |this, _, _, cx| {
@@ -731,7 +767,7 @@ impl ConversationView {
                             .border_color(border)
                             .child(h_flex().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Add a comment")).child(Button::new("review").small().outline().label("Review changes…").tooltip("Your drafts on lines, with approve or request changes").on_click(cx.listener(|this, _, window, cx| super::dialogs::Submit::open(this.review.clone(), window, cx)))))
                             .child(Textarea::new(&self.comment))
-                            .child(h_flex().gap_2().child(div().flex_1().text_xs().text_color(muted).child("Markdown · ⌘+enter posts")).child(Button::new("comment").small().primary().label(if self.posting { "Posting…" } else { "Comment" }).on_click(cx.listener(|this, _, _, cx| this.post_comment(cx))))),
+                            .child(h_flex().gap_2().child(self.hint("new", cx)).child(Button::new("comment").small().primary().label(if self.posting.contains("new") { "Posting…" } else { "Comment" }).disabled(self.posting.contains("new")).on_click(cx.listener(|this, _, _, cx| this.post_comment(cx))))),
                     )
                     .into_any_element()
             }
@@ -750,6 +786,9 @@ impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.posted) {
             self.comment.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        if std::mem::take(&mut self.sent) {
+            window.blur(cx);
         }
         let rows = self.data.as_ref().map_or_else(|| vec![Row::Title, Row::Waiting], rows);
         if rows.len() != self.list.item_count() {
