@@ -207,6 +207,11 @@ pub struct CodePane {
     /// Where this frame laid out the lines that private notes float beside: each note's card id, and its line's
     /// cell. Filled as the viewer lays its rows out, then read (and emptied) by the layer that draws the notes.
     floats: Rc<std::cell::RefCell<Vec<(SharedString, Bounds<Pixels>)>>>,
+    /// Composers whose text is on its way to the server, by ticket: one that isn't saved opens again with it.
+    saving: Vec<(usize, Composer)>,
+    tickets: usize,
+    /// A composer opened again after a failed save: its box takes the keys at the next draw.
+    refocus: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -485,7 +490,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), saving: Vec::new(), tickets: 0, refocus: false, _subscriptions: vec![subscription, selection, pointed] };
         pane.window(cx);
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
@@ -788,45 +793,71 @@ impl CodePane {
         // Inline on GitHub only when the lines are the diff's own: a page of unchanged code isn't.
         let in_diff = self.review.read(cx).node_of(&section.pid).is_none_or(GNode::is_change);
         let (side, start) = (side_name(composer.side), composer.start);
-        self.review.update(cx, |review, cx| {
-            if let Some(old) = &composer.editing {
-                review.delete_draft(old, cx);
-            }
-            if text.is_empty() {
-                return;
-            }
-            // A question is asked, or (left unasked) not kept.
-            if composer.kind == Kind::Ask {
-                if !unfinished {
+        // Emptied, a continued draft goes; a question is asked, or (left unasked) not kept.
+        if text.is_empty() || composer.kind == Kind::Ask {
+            self.review.update(cx, |review, cx| {
+                if let Some(old) = &composer.editing {
+                    review.delete_draft(old, cx);
+                }
+                if !text.is_empty() && !unfinished {
                     review.ask(&section.path, side, composer.line as u32, start.map(|s| s.1 as u32), text, cx);
                 }
-                return;
-            }
-            if composer.kind == Kind::Note && !unfinished {
-                let mut note = json!({ "body": text, "path": section.path, "line": composer.line, "side": side });
+            });
+            return;
+        }
+        // The box goes now, and comes back with what you wrote if the server can't keep it, as the web's does. The
+        // draft it continues goes only once the new one is saved.
+        self.tickets += 1;
+        let ticket = self.tickets;
+        let (kind, line) = (composer.kind, composer.line);
+        self.saving.push((ticket, composer));
+        let me = cx.weak_entity();
+        let done = move |saved: bool, cx: &mut App| {
+            me.update(cx, |this, cx| this.saved(ticket, saved, cx)).ok();
+        };
+        self.review.update(cx, |review, cx| {
+            if kind == Kind::Note && !unfinished {
+                let mut note = json!({ "body": text, "path": section.path, "line": line, "side": side });
                 if let Some((start_side, start_line)) = start {
                     note["startLine"] = json!(start_line);
                     note["startSide"] = json!(side_name(start_side));
                 }
-                review.add_note(note, cx);
+                review.save_note(note, cx, done);
             } else {
-                review.add_draft(
+                review.save_draft(
                     Comment {
                         path: section.path,
-                        line: composer.line as u32,
+                        line: line as u32,
                         side: side.into(),
                         start_line: start.map(|s| s.1 as u32),
                         start_side: start.map(|s| side_name(s.0).to_string()),
                         body: text,
                         in_diff,
                         wip: unfinished,
-                        kind: (unfinished && composer.kind == Kind::Note).then(|| "note".to_string()),
+                        kind: (unfinished && kind == Kind::Note).then(|| "note".to_string()),
                         ..Default::default()
                     },
                     cx,
+                    done,
                 );
             }
         });
+    }
+
+    /// The server's answer to a composer's save: the draft it continued goes, or (not saved) the box opens again with
+    /// what you wrote, unless you've opened another meanwhile.
+    fn saved(&mut self, ticket: usize, saved: bool, cx: &mut Context<Self>) {
+        let Some(at) = self.saving.iter().position(|s| s.0 == ticket) else { return };
+        let (_, composer) = self.saving.remove(at);
+        if saved {
+            if let Some(old) = &composer.editing {
+                self.review.update(cx, |r, cx| r.drop_draft(old, cx));
+            }
+        } else if self.composer.is_none() {
+            self.composer = Some(composer);
+            self.refocus = true;
+            cx.notify();
+        }
     }
 
     fn start_reply(&mut self, root: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1035,7 +1066,19 @@ impl CodePane {
         let text = input.read(cx).value().trim().to_string();
         if let (false, Some(section)) = (text.is_empty(), self.sections.get(&key)) {
             let path = section.path.clone();
-            self.review.update(cx, |r, cx| r.add_note(json!({ "body": text, "path": path }), cx));
+            // Not saved, its box opens again with what you wrote.
+            let me = cx.weak_entity();
+            self.review.update(cx, |r, cx| {
+                r.save_note(json!({ "body": text, "path": path }), cx, move |saved, cx| {
+                    me.update(cx, |this, cx| {
+                        if !saved && this.file_note.is_none() {
+                            this.file_note = Some((key, input));
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+            });
         }
     }
 
@@ -2105,6 +2148,11 @@ impl Render for CodePane {
             return self.done_page(cx);
         }
         self.keep_follows(window, cx);
+        if std::mem::take(&mut self.refocus) {
+            if let Some(composer) = &self.composer {
+                composer.input.update(cx, |state, cx| state.focus(window, cx));
+            }
+        }
         // Where the body is this frame: laid out before the headings in it, which then say where they are.
         let (drawn, me) = (self.drawn.clone(), cx.entity_id());
         let diff = div().relative().size_full().child(canvas(

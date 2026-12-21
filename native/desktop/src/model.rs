@@ -1240,11 +1240,23 @@ impl Review {
 
     /// Saves a draft comment (or, with `wip`, an unfinished one) for the review you'll submit.
     pub fn add_draft(&mut self, draft: Comment, cx: &mut Context<Self>) {
+        self.save_draft(draft, cx, |_, _| {});
+    }
+
+    /// As `add_draft`, and `done` hears whether it was saved: a box that wrote it opens again with it if it wasn't.
+    pub fn save_draft(&mut self, draft: Comment, cx: &mut Context<Self>, done: impl FnOnce(bool, &mut gpui_kit::App) + 'static) {
         let body = serde_json::to_value(&draft).unwrap_or_default();
-        self.write("Not saved", "comment", body, cx, |this, saved: Comment, cx| {
-            this.state.comments.push(saved);
-            cx.emit(Changed::Comments);
-            cx.notify();
+        self.write_or("comment", body, cx, move |this, sent: Result<Comment, String>, cx| match sent {
+            Ok(saved) => {
+                this.state.comments.push(saved);
+                cx.emit(Changed::Comments);
+                cx.notify();
+                done(true, cx);
+            }
+            Err(error) => {
+                cx.emit(Changed::Toast(format!("Not saved: {error}")));
+                done(false, cx);
+            }
         });
     }
 
@@ -1255,6 +1267,11 @@ impl Review {
             self.deleted = Some(json!({ "draft": body }));
             cx.emit(Changed::Deleted("Draft deleted"));
         }
+        self.drop_draft(draft, cx);
+    }
+
+    /// Deletes a draft that another has replaced (an unfinished one, finished): nothing to undo, it lives on in that.
+    pub fn drop_draft(&mut self, draft: &str, cx: &mut Context<Self>) {
         self.state.comments.retain(|c| c.id != draft);
         cx.emit(Changed::Comments);
         cx.notify();
@@ -1269,10 +1286,22 @@ impl Review {
 
     /// Adds a private note: on lines (path, line, side), on a file (path), or on the PR (neither).
     pub fn add_note(&mut self, note: Value, cx: &mut Context<Self>) {
-        self.write("Not saved", "notes", note, cx, |this, saved: PrivateNote, cx| {
-            this.state.notes.push(saved);
-            cx.emit(Changed::Comments);
-            cx.notify();
+        self.save_note(note, cx, |_, _| {});
+    }
+
+    /// As `add_note`, and `done` hears whether it was saved, as `save_draft`'s does.
+    pub fn save_note(&mut self, note: Value, cx: &mut Context<Self>, done: impl FnOnce(bool, &mut gpui_kit::App) + 'static) {
+        self.write_or("notes", note, cx, move |this, sent: Result<PrivateNote, String>, cx| match sent {
+            Ok(saved) => {
+                this.state.notes.push(saved);
+                cx.emit(Changed::Comments);
+                cx.notify();
+                done(true, cx);
+            }
+            Err(error) => {
+                cx.emit(Changed::Toast(format!("Not saved: {error}")));
+                done(false, cx);
+            }
         });
     }
 
