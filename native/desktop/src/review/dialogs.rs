@@ -41,10 +41,12 @@ pub struct Submit {
 impl Submit {
     pub fn open(review: Entity<Review>, window: &mut Window, cx: &mut App) {
         let pending = review.read(cx).graph.pending.as_ref().map(|p| p.body.clone()).unwrap_or_default();
+        // A local review has no PR to post to: the dialog is headed with that, as the web's.
+        let title = if review.read(cx).graph.pr.local() { "Nothing to post to" } else { "Submit review" };
         let summary = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10).placeholder("Summary (optional for Approve)").default_value(pending));
         let focus = summary.read(cx).focus_handle(cx);
         let view = cx.new(|cx| Self { _subscription: cx.observe(&review, |_, _, cx| cx.notify()), review, summary, posting: false, error: None, posted: None });
-        open("Submit review", 640., view, Some(focus), window, cx);
+        open(title, 640., view, Some(focus), window, cx);
     }
 
     fn post(&mut self, event: &'static str, cx: &mut Context<Self>) {
@@ -113,7 +115,7 @@ impl Render for Submit {
             return v_flex().gap_3().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Review posted ✓")).child({
                 let link = url.clone();
                 div().id("posted").text_sm().text_color(theme.blue).cursor_pointer().child(url.clone()).on_click(move |_, _, cx| crate::ui::open_url(&link, cx))
-            }).child(h_flex().justify_end().child(close())).into_any_element();
+            }).child(h_flex().justify_end().child(close().primary())).into_any_element();
         }
         let drafts: Vec<Comment> = review.ready_drafts().into_iter().cloned().collect();
         let unfinished = review.state.comments.len() - drafts.len();
@@ -122,12 +124,17 @@ impl Render for Submit {
         if pr.local() {
             return v_flex()
                 .gap_3()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Nothing to post to"))
                 .child(div().text_sm().child(format!(
                     "This is a local review of ⎇ {}, with no PR behind it, so your {} and notes stay here. Open a PR and review it with bobby <number> to post a review on GitHub.",
                     pr.branch.clone().unwrap_or_default(),
-                    plural(drafts.len(), "draft")
+                    if drafts.is_empty() { "drafts".to_string() } else { plural(drafts.len(), "draft") }
                 )))
+                // What stays: each draft where it is, and how it starts.
+                .when(!drafts.is_empty(), |d| {
+                    d.child(v_flex().text_sm().text_color(muted).children(drafts.iter().map(|c| {
+                        h_flex().gap_1().child("·").child(div().font_family(theme.mono_font_family.clone()).text_xs().child(format!("{}:{}", c.path, c.line))).child(c.body.chars().take(70).collect::<String>())
+                    })))
+                })
                 .child(h_flex().justify_end().child(close()))
                 .into_any_element();
         }
@@ -150,44 +157,68 @@ impl Render for Submit {
             if inline { None } else if files.contains(c.path.as_str()) { Some("goes on its file") } else { Some("goes in summary") }
         };
         let mut what = if drafts.is_empty() { "No draft comments.".to_string() } else { format!("{} will be posted together.", plural(drafts.len(), "draft comment")) };
-        if let Some(pending) = &review.graph.pending {
-            what = format!("You started this review on GitHub{}: it's submitted with this. {what}", if pending.comments > 0 { format!(", with {}", plural(pending.comments as usize, "comment")) } else { String::new() });
-        }
+        // Your review on GitHub that isn't submitted yet: its comments go with this one, its summary is the start.
+        let pending = review.graph.pending.as_ref().map(|pending| {
+            let theirs = match review.graph.discussion.iter().filter(|c| c.pending).count() {
+                0 => pending.comments as usize,
+                n => n,
+            };
+            format!(
+                "You started this review on GitHub{}: {} submitted with it{}.",
+                if theirs > 0 { format!(", with {}", plural(theirs, "comment")) } else { String::new() },
+                if theirs > 0 { "they're" } else { "it's" },
+                if pending.body.is_empty() { "" } else { ", and its summary is below" }
+            )
+        });
         if notes > 0 {
             what.push_str(&format!(" Your {} {} here and {} posted.", plural(notes, "private note"), if notes == 1 { "stays" } else { "stay" }, if notes == 1 { "isn't" } else { "aren't" }));
         }
         if unfinished > 0 {
-            what.push_str(&format!(" {} {} behind until you finish {}.", plural(unfinished, "unfinished draft"), if unfinished == 1 { "stays" } else { "stay" }, if unfinished == 1 { "it" } else { "them" }));
+            let them = if unfinished == 1 { "it" } else { "them" };
+            what.push_str(&format!(" {} {} behind: finish {them} with Continue to include {them}.", plural(unfinished, "unfinished draft"), if unfinished == 1 { "stays" } else { "stay" }));
         }
         let posting = self.posting;
         v_flex()
             .gap_3()
+            .children(pending.map(|p| div().text_sm().child(p)))
             .child(div().text_sm().child(what))
             .child(Textarea::new(&self.summary))
             .child(v_flex().id("drafts").max_h(px(260.)).overflow_y_scrollbar().children(drafts.into_iter().map(|c| {
                 let (model, id) = (self.review.clone(), c.id.clone());
                 let tag = goes(&c);
+                // Each draft in full: where it is, all it says, and where it lands if not on its line.
                 h_flex()
                     .gap_2()
+                    .items_start()
                     .py_1p5()
                     .border_t_1()
                     .border_color(border)
                     .text_sm()
-                    .child(div().flex_none().max_w(px(220.)).truncate().font_family(theme.mono_font_family.clone()).text_xs().text_color(muted).child(format!("{}:{}", c.path.rsplit('/').next().unwrap_or(&c.path), c.line)))
-                    .child(div().flex_1().min_w_0().truncate().child(c.body.lines().next().unwrap_or("").to_string()))
-                    .children(tag.map(|t| div().flex_none().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).child(t)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().font_family(theme.mono_font_family.clone()).text_xs().text_color(muted).child(format!("{}:{}", c.path, c.line)))
+                            .child(div().whitespace_normal().child(c.body.clone())),
+                    )
+                    .children(tag.map(|t| {
+                        let chip = div().id(SharedString::from(format!("goes:{}", c.id))).flex_none().px_1p5().rounded_full().border_1().border_color(border).text_xs().text_color(muted).italic().child(t);
+                        if t == "goes on its file" { chip.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Its lines aren't in the diff, so it's a comment on the whole file, saying which lines").build(window, cx)) } else { chip }
+                    }))
                     .child(Button::new(SharedString::from(format!("del:{}", c.id))).xsmall().ghost().icon(IconName::Delete).tooltip("Delete this draft").on_click(move |_, _, cx| model.update(cx, |r, cx| r.delete_draft(&id, cx))))
             })))
-            .children(self.error.clone().map(|e| div().text_sm().text_color(danger).child(e)))
             .child(
+                // In the web's order: Comment first, Cancel apart at the end.
                 h_flex()
                     .gap_2()
-                    .justify_end()
-                    .child(Button::new("cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("changes").label("Request changes").disabled(posting).on_click(cx.listener(|this, _, _, cx| this.post("REQUEST_CHANGES", cx))))
+                    .child(Button::new("comment").primary().label(if posting { "Posting…" } else { "Comment" }).disabled(posting).on_click(cx.listener(|this, _, _, cx| this.post("COMMENT", cx))))
                     .child(Button::new("approve").label("Approve").disabled(posting).on_click(cx.listener(|this, _, _, cx| this.post("APPROVE", cx))))
-                    .child(Button::new("comment").primary().label(if posting { "Posting…" } else { "Comment" }).disabled(posting).on_click(cx.listener(|this, _, _, cx| this.post("COMMENT", cx)))),
+                    .child(Button::new("changes").label("Request changes").disabled(posting).on_click(cx.listener(|this, _, _, cx| this.post("REQUEST_CHANGES", cx))))
+                    .child(div().flex_1())
+                    .child(Button::new("cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx))),
             )
+            .children(self.error.clone().map(|e| div().text_sm().text_color(danger).child(e)))
             .into_any_element()
     }
 }
