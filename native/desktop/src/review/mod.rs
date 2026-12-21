@@ -166,7 +166,7 @@ impl ReviewView {
                     Changed::Release => this.tell_release(cx),
                     Changed::ClaudeReady => {
                         let key = keys::ACTIONS.iter().find(|a| a.id == "switchTree").and_then(|a| keys::keys_of(&review.read(cx).settings, a).into_iter().next()).map(|k| keys::key_name(&k)).unwrap_or_else(|| "R".into());
-                        this.say_lines(String::new(), vec![Line::plain(format!("Claude's tree is ready. {key} switches; you keep your place."))], 0, cx);
+                        this.say_lines(String::new(), vec![Line::keyed("Claude's tree is ready. {key} switches; you keep your place.", key)], 0, cx);
                     }
                     Changed::Update => this.tell_update(cx),
                     Changed::Deleted(what) => {
@@ -1934,7 +1934,14 @@ impl Render for ReviewView {
                         cx.notify();
                     })))
                     .when(!title.is_empty(), |toast| toast.child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
-                    .children(lines.into_iter().map(|line| div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone()).child(line.text)))
+                    .children(lines.into_iter().map(|line| {
+                        let text = div().text_color(if line.muted { l.muted } else { l.text }).font_family(l.prose.clone());
+                        match line.key {
+                            // Word by word, so it wraps as text does, with the key among the words.
+                            Some(key) => text.flex().flex_wrap().items_center().gap_x(px(4.)).children(line.text.split(' ').map(|word| if word == "{key}" { kbd(key.clone(), &l).into_any_element() } else { div().child(word.to_string()).into_any_element() })),
+                            None => text.child(line.text),
+                        }
+                    }))
                     .children(act.map(|(label, act)| match act {
                         ToastAct::Open(url) => div().id("toast-link").text_color(l.signal).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(&url)).into_any_element(),
                         ToastAct::FlagOn => h_flex()
@@ -1985,6 +1992,8 @@ impl Render for ReviewView {
 struct Line {
     text: String,
     muted: bool,
+    /// A key named in the text, where it says `{key}`: drawn as a key, as the web's `<kbd>`.
+    key: Option<String>,
 }
 
 /// One callout: the part of the page it points at (a place among `SPOTS`), what it says, what its button says if
@@ -2024,10 +2033,14 @@ fn spot(ix: usize) -> impl IntoElement {
 
 impl Line {
     fn muted(text: String) -> Self {
-        Self { text, muted: true }
+        Self { text, muted: true, key: None }
     }
     fn plain(text: String) -> Self {
-        Self { text, muted: false }
+        Self { text, muted: false, key: None }
+    }
+    /// Plain text with a key in it where it says `{key}`.
+    fn keyed(text: &str, key: String) -> Self {
+        Self { text: text.into(), muted: false, key: Some(key) }
     }
 }
 
