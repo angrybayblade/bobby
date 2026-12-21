@@ -1300,7 +1300,7 @@ impl ReviewView {
                     .child(x.name.clone()),
             );
         }
-        let when = format!("Drawn by Claude {}{}. Click to draw it again", map.at.get(..16).unwrap_or(&map.at).replace('T', " "), map.cost.map(|c| format!(", ${c:.2}")).unwrap_or_default());
+        let when = format!("Drawn by Claude {}{}. Click to draw it again", crate::api::local_time(&map.at), map.cost.map(|c| format!(", ${c:.2}")).unwrap_or_default());
         bar.child(div().flex_1())
             .when(!split, |bar| {
                 bar.child(
