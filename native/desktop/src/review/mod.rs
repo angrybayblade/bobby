@@ -272,8 +272,10 @@ impl ReviewView {
                 _ => dialogs::open_help(review.clone(), window, cx),
             });
         }
-        // GitHub's CLI, then Claude Code, offered a moment in if either isn't set up.
-        crate::claude::offer_setup(review.read(cx).client.clone(), window, cx);
+        // GitHub's CLI, then Claude Code, offered a moment in if either isn't set up: after the tour, if it's on.
+        let me = cx.weak_entity();
+        let touring = Box::new(move |_: &mut Window, cx: &mut App| me.upgrade().is_some_and(|view| view.read(cx).callout.is_some()));
+        crate::claude::offer_setup(review.read(cx).client.clone(), std::time::Duration::from_millis(1500), touring, None, window, cx);
         // Once a minute, while the window is the one you're in: time for a break? Too long on one page?
         cx.spawn_in(window, async move |this, cx| loop {
             // $BOBBY_MINUTE_MS shortens the minute, for checking these without the wait.

@@ -42,10 +42,13 @@ pub struct HomeView {
     gh: Option<serde_json::Value>,
     /// How Claude Code stands, for the header's way to set it up.
     claude: Option<serde_json::Value>,
-    /// The first launch's welcome is over: you've started reviewing.
-    welcomed: bool,
-    /// The welcome page's steps you've skipped: GitHub, Claude Code. And why saving it failed, if it did.
-    skipped: (bool, bool),
+    /// The first launch's welcome: whether it's showing, decided once the tools' states are in (and false once you've
+    /// started reviewing); how each step ended, GitHub's then Claude Code's (`Some(tag)` set up, its tag saying as whom;
+    /// `None` skipped); the setup drawn into the open step; and why saving that it's done failed, if it did.
+    welcoming: Option<bool>,
+    settled: [Option<Option<String>>; 2],
+    gh_step: Option<Entity<crate::gh::GhSetup>>,
+    claude_step: Option<Entity<crate::claude::ClaudeSetup>>,
     welcome_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -78,27 +81,23 @@ impl HomeView {
             focus_handle: cx.focus_handle(),
             gh: None,
             claude: None,
-            welcomed: false,
-            skipped: (false, false),
+            welcoming: None,
+            settled: [None, None],
+            gh_step: None,
+            claude_step: None,
             welcome_error: None,
             _subscriptions: vec![subscription],
         };
         view.load(cx);
         view.load_lists("stale", cx);
-        // Is GitHub's CLI there, and signed in? If not, and you haven't said not to ask, offer to set it up.
+        // How GitHub's CLI and Claude Code stand: for the welcome page, the header's buttons, and offering their setup
+        // (once the welcome is decided, in `render`).
         let client = view.client.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let asked = client.clone();
             let Ok(status) = cx.background_spawn(async move { asked.global("gh", None) }).await else { return };
-            // Then Claude Code, on the same terms, unless GitHub's setup is being offered first.
             let claude = cx.background_spawn(async move { client.global("claude", None) }).await.ok();
-            this.update_in(cx, |this, window, cx| {
-                let shot = std::env::args().any(|a| a == "--shot");
-                if status["ask"].as_bool().unwrap_or(false) && !shot {
-                    crate::gh::GhSetup::open_then(this.client.clone(), status.clone(), this.when_gh_ready(cx), window, cx);
-                } else if let Some(claude) = claude.clone().filter(|c| c["ask"].as_bool().unwrap_or(false) && !shot) {
-                    crate::claude::ClaudeSetup::open(this.client.clone(), claude, window, cx);
-                }
+            this.update(cx, |this, cx| {
                 this.gh = Some(status);
                 this.claude = claude;
                 cx.notify();
@@ -385,77 +384,150 @@ fn tag(text: &'static str, cx: &App) -> Div {
 }
 
 impl HomeView {
-    /// The first launch: nothing set up yet, and you haven't said to skip it.
-    fn needs_welcome(&self) -> bool {
-        if self.welcomed {
-            return false;
-        }
+    /// The first launch: until you've been through it, while either tool is neither set up nor declined for good
+    /// (src/onboarding.ts). `None` until the settings and the tools' states are in.
+    fn needs_welcome(&self) -> Option<bool> {
         if std::env::var_os("BOBBY_SHOT_WELCOME").is_some() {
-            return true;
+            return Some(true);
         }
-        let (Some(home), Some(gh)) = (&self.home, &self.gh) else { return false };
-        // Until you've been through it: while either tool is neither set up nor declined for good.
+        let (Some(home), Some(gh)) = (&self.home, &self.gh) else { return None };
         let never = |key: &str| home.settings.get(key).and_then(|v| v.as_str()) == Some("never");
         let unsettled = (!crate::gh::ready(gh) && !never("gh")) || (self.claude.as_ref().is_some_and(|claude| !crate::claude::ready(claude)) && !never("claude"));
-        home.settings.get("onboarded").is_none_or(|v| v.is_null()) && unsettled
+        Some(home.settings.get("onboarded").is_none_or(|v| v.is_null()) && unsettled)
     }
 
-    /// Welcome to Bobby: the two things to set up, once.
+    /// Decides, once, whether the welcome shows: if it does, its first step opens; if not, each tool's setup is offered
+    /// if it isn't set up and you haven't said not to ask, GitHub's first.
+    fn decide_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcoming.is_some() {
+            return;
+        }
+        let Some(welcome) = self.needs_welcome() else { return };
+        self.welcoming = Some(welcome);
+        if welcome {
+            self.open_step(0, window, cx);
+        } else {
+            crate::claude::offer_setup(self.client.clone(), Duration::ZERO, Box::new(|_, _| false), self.when_gh_ready(cx), window, cx);
+        }
+    }
+
+    /// Opens a welcome step: its setup drawn into it, which says when it's set up or skipped. GitHub's settling opens
+    /// Claude Code's (public/app/welcome.js).
+    fn open_step(&mut self, k: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::gh::Setup;
+        if k == 0 {
+            let view = crate::gh::GhSetup::inline(self.client.clone(), cx);
+            self._subscriptions.push(cx.subscribe_in(&view, window, |this: &mut Self, _, event: &Setup, window, cx| {
+                let tag = match event {
+                    Setup::Ready(status) => Some(status["login"].as_str().map_or("Signed in".to_string(), |login| format!("Signed in as {login}"))),
+                    Setup::Skipped => None,
+                };
+                if this.settle(0, tag.clone(), window, cx) && tag.is_some() {
+                    this.gh_ready(cx);
+                }
+            }));
+            self.gh_step = Some(view);
+        } else {
+            let view = crate::claude::ClaudeSetup::inline(self.client.clone(), window, cx);
+            self._subscriptions.push(cx.subscribe_in(&view, window, |this: &mut Self, _, event: &Setup, window, cx| {
+                let tag = match event {
+                    Setup::Ready(status) => {
+                        this.claude = Some(status.clone());
+                        Some(status["email"].as_str().map_or("Signed in".to_string(), |email| format!("Signed in as {email}")))
+                    }
+                    Setup::Skipped => None,
+                };
+                this.settle(1, tag, window, cx);
+            }));
+            self.claude_step = Some(view);
+        }
+        cx.notify();
+    }
+
+    /// A step ends, set up (`tag`) or skipped, once: GitHub's opens Claude Code's. Says whether it ended now.
+    fn settle(&mut self, k: usize, tag: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.settled[k].is_some() {
+            return false;
+        }
+        self.settled[k] = Some(tag);
+        if k == 0 {
+            self.open_step(1, window, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Welcome to Bobby: the two things to set up, once, a step each, the open one with its setup drawn in it
+    /// (public/welcome.html). Start reviewing waits until both are set up or skipped.
     fn welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let l = crate::ui::look(cx);
-        let gh = self.gh.clone().unwrap_or_default();
-        let ready = crate::gh::ready(&gh);
-        let step = |n: &'static str, done: bool, skipped: bool, title: &'static str, about: &'static str, tag: String| {
-            h_flex()
-                .gap_3()
-                .p_3()
-                .rounded_md()
+        let step = |k: usize, title: &'static str, about: &'static str, body: Option<AnyView>| {
+            let (settled, on) = (self.settled[k].clone(), self.settled[k].is_none() && body.is_some());
+            let (badge, badge_text, badge_line, badge_fill) = match &settled {
+                Some(Some(_)) => ("✓".to_string(), l.ok, l.ok, None),
+                Some(None) => ("–".to_string(), l.faint, l.line, None),
+                None if on => ((k + 1).to_string(), l.signal_ink, l.signal, Some(l.signal)),
+                None => ((k + 1).to_string(), l.muted, l.line, None),
+            };
+            let tag = match settled {
+                Some(Some(tag)) => tag,
+                Some(None) => "Skipped".to_string(),
+                None => String::new(),
+            };
+            v_flex()
+                .rounded(px(4.))
                 .border_1()
-                .border_color(l.line)
-                .child(div().flex_none().size(px(24.)).rounded_full().border_1().border_color(if done { l.ok } else { l.line }).flex().items_center().justify_center().text_xs().text_color(if done { l.ok } else { l.muted }).child(if done { "✓" } else if skipped { "–" } else { n }))
-                .child(v_flex().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_sm().text_color(l.muted).child(about)))
-                .child(div().flex_none().text_xs().text_color(l.muted).child(if skipped && !done { "Skipped".to_string() } else { tag }))
+                .border_color(if on { l.muted } else { l.line })
+                .bg(cx.theme().secondary)
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .px(px(18.))
+                        .py(px(14.))
+                        .child(div().flex_none().size(px(24.)).rounded_full().border_1().border_color(badge_line).when_some(badge_fill, |d, fill| d.bg(fill)).flex().items_center().justify_center().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(badge_text).child(badge))
+                        .child(v_flex().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_sm().text_color(l.muted).child(about)))
+                        .child(div().flex_none().text_xs().text_color(l.faint).child(tag)),
+                )
+                .when(on, |card| card.child(div().pl(px(54.)).pr(px(18.)).pb(px(18.)).children(body)))
         };
-        let status = gh.clone();
-        let claude = self.claude.clone().unwrap_or_default();
-        let claude_ready = crate::claude::ready(&claude);
-        let settled = (ready || self.skipped.0) && (claude_ready || self.skipped.1);
+        let settled = self.settled.iter().all(Option::is_some);
         v_flex()
+            .id("welcome")
             .size_full()
+            .overflow_y_scroll()
             .items_center()
-            .pt_20()
             .child(
                 v_flex()
                     .w(px(640.))
-                    .gap_4()
-                    .child(h_flex().gap_2().child(img(format!("{}/bobby.svg", self.client.base())).size(px(22.))).child(div().font_weight(FontWeight::BOLD).child("bobby")))
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Welcome to Bobby"))
-                    .child(div().text_color(l.muted).child("Two things to set up, once. Bobby installs each for you, with no sudo, and you sign in with your own accounts."))
-                    .child(step("1", ready, self.skipped.0, "GitHub", "Reads PRs and posts your reviews, through GitHub's CLI, gh", if ready { format!("Signed in as {}", gh["login"].as_str().unwrap_or("you")) } else { String::new() }).when(!ready && !self.skipped.0, |row| {
-                        row.child(Button::new("gh").small().primary().label("Set up").on_click(cx.listener(move |this, _, window, cx| crate::gh::GhSetup::open_then(this.client.clone(), status.clone(), this.when_gh_ready(cx), window, cx)))).child(Button::new("gh-skip").small().ghost().label("Skip").tooltip("Skip: review local branches only").on_click(cx.listener(|this, _, _, cx| {
-                            this.skipped.0 = true;
-                            cx.notify();
-                        })))
-                    }))
-                    .child({
-                        let tag = if claude_ready { claude["email"].as_str().map(|e| format!("Signed in as {e}")).unwrap_or_else(|| "Signed in".into()) } else { String::new() };
-                        step("2", claude_ready, self.skipped.1, "Claude Code", "Organises each PR into a few core changes, and answers your questions", tag).when(!claude_ready && !self.skipped.1, |row| {
-                            row.child(Button::new("claude").small().primary().label("Set up").on_click(cx.listener(|this, _, window, cx| crate::claude::offer(this.client.clone(), true, window, cx)))).child(Button::new("claude-skip").small().ghost().label("Skip for now").on_click(cx.listener(|this, _, _, cx| {
-                                this.skipped.1 = true;
-                                cx.notify();
-                            })))
-                        })
-                    })
+                    .pt(px(56.))
+                    .pb(px(80.))
+                    .child(h_flex().gap_3().child(img(format!("{}/bobby.svg", self.client.base())).size(px(26.))).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).child("bobby")))
+                    .child(div().mt(px(28.)).mb(px(8.)).text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Welcome to Bobby"))
+                    .child(div().mb(px(28.)).text_color(l.muted).child("Two things to set up, once. Bobby installs each for you, with no sudo, and you sign in with your own accounts."))
+                    .child(
+                        v_flex()
+                            .gap(px(10.))
+                            .child(step(0, "GitHub", "Reads PRs and posts your reviews, through GitHub's CLI, gh", self.gh_step.clone().map(AnyView::from)))
+                            .child(step(1, "Claude Code", "Organises each PR into a few core changes, and answers your questions", self.claude_step.clone().map(AnyView::from))),
+                    )
                     .child(
                         h_flex()
-                            .gap_3()
-                            .child(gpui_kit::component::Disableable::disabled(Button::new("start").primary().label("Start reviewing"), !settled).on_click(cx.listener(|this, _, _, cx| {
+                            .mt(px(24.))
+                            .gap(px(14.))
+                            .child(gpui_kit::component::Disableable::disabled(Button::new("start").primary().label("Start reviewing"), !settled).on_click(cx.listener(|this, _, window, cx| {
                                 let client = this.client.clone();
-                                cx.spawn(async move |this, cx| {
+                                cx.spawn_in(window, async move |this, cx| {
                                     let saved = cx.background_spawn(async move { client.global("onboarding/done", Some(json!({}))) }).await;
-                                    this.update(cx, |this, cx| {
+                                    this.update_in(cx, |this, window, cx| {
                                         match saved {
-                                            Ok(_) => this.welcomed = true,
+                                            // On to the home page, as if it had just opened: read again, and each
+                                            // setup offered on its usual terms (skipped is "don't ask again").
+                                            Ok(_) => {
+                                                this.welcoming = Some(false);
+                                                this.load(cx);
+                                                this.load_lists("", cx);
+                                                crate::claude::offer_setup(this.client.clone(), Duration::ZERO, Box::new(|_, _| false), this.when_gh_ready(cx), window, cx);
+                                            }
                                             Err(error) => this.welcome_error = Some(format!("Couldn't save that setup is done ({error}): is Bobby still running?")),
                                         }
                                         cx.notify();
@@ -464,17 +536,18 @@ impl HomeView {
                                 })
                                 .detach();
                             })))
-                            .when(settled, |row| row.child(div().text_sm().text_color(l.muted).child("Set either up later from Settings, or the command palette (⌘K)."))),
+                            .when(settled, |row| row.child(div().text_size(px(12.5)).text_color(l.faint).child("Set either up later from Settings, or the command palette (⌘K)."))),
                     )
-                    .children(self.welcome_error.clone().map(|error| div().text_sm().text_color(l.risk).child(error))),
+                    .children(self.welcome_error.clone().map(|error| div().mt_3().text_sm().text_color(l.risk).child(error))),
             )
             .into_any_element()
     }
 }
 
 impl Render for HomeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.needs_welcome() {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.decide_welcome(window, cx);
+        if self.welcoming == Some(true) {
             return self.welcome(cx);
         }
         let theme = cx.theme();
