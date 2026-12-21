@@ -204,3 +204,15 @@ pub fn dragged(event: &ClickEvent) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Motion: on and off are yours; system asks the OS each time, so a change to Reduce motion is followed.
+    #[test]
+    fn motion_follows_the_setting_then_the_system() {
+        assert!(super::moves("on"));
+        assert!(!super::moves("off"));
+        assert_eq!(super::moves("system"), !super::reduce_motion());
+        assert_eq!(super::moves(""), !super::reduce_motion());
+    }
+}
