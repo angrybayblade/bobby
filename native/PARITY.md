@@ -20,7 +20,7 @@ something this list missed; a line is never reworded to pass.
 - [x] `/` focuses the search; `o` opens on GitHub
 - [x] Row menu (open, open on GitHub, copy links)
 - [x] Tags: approved, open, draft
-- [~] Lists refresh every 3 minutes, and recents on window focus
+- [x] Lists refresh every 3 minutes, and recents on window focus
 - [x] gh setup offer and dialog (install, sign in)
 - [x] SSH retry card when HTTPS clone fails
 - [x] Build screen with steps, elapsed, back home and try again
@@ -266,14 +266,14 @@ something this list missed; a line is never reworded to pass.
 - [x] Theme: system, dark, light
 - [x] Palettes warm and silverpoint; fonts; text size; word spacing; motion
 - [x] Onboarding / welcome
-- [~] Welcome: shown until both tools are settled or skipped; steps inline, each skippable; Start reviewing waits for both
-- [~] Motion follows the system's reduce-motion; the theme follows the system as it changes
+- [x] Welcome: shown until both tools are settled or skipped; steps inline, each skippable; Start reviewing waits for both
+- [x] Motion follows the system's reduce-motion; the theme follows the system as it changes
 - [x] Settings' options in the web's order
 - [x] Stack: a link to another repo says a stack lives in one repo; a failed retarget offers Try again
 
 ## Claude (§9)
 - [x] Claude Code setup dialog: install, sign in with a link and a pasted code, ready
-- [~] Setup offered on the home page and a moment into a review when Claude isn't set up; the home header's button
+- [x] Setup offered on the home page and a moment into a review when Claude isn't set up; the home header's button
 - [x] Settings' GitHub CLI… and Claude Code…; the palette's Set up GitHub CLI and Set up Claude Code
 - [x] The welcome page's Claude Code step
 - [x] Claude is organising pill; Smarter tree ready pill; R and the palette switch to it on the same code
@@ -285,7 +285,7 @@ something this list missed; a line is never reworded to pass.
 - [~] The notice's Show answer goes to its thread
 - [x] Claude's references open a window: the code, the PR's changes marked, Show in diff, GitHub
 - [x] Review with Claude dialog: focus, ideas, your tools (Off / Read / All); its progress, step by step
-- [~] Stopping a review; resetting or refreshing the tools
+- [x] Stopping a review; resetting or refreshing the tools
 - [x] The top bar's ✦: at rest, Reviewing…, N findings; Q
 - [x] Findings walk: summary, severity, location, excerpt, add, dismiss, skip, keys; o shows it in Diff
 - [x] The walk's Edit first, Bring it back and done screen
@@ -300,6 +300,6 @@ something this list missed; a line is never reworded to pass.
 - [x] Map: opening the view reads the map again and starts at layer 1, after, fitted
 - [~] Map: a pan that ends on a part does not open it; parts the slider has faded out are not clickable
 - [~] Map: the drawing card's clock ticks each second
-- [~] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
+- [x] In a review, Claude's setup is offered once GitHub's closes; a setup under way can't be dismissed
 - [~] The answered notice holds off only when the thread is open and in sight, and counts its time while the app is in front
 
