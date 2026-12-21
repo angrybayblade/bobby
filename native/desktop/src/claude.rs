@@ -22,6 +22,8 @@ pub struct ClaudeSetup {
     /// whether it was set up when last drawn.
     inline: bool,
     was_ready: bool,
+    /// The code box has had the focus since the sign-in link came: it's ready to paste into, as on the web.
+    focused: bool,
     _subscription: Subscription,
 }
 
@@ -100,7 +102,7 @@ impl ClaudeSetup {
                 this.send_code(cx);
             }
         });
-        let mut view = Self { client, status, busy: false, code, polls: 0, inline, was_ready: false, _subscription };
+        let mut view = Self { client, status, busy: false, code, polls: 0, inline, was_ready: false, focused: false, _subscription };
         view.poll(cx);
         view
     }
@@ -202,7 +204,7 @@ impl ClaudeSetup {
 }
 
 impl Render for ClaudeSetup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(cx);
         let s = &self.status;
         let text = |key: &str| s[key].as_str().unwrap_or("").to_string();
@@ -245,6 +247,9 @@ impl Render for ClaudeSetup {
             }
             said
         };
+        if text("url").is_empty() {
+            self.focused = false;
+        }
         let mut body = v_flex().gap_3();
         // Nothing to say until the server has said how it stands.
         body = if s["asking"].as_bool().unwrap_or(false) {
@@ -265,6 +270,9 @@ impl Render for ClaudeSetup {
                 .child(div().p_2().rounded_md().bg(l.raised).font_family(l.mono.clone()).text_xs().child(text("install")))
                 .child(h_flex().gap_2().child(Button::new("install").primary().label("Install Claude Code").on_click(cx.listener(|this, _, _, cx| this.act("claude/install", json!({}), cx)))).child(later(cx)))
         } else if !signed_in && !text("url").is_empty() && step != "idle" {
+            if !std::mem::replace(&mut self.focused, true) {
+                self.code.update(cx, |state, cx| state.focus(window, cx));
+            }
             let (url, verifying) = (text("url"), step == "verifying");
             body.child(title("Sign in to Claude"))
                 .child(para("Open the sign-in page, sign in with your Claude account, and authorize Claude Code. It then shows a code: paste it here.".into()))
