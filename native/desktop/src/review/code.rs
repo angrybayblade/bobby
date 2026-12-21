@@ -7,7 +7,7 @@ use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffG
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Selectable as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _};
 use serde_json::json;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -127,7 +127,7 @@ enum Card {
     /// What the stack's other PRs do with this code: a heading, its lines, and the PRs to open.
     Stack(String, Vec<String>, Vec<u64>),
     /// `edit`: the comment of yours being edited, and its text; `confirm`: the one a second click deletes.
-    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, edit_error: Option<String>, confirm: Option<String>, full: std::collections::HashSet<String> },
+    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<(Entity<TextareaState>, bool)>, edit: Option<(String, Entity<TextareaState>)>, edit_error: Option<String>, edit_saving: bool, confirm: Option<String>, full: std::collections::HashSet<String> },
     /// A draft or a note, and whether it's open: folded, it's a line with its first words.
     Draft(Comment, bool),
     Note(PrivateNote, bool),
@@ -212,6 +212,8 @@ pub struct CodePane {
     tickets: usize,
     /// A composer opened again after a failed save: its box takes the keys at the next draw.
     refocus: bool,
+    /// The edit of your posted comment is being saved: its button says so.
+    edit_saving: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -405,13 +407,17 @@ impl CodePane {
     /// Saves an edit to a comment of yours on GitHub. The box closes once it's saved; a failed save keeps it open
     /// with what went wrong, and an empty one does nothing, as on the web.
     fn save_edit(&mut self, review: &Entity<Review>, id: String, body: String, cx: &mut Context<Self>) {
-        if body.is_empty() {
+        if body.is_empty() || self.edit_saving {
             return;
         }
+        self.edit_saving = true;
+        cx.notify();
         let me = cx.entity().downgrade();
         review.update(cx, |r, cx| {
             r.edit_posted("review", &id.clone(), body, cx, move |failed, cx| {
                 me.update(cx, |this, cx| {
+                    this.edit_saving = false;
+                    cx.notify();
                     if this.editing.as_ref().is_some_and(|e| e.0 == id) {
                         match failed {
                             None => {
@@ -490,7 +496,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), saving: Vec::new(), tickets: 0, refocus: false, _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), saving: Vec::new(), tickets: 0, refocus: false, edit_saving: false, _subscriptions: vec![subscription, selection, pointed] };
         pane.window(cx);
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
@@ -1169,8 +1175,8 @@ impl CodePane {
                 continue;
             }
             let open = self.folds.get(&root.id).copied().unwrap_or(!self.quiet && !thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
-            let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
-            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), edit_error: self.edit_error.clone(), confirm: self.confirm.clone(), full: self.full.clone() };
+            let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| (r.input.clone(), r.sending));
+            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), edit_error: self.edit_error.clone(), edit_saving: self.edit_saving, confirm: self.confirm.clone(), full: self.full.clone() };
             if root.file {
                 let key = first_of(&root.path);
                 add(format!("t:{}", root.id), None, key, card);
@@ -1496,7 +1502,7 @@ impl CodePane {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, edit_error: Option<String>, confirm: Option<String>, full: &std::collections::HashSet<String>, cx: &App) -> AnyElement {
+    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<(Entity<TextareaState>, bool)>, edit: Option<(String, Entity<TextareaState>)>, edit_error: Option<String>, edit_saving: bool, confirm: Option<String>, full: &std::collections::HashSet<String>, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.muted);
         let model = review.read(cx);
@@ -1658,7 +1664,7 @@ impl CodePane {
                                         })
                                         .ok();
                                 }))
-                                .child(Button::new("edit-save").xsmall().primary().label("Save").on_click(move |_, _, cx| {
+                                .child(Button::new("edit-save").xsmall().primary().label(if edit_saving { "Saving…" } else { "Save" }).disabled(edit_saving).on_click(move |_, _, cx| {
                                     let body = input.read(cx).value().trim().to_string();
                                     save_pane.update(cx, |this, cx| this.save_edit(&save_review, id.clone(), body, cx)).ok();
                                 })),
@@ -1718,24 +1724,29 @@ impl CodePane {
         if !root.pending {
             let mut footer = h_flex().gap_2().px_3().py_2().border_t_1().border_color(border).bg(panel).rounded_b_md();
             match reply {
-                Some(input) => {
+                Some((input, posting)) => {
                     let (send, cancel) = (pane.clone(), pane.clone());
                     footer = footer.items_end().on_key_down({
-                            let pane = cancel.clone();
-                            move |event, _, cx| {
+                            let (pane, input) = (cancel.clone(), input.clone());
+                            // Esc closes an empty box; one with something in it keeps it, and lets go of the keys.
+                            move |event, window, cx| {
                                 if event.keystroke.key == "escape" {
                                     cx.stop_propagation();
-                                    pane.update(cx, |this, cx| {
-                                        this.reply = None;
-                                        cx.notify();
-                                    })
-                                    .ok();
+                                    if input.read(cx).value().trim().is_empty() {
+                                        pane.update(cx, |this, cx| {
+                                            this.reply = None;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    } else {
+                                        window.blur(cx);
+                                    }
                                 }
                             }
                         }).child(div().flex_1().child(Textarea::new(&input))).child(
                         v_flex()
                             .gap_1()
-                            .child(Button::new("reply-send").small().primary().label("Reply").on_click(move |_, _, cx| {
+                            .child(Button::new("reply-send").small().primary().label(if posting { "Posting…" } else { "Reply" }).disabled(posting).on_click(move |_, _, cx| {
                                 send.update(cx, |this, cx| this.send_reply(cx)).ok();
                             }))
                             .child(Button::new("reply-cancel").small().ghost().label("Cancel").on_click(move |_, _, cx| {
@@ -1821,7 +1832,7 @@ impl CodePane {
                     .into_any_element()
             }
             Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(crate::ui::look(cx).prose).child(why.clone()).into_any_element(),
-            Card::Thread { comments, open, reply, edit, edit_error, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), edit_error.clone(), confirm.clone(), full, cx),
+            Card::Thread { comments, open, reply, edit, edit_error, edit_saving, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), edit_error.clone(), *edit_saving, confirm.clone(), full, cx),
             Card::Draft(draft, open) => {
                 let (review, draft_id) = (review.clone(), draft.id.clone());
                 let linked = review.clone();
