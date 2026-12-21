@@ -7,7 +7,7 @@ use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffG
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Selectable as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _};
 use serde_json::json;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -127,7 +127,7 @@ enum Card {
     /// What the stack's other PRs do with this code: a heading, its lines, and the PRs to open.
     Stack(String, Vec<String>, Vec<u64>),
     /// `edit`: the comment of yours being edited, and its text; `confirm`: the one a second click deletes.
-    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, edit_error: Option<String>, confirm: Option<String>, full: std::collections::HashSet<String> },
+    Thread { comments: Vec<GDiscussion>, open: bool, reply: Option<(Entity<TextareaState>, bool)>, edit: Option<(String, Entity<TextareaState>)>, edit_error: Option<String>, edit_saving: bool, confirm: Option<String>, full: std::collections::HashSet<String> },
     /// A draft or a note, and whether it's open: folded, it's a line with its first words.
     Draft(Comment, bool),
     Note(PrivateNote, bool),
@@ -204,6 +204,16 @@ pub struct CodePane {
     /// Where the viewer was scrolled to when each page was last the one being read, as rows past the page's own
     /// heading: a page you come back to opens there, wherever the rows above it have gone since.
     pub left: HashMap<String, (i64, Pixels)>,
+    /// Where this frame laid out the lines that private notes float beside: each note's card id, and its line's
+    /// cell. Filled as the viewer lays its rows out, then read (and emptied) by the layer that draws the notes.
+    floats: Rc<std::cell::RefCell<Vec<(SharedString, Bounds<Pixels>)>>>,
+    /// Composers whose text is on its way to the server, by ticket: one that isn't saved opens again with it.
+    saving: Vec<(usize, Composer)>,
+    tickets: usize,
+    /// A composer opened again after a failed save: its box takes the keys at the next draw.
+    refocus: bool,
+    /// The edit of your posted comment is being saved: its button says so.
+    edit_saving: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -382,17 +392,32 @@ fn files_of(review: &Review, pid: &str, whole: &HashMap<String, Arc<Vec<String>>
     out
 }
 
+impl Card {
+    /// A private note on a line, or an unfinished one: it floats beside its line rather than sitting under it.
+    fn floats(&self) -> bool {
+        match self {
+            Card::Note(note, _) => note.line.is_some(),
+            Card::Draft(draft, _) => draft.wip && draft.kind.as_deref() == Some("note"),
+            _ => false,
+        }
+    }
+}
+
 impl CodePane {
     /// Saves an edit to a comment of yours on GitHub. The box closes once it's saved; a failed save keeps it open
     /// with what went wrong, and an empty one does nothing, as on the web.
     fn save_edit(&mut self, review: &Entity<Review>, id: String, body: String, cx: &mut Context<Self>) {
-        if body.is_empty() {
+        if body.is_empty() || self.edit_saving {
             return;
         }
+        self.edit_saving = true;
+        cx.notify();
         let me = cx.entity().downgrade();
         review.update(cx, |r, cx| {
             r.edit_posted("review", &id.clone(), body, cx, move |failed, cx| {
                 me.update(cx, |this, cx| {
+                    this.edit_saving = false;
+                    cx.notify();
                     if this.editing.as_ref().is_some_and(|e| e.0 == id) {
                         match failed {
                             None => {
@@ -471,7 +496,7 @@ impl CodePane {
             _ => {}
         });
         let pointed = cx.observe(&review.read(cx).pointed.clone(), |_, _, cx| cx.notify());
-        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), _subscriptions: vec![subscription, selection, pointed] };
+        let mut pane = Self { review, pids, sections: Rc::new(sections), diff, composer: None, reply: None, folds: HashMap::new(), whole: HashMap::new(), more: 0, reveal_all: false, reveal: None, in_file: false, editing: None, edit_keys: None, edit_error: None, file_note_keys: None, comments_set: String::new(), confirm: None, quiet: false, last_kind: Kind::Comment, opened: Default::default(), full: Default::default(), file_note: None, follows: HashMap::new(), scrolled_to: None, drawn: Default::default(), left: HashMap::new(), floats: Default::default(), saving: Vec::new(), tickets: 0, refocus: false, edit_saving: false, _subscriptions: vec![subscription, selection, pointed] };
         pane.window(cx);
         pane.fold(cx);
         // For a screenshot run: show the first page's file whole, as its header's button would.
@@ -672,6 +697,17 @@ impl CodePane {
         self.review.read(cx).hunks_of(&section.pid).into_iter().flat_map(|h| h.lines.iter()).find(|l| l.n == Some(line)).map(|l| l.s.clone())
     }
 
+    /// A line of the new file as it is at the head, from whatever has it here: the file's hunks, the file shown
+    /// whole, or the code an untouched page shows around its line. None when none of them has it.
+    fn new_text(&self, section: &Section, line: u32, cx: &App) -> Option<String> {
+        let review = self.review.read(cx);
+        let hunk = review.graph.hunks.iter().filter(|h| h.file == section.path).flat_map(|h| &h.lines).find(|l| l.t != "-" && l.n == Some(line));
+        hunk.map(|l| l.s.clone()).or_else(|| self.whole.get(&section.path)?.get(line.checked_sub(1)? as usize).cloned()).or_else(|| match review.node_of(&section.pid) {
+            Some(GNode::Context { location, snippet, .. }) if location.path == section.path => snippet.lines.get(line.checked_sub(snippet.start)? as usize).cloned(),
+            _ => None,
+        })
+    }
+
     fn place(&self, path: &str, side: DiffSide, line: u32, cx: &App) -> Option<DiffLinePosition> {
         let diff = self.diff.read(cx);
         self.sections.values().filter(|s| s.path == path).map(|s| DiffLinePosition::new(s.key.clone(), side, line as usize)).find(|at| diff.has_line(at))
@@ -774,45 +810,71 @@ impl CodePane {
         // Inline on GitHub only when the lines are the diff's own: a page of unchanged code isn't.
         let in_diff = self.review.read(cx).node_of(&section.pid).is_none_or(GNode::is_change);
         let (side, start) = (side_name(composer.side), composer.start);
-        self.review.update(cx, |review, cx| {
-            if let Some(old) = &composer.editing {
-                review.delete_draft(old, cx);
-            }
-            if text.is_empty() {
-                return;
-            }
-            // A question is asked, or (left unasked) not kept.
-            if composer.kind == Kind::Ask {
-                if !unfinished {
+        // Emptied, a continued draft goes; a question is asked, or (left unasked) not kept.
+        if text.is_empty() || composer.kind == Kind::Ask {
+            self.review.update(cx, |review, cx| {
+                if let Some(old) = &composer.editing {
+                    review.delete_draft(old, cx);
+                }
+                if !text.is_empty() && !unfinished {
                     review.ask(&section.path, side, composer.line as u32, start.map(|s| s.1 as u32), text, cx);
                 }
-                return;
-            }
-            if composer.kind == Kind::Note && !unfinished {
-                let mut note = json!({ "body": text, "path": section.path, "line": composer.line, "side": side });
+            });
+            return;
+        }
+        // The box goes now, and comes back with what you wrote if the server can't keep it, as the web's does. The
+        // draft it continues goes only once the new one is saved.
+        self.tickets += 1;
+        let ticket = self.tickets;
+        let (kind, line) = (composer.kind, composer.line);
+        self.saving.push((ticket, composer));
+        let me = cx.weak_entity();
+        let done = move |saved: bool, cx: &mut App| {
+            me.update(cx, |this, cx| this.saved(ticket, saved, cx)).ok();
+        };
+        self.review.update(cx, |review, cx| {
+            if kind == Kind::Note && !unfinished {
+                let mut note = json!({ "body": text, "path": section.path, "line": line, "side": side });
                 if let Some((start_side, start_line)) = start {
                     note["startLine"] = json!(start_line);
                     note["startSide"] = json!(side_name(start_side));
                 }
-                review.add_note(note, cx);
+                review.save_note(note, cx, done);
             } else {
-                review.add_draft(
+                review.save_draft(
                     Comment {
                         path: section.path,
-                        line: composer.line as u32,
+                        line: line as u32,
                         side: side.into(),
                         start_line: start.map(|s| s.1 as u32),
                         start_side: start.map(|s| side_name(s.0).to_string()),
                         body: text,
                         in_diff,
                         wip: unfinished,
-                        kind: (unfinished && composer.kind == Kind::Note).then(|| "note".to_string()),
+                        kind: (unfinished && kind == Kind::Note).then(|| "note".to_string()),
                         ..Default::default()
                     },
                     cx,
+                    done,
                 );
             }
         });
+    }
+
+    /// The server's answer to a composer's save: the draft it continued goes, or (not saved) the box opens again with
+    /// what you wrote, unless you've opened another meanwhile.
+    fn saved(&mut self, ticket: usize, saved: bool, cx: &mut Context<Self>) {
+        let Some(at) = self.saving.iter().position(|s| s.0 == ticket) else { return };
+        let (_, composer) = self.saving.remove(at);
+        if saved {
+            if let Some(old) = &composer.editing {
+                self.review.update(cx, |r, cx| r.drop_draft(old, cx));
+            }
+        } else if self.composer.is_none() {
+            self.composer = Some(composer);
+            self.refocus = true;
+            cx.notify();
+        }
     }
 
     fn start_reply(&mut self, root: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1021,7 +1083,19 @@ impl CodePane {
         let text = input.read(cx).value().trim().to_string();
         if let (false, Some(section)) = (text.is_empty(), self.sections.get(&key)) {
             let path = section.path.clone();
-            self.review.update(cx, |r, cx| r.add_note(json!({ "body": text, "path": path }), cx));
+            // Not saved, its box opens again with what you wrote.
+            let me = cx.weak_entity();
+            self.review.update(cx, |r, cx| {
+                r.save_note(json!({ "body": text, "path": path }), cx, move |saved, cx| {
+                    me.update(cx, |this, cx| {
+                        if !saved && this.file_note.is_none() {
+                            this.file_note = Some((key, input));
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+            });
         }
     }
 
@@ -1112,8 +1186,8 @@ impl CodePane {
                 continue;
             }
             let open = self.folds.get(&root.id).copied().unwrap_or(!self.quiet && !thread.iter().any(|c| c.resolved) && review.setting("comments", "open") != "collapsed");
-            let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| r.input.clone());
-            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), edit_error: self.edit_error.clone(), confirm: self.confirm.clone(), full: self.full.clone() };
+            let reply = self.reply.as_ref().filter(|r| r.root == root.id).map(|r| (r.input.clone(), r.sending));
+            let card = Card::Thread { comments: thread.iter().map(|c| (*c).clone()).collect(), open, reply, edit: self.editing.clone(), edit_error: self.edit_error.clone(), edit_saving: self.edit_saving, confirm: self.confirm.clone(), full: self.full.clone() };
             if root.file {
                 let key = first_of(&root.path);
                 add(format!("t:{}", root.id), None, key, card);
@@ -1248,12 +1322,9 @@ impl CodePane {
             // A suggestion starts from the lines as they are now: only for a comment on the new side.
             let suggest = self.sections.get(&composer.key).filter(|_| composer.kind == Kind::Comment && composer.side == DiffSide::Modified && composer.start.is_none_or(|s| s.0 == DiffSide::Modified)).map(|section| {
                 let (from, to) = (composer.start.map_or(composer.line, |s| s.1) as u32, composer.line as u32);
-                // From the file when it's showing whole: lines outside the changes are there too.
-                if let Some(all) = self.whole.get(&section.path) {
-                    return all.get(from.saturating_sub(1) as usize..to as usize).filter(|lines| !lines.is_empty()).map(|lines| lines.join("\n"));
-                }
-                let lines: Vec<&str> = review.graph.hunks.iter().filter(|h| h.file == section.path).flat_map(|h| &h.lines).filter(|l| l.t != "-" && l.n.is_some_and(|n| n >= from && n <= to)).map(|l| l.s.as_str()).collect();
-                (lines.len() as u32 == to - from + 1).then(|| lines.join("\n"))
+                // Each line from wherever it's loaded: the file's hunks, the file shown whole, or the untouched code a
+                // page shows; so lines outside the changes can be suggested on too.
+                (from..=to).map(|line| self.new_text(section, line, cx)).collect::<Option<Vec<_>>>().filter(|lines| !lines.is_empty()).map(|lines| lines.join("\n"))
             });
             add("composer".into(), Some(DiffLinePosition::new(composer.key.clone(), composer.side, composer.line)), None, Card::Composer { kind: composer.kind, range, input: composer.input.clone(), suggest });
         }
@@ -1439,7 +1510,7 @@ impl CodePane {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<Entity<TextareaState>>, edit: Option<(String, Entity<TextareaState>)>, edit_error: Option<String>, confirm: Option<String>, full: &std::collections::HashSet<String>, cx: &App) -> AnyElement {
+    fn render_thread(pane: &WeakEntity<Self>, review: &Entity<Review>, comments: &[GDiscussion], open: bool, reply: Option<(Entity<TextareaState>, bool)>, edit: Option<(String, Entity<TextareaState>)>, edit_error: Option<String>, edit_saving: bool, confirm: Option<String>, full: &std::collections::HashSet<String>, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.muted);
         let model = review.read(cx);
@@ -1601,7 +1672,7 @@ impl CodePane {
                                         })
                                         .ok();
                                 }))
-                                .child(Button::new("edit-save").xsmall().primary().label("Save").on_click(move |_, _, cx| {
+                                .child(Button::new("edit-save").xsmall().primary().label(if edit_saving { "Saving…" } else { "Save" }).disabled(edit_saving).on_click(move |_, _, cx| {
                                     let body = input.read(cx).value().trim().to_string();
                                     save_pane.update(cx, |this, cx| this.save_edit(&save_review, id.clone(), body, cx)).ok();
                                 })),
@@ -1614,14 +1685,29 @@ impl CodePane {
                         (true, line) if line > 0 => suggestion_md(&c.body, &model.graph.hunks, &root.path, root.start_line.unwrap_or(line), line),
                         _ => c.body.clone(),
                     };
+                    // GitHub's own rendering, unless it's a suggestion shown as its change.
+                    let html = c.html.as_deref().filter(|_| body == c.body);
                     // A long comment shows its first lines, and the rest when asked.
                     let long = body.lines().count() > 14 || body.len() > 1200;
-                    if long && !full.contains(&c.id) {
+                    if long && !full.contains(&c.id) && html.is_some() {
+                        let (pane, id) = (pane.clone(), c.id.clone());
+                        v_flex()
+                            .gap_1()
+                            .child(div().max_h(rems(14.)).overflow_hidden().font_family(crate::ui::look(cx).prose).child(gh_body(format!("body:{}", c.id), html, body, review)))
+                            .child(h_flex().child(Button::new(SharedString::from(format!("more:{}", c.id))).xsmall().outline().label("Show more").on_click(move |_, _, cx| {
+                                pane.update(cx, |this, cx| {
+                                    this.full.insert(id.clone());
+                                    cx.notify();
+                                })
+                                .ok();
+                            })))
+                            .into_any_element()
+                    } else if long && !full.contains(&c.id) {
                         let short: String = body.lines().take(10).collect::<Vec<_>>().join("\n").chars().take(900).collect();
                         let (pane, id) = (pane.clone(), c.id.clone());
                         v_flex()
                             .gap_1()
-                            .child(div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), short).selectable(true)))
+                            .child(div().font_family(crate::ui::look(cx).prose).child(gh_body(format!("body:{}", c.id), None, short, review)))
                             .child(h_flex().child(Button::new(SharedString::from(format!("more:{}", c.id))).xsmall().outline().label("Show more").on_click(move |_, _, cx| {
                                 pane.update(cx, |this, cx| {
                                     this.full.insert(id.clone());
@@ -1631,7 +1717,7 @@ impl CodePane {
                             })))
                             .into_any_element()
                     } else {
-                        div().font_family(crate::ui::look(cx).prose).child(TextView::markdown(SharedString::from(format!("body:{}", c.id)), body).selectable(true)).into_any_element()
+                        div().font_family(crate::ui::look(cx).prose).child(gh_body(format!("body:{}", c.id), html, body, review)).into_any_element()
                     }
                 }
             };
@@ -1661,24 +1747,29 @@ impl CodePane {
         if !root.pending {
             let mut footer = h_flex().gap_2().px_3().py_2().border_t_1().border_color(border).bg(panel).rounded_b_md();
             match reply {
-                Some(input) => {
+                Some((input, posting)) => {
                     let (send, cancel) = (pane.clone(), pane.clone());
                     footer = footer.items_end().on_key_down({
-                            let pane = cancel.clone();
-                            move |event, _, cx| {
+                            let (pane, input) = (cancel.clone(), input.clone());
+                            // Esc closes an empty box; one with something in it keeps it, and lets go of the keys.
+                            move |event, window, cx| {
                                 if event.keystroke.key == "escape" {
                                     cx.stop_propagation();
-                                    pane.update(cx, |this, cx| {
-                                        this.reply = None;
-                                        cx.notify();
-                                    })
-                                    .ok();
+                                    if input.read(cx).value().trim().is_empty() {
+                                        pane.update(cx, |this, cx| {
+                                            this.reply = None;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    } else {
+                                        window.blur(cx);
+                                    }
                                 }
                             }
                         }).child(div().flex_1().child(Textarea::new(&input))).child(
                         v_flex()
                             .gap_1()
-                            .child(Button::new("reply-send").small().primary().label("Reply").on_click(move |_, _, cx| {
+                            .child(Button::new("reply-send").small().primary().label(if posting { "Posting…" } else { "Reply" }).disabled(posting).on_click(move |_, _, cx| {
                                 send.update(cx, |this, cx| this.send_reply(cx)).ok();
                             }))
                             .child(Button::new("reply-cancel").small().ghost().label("Cancel").on_click(move |_, _, cx| {
@@ -1765,7 +1856,7 @@ impl CodePane {
                     .into_any_element()
             }
             Card::Why(why) => div().px_3().py_1p5().text_sm().text_color(muted).font_family(crate::ui::look(cx).prose).child(why.clone()).into_any_element(),
-            Card::Thread { comments, open, reply, edit, edit_error, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), edit_error.clone(), confirm.clone(), full, cx),
+            Card::Thread { comments, open, reply, edit, edit_error, edit_saving, confirm, full } => Self::render_thread(pane, review, comments, *open, reply.clone(), edit.clone(), edit_error.clone(), *edit_saving, confirm.clone(), full, cx),
             Card::Draft(draft, open) => {
                 let (review, draft_id) = (review.clone(), draft.id.clone());
                 let linked = review.clone();
@@ -2092,6 +2183,11 @@ impl Render for CodePane {
             return self.done_page(cx);
         }
         self.keep_follows(window, cx);
+        if std::mem::take(&mut self.refocus) {
+            if let Some(composer) = &self.composer {
+                composer.input.update(cx, |state, cx| state.focus(window, cx));
+            }
+        }
         // Where the body is this frame: laid out before the headings in it, which then say where they are.
         let (drawn, me) = (self.drawn.clone(), cx.entity_id());
         let diff = div().relative().size_full().child(canvas(
@@ -2142,8 +2238,18 @@ impl CodePane {
             let id = a.id().to_string();
             id.starts_with("why:") || id.starts_with("stack:") || id.starts_with("outdated:") || !self.diff.read(cx).is_file_collapsed(a.path())
         });
+        // Private notes on lines (an unfinished one too) float beside their line, as the web's do: they take no rows.
+        let annotations: Vec<DiffAnnotation> = annotations
+            .into_iter()
+            .map(|a| match (cards.get(&SharedString::from(a.id().to_string())), a.position()) {
+                (Some(card), Some(at)) if card.floats() => DiffAnnotation::float(a.id().clone(), at.clone()),
+                _ => a,
+            })
+            .collect();
         let cards = Rc::new(cards);
         let (pane, card_review) = (cx.weak_entity(), self.review.clone());
+        let layer = self.float_layer(cards.clone(), cx);
+        let floats = self.floats.clone();
         let header_pane = cx.weak_entity();
         let in_file = self.in_file;
         // A pane of one page is that page: its header wears the page's badges, as the web's page title does.
@@ -2203,7 +2309,7 @@ impl CodePane {
                 }
             }
         }
-        Diff::new(&self.diff)
+        let diff = Diff::new(&self.diff)
             .size_full()
             .span_highlights(lit)
             .when(pointed.held, |diff| diff.text_cursor(CursorStyle::PointingHand))
@@ -2238,6 +2344,11 @@ impl CodePane {
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
                 let id: SharedString = annotation.id().to_string().into();
+                // A floating note's place: where its line is, told to the layer that draws the notes.
+                if annotation.is_float() {
+                    let floats = floats.clone();
+                    return canvas(move |bounds, _, _| floats.borrow_mut().push((id, bounds)), |_, _, _, _| {}).size_full().into_any_element();
+                }
                 // An ElementId prints as its name: the id each annotation was made with.
                 match cards.iter().find(|(key, _)| ElementId::from((*key).clone()) == *annotation.id()) {
                     Some((key, card)) => Self::render_card(&pane, &card_review, key, card, cx),
@@ -2359,12 +2470,156 @@ impl CodePane {
                         mark_review.update(cx, |r, cx| r.mark(&pid, (!reviewed).then_some("reviewed"), cx))
                     }))
                     .into_any_element()
-            })
+            });
+        div().relative().size_full().child(diff).child(layer)
+    }
+
+    /// The layer the private notes on lines float in, over the code's right edge beside their lines, as the web's
+    /// do: each at its line's top, stacked down with a gap so none covers another, and drawn only while its line is.
+    /// Laid out after the viewer's rows, which say where the lines are this frame (`floats`), so a note moves with
+    /// its line as you scroll, not a frame behind.
+    fn float_layer(&self, cards: Rc<HashMap<SharedString, Card>>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (floats, pane, review) = (self.floats.clone(), cx.weak_entity(), self.review.clone());
+        canvas(
+            move |bounds, window, cx| {
+                let mut marks = std::mem::take(&mut *floats.borrow_mut());
+                marks.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap_or(std::cmp::Ordering::Equal));
+                let mut seen = std::collections::HashSet::new();
+                marks.retain(|m| seen.insert(m.0.clone()));
+                let width = (bounds.size.width * 0.45).min(px(300.));
+                let mut below = px(-1e9);
+                let mut notes = Vec::new();
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for (id, line) in marks {
+                        let Some(card) = cards.get(&id) else { continue };
+                        let mut note = Self::render_float(&pane, &review, &id, card, width, cx);
+                        let size = note.layout_as_root(size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
+                        let top = line.top().max(below);
+                        note.prepaint_at(point(bounds.right() - px(12.) - size.width, top), window, cx);
+                        below = top + size.height + px(4.);
+                        notes.push(note);
+                    }
+                });
+                notes
+            },
+            |bounds, notes, window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for mut note in notes {
+                        note.paint(window, cx);
+                    }
+                })
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// A private note (or an unfinished one) beside its line: what it is, its lines, when, Continue for an unfinished
+    /// one, delete and fold, then its text. Folded, its icon alone, its first words on hover.
+    fn render_float(pane: &WeakEntity<Self>, review: &Entity<Review>, id: &SharedString, card: &Card, width: Pixels, cx: &App) -> AnyElement {
+        let l = crate::ui::look(cx);
+        let tint = cx.theme().magenta;
+        let (body, open, wip, start, line, created) = match card {
+            Card::Note(n, open) => (n.body.clone(), *open, false, n.start_line, n.line.unwrap_or(0), n.created_at.clone()),
+            Card::Draft(d, open) => (d.body.clone(), *open, true, d.start_line, d.line, String::new()),
+            _ => return div().into_any_element(),
+        };
+        let fold = fold_of(pane, id, open);
+        if !open {
+            let tip = SharedString::from(format!("Your private note: {}", first_words(&body)));
+            return div()
+                .id(SharedString::from(format!("unfold:{id}")))
+                .px(px(5.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(tint.opacity(0.35))
+                .bg(l.bg.blend(tint.opacity(0.1)))
+                .text_color(tint.opacity(0.8))
+                .cursor_pointer()
+                .block_mouse_except_scroll()
+                .on_click(fold)
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .child(gpui_kit::component::Icon::new(IconName::FileText).size(px(13.)))
+                .into_any_element();
+        }
+        let delete = {
+            let (review, gone) = (review.clone(), id.split_once(':').map(|(_, gone)| gone.to_string()).unwrap_or_default());
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                review.update(cx, |r, cx| if wip { r.delete_draft(&gone, cx) } else { r.delete_note(&gone, cx) });
+            }
+        };
+        let label = match (wip, start.filter(|s| *s != line)) {
+            (true, Some(s)) => format!("unfinished note · L{s}–L{line}"),
+            (true, None) => "unfinished note".to_string(),
+            (false, Some(s)) => format!("private note · L{s}–L{line}"),
+            (false, None) => "private note".to_string(),
+        };
+        v_flex()
+            .id(SharedString::from(format!("float:{id}")))
+            .w(width)
+            .gap(px(4.))
+            .px(px(10.))
+            .pt(px(6.))
+            .pb(px(8.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(tint.opacity(0.35))
+            .when(wip, |card| card.border_dashed())
+            .bg(l.bg.blend(tint.opacity(0.1)))
+            .shadow_md()
+            .block_mouse_except_scroll()
+            .font_family(l.prose.clone())
+            .text_size(px(13.))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(l.muted)
+                    .child(div().flex_none().text_color(tint.opacity(0.8)).child(gpui_kit::component::Icon::new(IconName::FileText).size(px(13.))))
+                    .child(div().flex_none().child(label))
+                    .when(!created.is_empty(), |row| row.child(div().flex_none().child(ago(&created))))
+                    .child(div().flex_1())
+                    .when(wip, |row| {
+                        let (pane, draft) = (pane.clone(), id.trim_start_matches("d:").to_string());
+                        row.child(Button::new(SharedString::from(format!("wip:{id}"))).xsmall().ghost().label("Continue").tooltip("Open it again to finish").on_click(move |_, window, cx| {
+                            pane.update(cx, |this, cx| this.continue_draft(&draft, window, cx)).ok();
+                        }))
+                    })
+                    .child(Button::new(SharedString::from(format!("del:{id}"))).xsmall().ghost().label("✕").tooltip("Delete").on_click(delete))
+                    .child(Button::new(SharedString::from(format!("fold:{id}"))).xsmall().ghost().label("–").tooltip("Collapse").on_click(fold)),
+            )
+            .child(super::dialogs::claude_md(SharedString::from(format!("body:{id}")), body, review))
+            .into_any_element()
     }
 }
 
 /// A plain message where a view has nothing to draw.
 /// What the composer's box says before you type, by what it writes.
+/// A comment as GitHub rendered it, its images, mentions and task lists, when GitHub gave its HTML; else its Markdown,
+/// Claude's links to code included. A link opens on GitHub's side; one to code, that code.
+pub fn gh_body(id: impl Into<SharedString>, html: Option<&str>, body: String, review: &Entity<Review>) -> TextView {
+    match html.filter(|h| !h.trim().is_empty()) {
+        Some(html) => TextView::html(id.into(), gh_html(html)).selectable(true).on_link_click(|url, _, _, cx| crate::ui::open_url(url, cx)),
+        None => super::dialogs::claude_md(id, body, review),
+    }
+}
+
+/// GitHub's HTML for a comment, to read here: nothing that runs, a task list's boxes as ☐ and ☑ (shown, not ticked
+/// from here; the viewer has no checkboxes), and links and images relative to GitHub made whole.
+pub fn gh_html(html: &str) -> String {
+    use std::sync::LazyLock;
+    static DROP: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let tags = ["script", "style", "iframe", "object", "embed", "form", "template", "noscript", "button", "textarea", "select"];
+        regex::Regex::new(&format!("(?is){}", tags.map(|t| format!(r"<{t}\b.*?</{t}\s*>")).join("|"))).unwrap()
+    });
+    static BOX: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?is)<input\b[^>]*>").unwrap());
+    static ROOTED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?i)\b(href|src)="/([^/"])"#).unwrap());
+    let html = DROP.replace_all(html, "");
+    let html = BOX.replace_all(&html, |c: &regex::Captures| if c[0].to_lowercase().contains("checked") { "☑ " } else { "☐ " });
+    ROOTED.replace_all(&html, "$1=\"https://github.com/$2").into_owned()
+}
+
 /// Where a UTF-16 column falls in a line, in bytes: the server counts the first way, the viewer the second.
 fn bytes_at(text: &str, col: usize) -> usize {
     let mut units = 0;
@@ -2447,4 +2702,18 @@ fn more_button(id: SharedString, label: &'static str, hover: Hsla, on: impl Fn(&
         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("12 more lines of the file · e opens 10 around every change").build(window, cx))
         .on_click(move |_, _, cx| on(cx))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gh_html;
+
+    #[test]
+    fn github_html_reads_here() {
+        let html = r#"<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" checked=""> done</li><li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox"> open</li></ul><p><a class="user-mention" href="/angrybayblade">@angrybayblade</a> <img src="/x.png"><script>alert(1)</script></p>"#;
+        let out = gh_html(html);
+        assert!(out.contains("☑  done") && out.contains("☐  open"), "{out}");
+        assert!(out.contains(r#"href="https://github.com/angrybayblade""#) && out.contains(r#"src="https://github.com/x.png""#), "{out}");
+        assert!(!out.contains("script") && !out.contains("<input"), "{out}");
+    }
 }
