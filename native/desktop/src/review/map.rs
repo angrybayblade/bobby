@@ -533,6 +533,13 @@ impl MapView {
         let boxes = d.nodes.iter().map(|(i, x, y, w, h)| {
             let n = &layer.nodes[*i];
             let o = fade(&n.status);
+            // What the slider has faded out is out of reach, as the web's `pointer-events: none` on the end it's
+            // nearer: no click, hover or tooltip. A part only after is there from halfway; one only before, until it.
+            let live = match n.status.as_str() {
+                "added" => t >= 0.5,
+                "removed" => t < 0.5,
+                _ => true,
+            };
             let mono = n.kind == "function" || n.kind == "module";
             let list = |items: &[String], opacity: f32| v_flex().pt(r(6.)).opacity(opacity).text_size(r(12.)).line_height(r(12. * 1.45)).text_color(l.muted).children(items.iter().map(|p| div().child(format!("· {p}"))));
             let points: Option<AnyElement> = match (&n.before, &n.points) {
@@ -583,11 +590,11 @@ impl MapView {
                         .child(n.label.clone()),
                 )
                 .children(points)
-                .when(o > 0.5 && code.is_some(), |b| b.cursor_pointer().hover(|b| b.border_color(l.muted)))
-                .when(!tip.is_empty(), |b| b.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
+                .when(live && code.is_some(), |b| b.cursor_pointer().hover(|b| b.border_color(l.muted)))
+                .when(live && !tip.is_empty(), |b| b.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
                 .on_click(move |_, window, cx| {
                     // Not the end of a pan, nor a part the slider has faded out.
-                    if dragged.get() || o <= 0.5 {
+                    if dragged.get() || !live {
                         return;
                     }
                     if let Some((side, path, from, to)) = code.as_deref().and_then(super::dialogs::parse_ref) {
@@ -728,7 +735,8 @@ impl Render for MapView {
                     return;
                 }
                 let (dx, dy) = (f32::from(event.position.x - start.x), f32::from(event.position.y - start.y));
-                if this.dragged.get() || dx.abs() > 4. || dy.abs() > 4. {
+                // Under 4 pixels it's still a click on a part, as on the web.
+                if this.dragged.get() || dx.hypot(dy) >= 4. {
                     this.dragged.set(true);
                     this.camera = (x + dx, y + dy, this.camera.2);
                     this.mine = true;
