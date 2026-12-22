@@ -1015,23 +1015,45 @@ impl Client {
 
     /// A review's GET route, read as `T`.
     pub fn review<T: DeserializeOwned>(&self, id: &str, route: &str) -> Result<T, String> {
-        read(self.get(&format!("/r/{id}/api/{route}"))?)
+        read(self.held(id, || self.get(&format!("/r/{id}/api/{route}")))?)
     }
 
     /// A review's POST route. A failure the server explains (`error`) comes back as `Err`.
     pub fn send<T: DeserializeOwned>(&self, id: &str, route: &str, body: Value) -> Result<T, String> {
-        read(self.post(&format!("/r/{id}/api/{route}"), body)?)
+        read(self.held(id, || self.post(&format!("/r/{id}/api/{route}"), body.clone()))?)
     }
 
     /// Like `send`, for the routes whose failures still carry data (`/api/submit`): the JSON whatever the status.
     pub fn send_raw(&self, id: &str, route: &str, body: Value) -> Result<Value, String> {
-        let mut res = self.post(&format!("/r/{id}/api/{route}"), body)?;
+        let mut res = self.held(id, || self.post(&format!("/r/{id}/api/{route}"), body.clone()))?;
         res.body_mut().read_json().map_err(|e| e.to_string())
     }
 
     pub fn remove(&self, id: &str, route: &str) -> Result<(), String> {
-        let mut res = self.delete(&format!("/r/{id}/api/{route}"))?;
+        let mut res = self.held(id, || self.delete(&format!("/r/{id}/api/{route}")))?;
         if res.status().is_success() { Ok(()) } else { Err(error_of(&mut res)) }
+    }
+
+    /// Makes a review's request, and if the server has let the review go meanwhile (it unloads one nothing has
+    /// asked about for 15 minutes, and the polls that keep it held stop while the Mac sleeps or naps the app), opens
+    /// it again, waits for it to build, and makes the request once more: what you asked for is answered, not refused
+    /// with "No review … is open". The web's page reloads for the same reason.
+    fn held(&self, id: &str, request: impl Fn() -> Result<Response, String>) -> Result<Response, String> {
+        let mut res = request()?;
+        if res.status().as_u16() != 404 {
+            return Ok(res);
+        }
+        let answer: Value = res.body_mut().read_json().unwrap_or_default();
+        if answer["closed"].as_bool() != Some(true) {
+            return Err(answer["error"].as_str().map_or_else(|| "Bobby answered 404".into(), str::to_string));
+        }
+        self.open_review(id).map_err(|error| format!("Bobby had closed this review and couldn't open it again: {error}"))?;
+        // Built again from the cache: seconds, as a rule. Past two minutes, the request goes on and says why it can't.
+        let until = std::time::Instant::now() + Duration::from_secs(120);
+        while matches!(self.status(id), Err(Polled::Building)) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        request()
     }
 
     pub fn file(&self, id: &str, path: &str, base: bool) -> Result<Vec<String>, String> {
