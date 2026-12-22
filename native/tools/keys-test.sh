@@ -14,16 +14,23 @@
 #
 #   sh native/tools/keys-test.sh
 set -eu
+# Run from a git hook, git's own variables (GIT_DIR above all) point every git command at the repository being
+# pushed: the throwaway repo's init, config, commits and branch would land there. They go, before anything else.
+for v in $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; do unset "$v"; done
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 PORT=${BOBBY_KEYS_PORT:-4391}
 URL=http://127.0.0.1:$PORT
 T=$(mktemp -d "${TMPDIR:-/tmp}/bobby-keys.XXXXXX")
 SERVER=
+# Stops the server and removes the scratch, keeping the run's own exit code: a stopped server's status isn't it.
 cleanup() {
-  [ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null && wait "$SERVER" 2>/dev/null
+  status=$?
+  if [ -n "$SERVER" ]; then kill "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; fi
   rm -rf "$T"
+  exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 if curl -s -o /dev/null "$URL/api/home"; then
   echo "keys-test: something already answers on $PORT; set BOBBY_KEYS_PORT to another port" >&2
@@ -40,12 +47,15 @@ cat > "$T/home/settings.json" <<'EOF'
 { "onboarded": "2026-01-01T00:00:00.000Z", "tour": "seen", "news": ["palette", "tour", "inspect", "uses", "keys", "commits", "motion"], "motion": "off", "view": "diff" }
 EOF
 
-# Two commits: a file whose functions change, so the review has cores, pages and code to click into.
+# Two commits: a file whose functions change, so the review has cores, pages and code to click into. Every git
+# command names the throwaway repo, and none may look above the scratch for another.
+export GIT_CEILING_DIRECTORIES=$T
 mkdir -p "$T/repo/src"
 cd "$T/repo"
-git init -q -b main
-git config user.email keys-test@localhost
-git config user.name keys-test
+git init -q -b main "$T/repo"
+g() { git -C "$T/repo" "$@"; }
+g config user.email keys-test@localhost
+g config user.name keys-test
 cat > src/math.ts <<'EOF'
 export function add(a: number, b: number): number {
   return a + b;
@@ -62,8 +72,8 @@ export function total(items: number[]): number {
   return items.reduce((s, x) => add(s, x), 0);
 }
 EOF
-git add -A && git commit -q -m base
-git checkout -q -b feature
+g add -A && g commit -q -m base
+g checkout -q -b feature
 cat > src/math.ts <<'EOF'
 export function add(a: number, b: number): number {
   if (a < 0) throw new Error("negative");
@@ -83,7 +93,7 @@ export function total(items: number[]): number {
   return twice(items.reduce((s, x) => add(s, x), 0));
 }
 EOF
-git commit -q -am feature
+g commit -q -am feature
 cd "$ROOT"
 
 echo "keys-test: starting a scratch server on $PORT"
