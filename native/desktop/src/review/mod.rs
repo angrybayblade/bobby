@@ -73,6 +73,10 @@ pub struct ReviewView {
     map: Entity<map::MapView>,
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
+    /// What held the keyboard outside the review when it last drew, with no dialog open: if it still does at the
+    /// next draw, it's gone from the screen (the page you'd clicked into, left for the canvas) and the review takes
+    /// the keyboard back. One draw's grace, so a box focused just before its first draw keeps it.
+    stray: Option<FocusHandle>,
     /// The note in the corner: a bold line, lines under it, and whether it offers to undo a delete.
     toast: Option<Toast>,
     toasts: usize,
@@ -378,7 +382,7 @@ impl ReviewView {
         }));
         let news = dialogs::unseen_news(review.read(cx));
         let seen_view = review.read(cx).view.clone();
-        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, callout: None, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, news_open: None, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, last_input: std::time::Instant::now(), hidden_at: None, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
+        Self { tree, bar, hints, review, bobby, diff, outline, lens, conversation, flow, map, filter, focus_handle, stray: None, callout: None, toast: None, toasts: 0, notices: Vec::new(), announced: String::new(), refreshing: false, back, forth: Vec::new(), seen, tracing: false, closed: Default::default(), seen_view, news, news_open: None, last_thread: None, tree_scroll: ScrollHandle::new(), tree_at: Default::default(), tree_rows: Default::default(), tree_levels: Default::default(), done_cores, minutes: 0, break_at: 0, on_page: (String::new(), 0), idle: 0, last_input: std::time::Instant::now(), hidden_at: None, trail: Vec::new(), drifted: String::new(), _subscriptions: subscriptions }
     }
 
     /// The tour: what the bars and the keys are for, each callout pointing at what it's about, with your keys.
@@ -1722,6 +1726,19 @@ impl Render for ReviewView {
         // keys must never go dead.
         if window.focused(cx).is_none() {
             self.focus_handle.focus(window, cx);
+        }
+        // Nor when what holds it is no longer drawn: the code of a page's details you'd clicked into keeps the focus
+        // after f, d or g take you back to the canvas, and the keys went to nothing until you clicked the code again.
+        // A dialog or sheet holds it outside the review by right; anything else outside it, two draws running, is gone.
+        let held_apart = gpui_kit::component::WindowExt::has_active_dialog(window, cx) || gpui_kit::component::WindowExt::has_active_sheet(window, cx);
+        let outside = window.focused(cx).filter(|_| !held_apart && !self.focus_handle.contains_focused(window, cx));
+        match (outside, self.stray.take()) {
+            (Some(now), Some(before)) if now == before => self.focus_handle.focus(window, cx),
+            (Some(now), _) => {
+                self.stray = Some(now);
+                window.request_animation_frame();
+            }
+            (None, _) => {}
         }
         let l = look(cx);
         let review = self.review.read(cx);
