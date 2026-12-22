@@ -83,6 +83,7 @@ bun run check     # the build gate: tsc --noEmit for src/, node --check for ever
 <li><strong>Semantic</strong>: <code>&lt;type&gt;(&lt;scope&gt;): &lt;imperative, lowercase subject&gt;</code>, at most 72 characters, no trailing period.</li>
 </ul>
 <p>The hooks enforce it. <code>pre-commit</code> runs the check against exactly what's staged and warns over 400 changed lines; <code>commit-msg</code> validates the subject line.</p>
+<p><code>pre-push</code> also runs <code>native/tools/keys-test.sh</code> when the commits you push change the native app (<code>native/desktop</code>, <code>native/vendor</code>), on macOS with cargo. It plays the sequences that have left the app's keys dead (code you'd clicked into going off screen, a comment box closing) in the real app, drawn off-screen, against a scratch server, and fails the push if the review stops hearing its keys. It takes about a minute; <code>BOBBY_SKIP_KEYS_TEST=1</code> skips it. Add a case there when keys go dead some new way.</p>
 <h2 id="fast-iteration-on-the-ui"><a class="anchor" href="#fast-iteration-on-the-ui" aria-hidden="true">#</a>Fast iteration on the UI</h2>
 <p>Re-running extraction is slow. Save a graph once and reopen it:</p>
 <pre><code class="language-sh">bobby extract &lt;pr&gt; -o /tmp/pr.json

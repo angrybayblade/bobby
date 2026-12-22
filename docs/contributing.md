@@ -34,6 +34,8 @@ Read [COMMITS.md](../COMMITS.md). In short:
 
 The hooks enforce it. `pre-commit` runs the check against exactly what's staged and warns over 400 changed lines; `commit-msg` validates the subject line.
 
+`pre-push` also runs `native/tools/keys-test.sh` when the commits you push change the native app (`native/desktop`, `native/vendor`), on macOS with cargo. It plays the sequences that have left the app's keys dead (code you'd clicked into going off screen, a comment box closing) in the real app, drawn off-screen, against a scratch server, and fails the push if the review stops hearing its keys. It takes about a minute; `BOBBY_SKIP_KEYS_TEST=1` skips it. Add a case there when keys go dead some new way.
+
 ## Fast iteration on the UI
 
 Re-running extraction is slow. Save a graph once and reopen it:

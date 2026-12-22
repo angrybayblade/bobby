@@ -3,7 +3,14 @@
 # the commit it tags, with no leading v. The release's download URLs are built from the tag, and every `bobby update`
 # already installed looks for them by the bare version, so a tag like v0.2.0 publishes a release they can't find.
 zero=0000000000000000000000000000000000000000
+native=
 while read -r local_ref local_sha remote_ref remote_sha; do
+  # A branch whose new commits change the native app: its keys tests run once the refs are read (below).
+  if [ "${remote_ref#refs/heads/}" != "$remote_ref" ] && [ "$local_sha" != "$zero" ]; then
+    if [ "$remote_sha" = "$zero" ]; then range="$local_sha --not --remotes"; else range="$remote_sha..$local_sha"; fi
+    # shellcheck disable=SC2086
+    [ -n "$(git log --format=%H $range -- native/desktop native/vendor 2>/dev/null | head -1)" ] && native=1
+  fi
   case "$remote_ref" in refs/tags/*) ;; *) continue ;; esac
   [ "$local_sha" = "$zero" ] && continue # deleting a tag
   tag="${remote_ref#refs/tags/}"
@@ -16,4 +23,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 done
+
+# The native app's keys have gone dead twice after a change; native/tools/keys-test.sh plays what broke them, in the
+# real app, before such a change leaves this machine. It needs macOS and cargo; BOBBY_SKIP_KEYS_TEST=1 skips it.
+if [ -n "$native" ] && [ -z "${BOBBY_SKIP_KEYS_TEST:-}" ] && [ "$(uname)" = Darwin ] && command -v cargo >/dev/null; then
+  if ! sh "$(git rev-parse --show-toplevel)/native/tools/keys-test.sh" </dev/null >&2; then
+    echo "✗ the native app's keys tests failed (native/tools/keys-test.sh); BOBBY_SKIP_KEYS_TEST=1 pushes anyway" >&2
+    exit 1
+  fi
+fi
 exit 0
