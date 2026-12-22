@@ -101,7 +101,13 @@ fn main() {
         };
         let (wait, keys) = (launch.wait, launch.keys.clone().unwrap_or_default());
         frames::watch(cx);
-        let (window, _) = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| app::Bobby::new(launch, window, cx))).expect("Bobby couldn't open its window");
+        let (window, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+            let bobby = cx.new(|cx| app::Bobby::new(launch, window, cx));
+            #[cfg(feature = "shots")]
+            BOBBY.with(|slot| *slot.borrow_mut() = Some(bobby.downgrade()));
+            bobby
+        })
+        .expect("Bobby couldn't open its window");
         match shot {
             Some(path) => shoot(window, path, wait, keys, cx),
             None => cx.activate(true),
@@ -109,9 +115,57 @@ fn main() {
     });
 }
 
+// The app, for a screenshot run's checks to find the review in.
+#[cfg(feature = "shots")]
+thread_local! {
+    static BOBBY: std::cell::RefCell<Option<WeakEntity<app::Bobby>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether an `expect:` step of a screenshot run failed: the run then ends with exit code 1, a test's failure.
+#[cfg(feature = "shots")]
+static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs a screenshot run's check (`expect:keys`, `expect:level=1`, `expect:dialog`, `expect:nodialog`) or move
+/// (`focus:code`) against the review on screen, and says on stderr what failed.
+#[cfg(feature = "shots")]
+fn probe(what: &str, window: &mut Window, cx: &mut App) {
+    let view = BOBBY.with(|slot| slot.borrow().as_ref().and_then(|b| b.upgrade())).and_then(|b| b.read(cx).review_view());
+    let Some(view) = view else {
+        eprintln!("bobby: {what}: no review is on screen");
+        return FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    if what == "focus:code" {
+        if !view.update(cx, |view, cx| view.focus_code(window, cx)) {
+            eprintln!("bobby: {what}: no code is showing");
+            FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        return;
+    }
+    let p = view.update(cx, |view, cx| view.probe(window, cx));
+    let ok = match what.strip_prefix("expect:").unwrap_or(what) {
+        "keys" => p.keys,
+        "dialog" => p.dialog,
+        "nodialog" => !p.dialog,
+        other => match other.split_once('=') {
+            Some(("level", n)) => n.parse() == Ok(p.level),
+            Some(("view", v)) => v == p.view,
+            _ => {
+                eprintln!("bobby: {what} isn't a check");
+                false
+            }
+        },
+    };
+    if !ok {
+        eprintln!("bobby: {what} failed: {} at level {}, keys {}, dialog {}", p.view, p.level, if p.keys { "heard" } else { "lost" }, p.dialog);
+        FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// One thing a screenshot run does to the window before the picture.
 #[cfg(feature = "shots")]
 enum Step {
+    /// A check of how the review stands, or a move only a test makes: see `probe`.
+    Probe(&'static str),
     /// The pointer moves somewhere and rests there.
     Move(Point<Pixels>),
     Key(Keystroke),
@@ -144,7 +198,9 @@ fn steps(script: &'static str) -> Vec<Step> {
     script
         .split_whitespace()
         .filter_map(|word| {
-            if let Some(xy) = word.strip_prefix("move:") {
+            if word.starts_with("expect:") || word.starts_with("focus:") {
+                Some(Step::Probe(word))
+            } else if let Some(xy) = word.strip_prefix("move:") {
                 Some(Step::Move(at(xy).0))
             } else if let Some(xy) = word.strip_prefix("click:") {
                 Some(Step::Click(at(xy).0, false, false))
@@ -231,6 +287,7 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
                     }
                 }
                 Step::Wait | Step::Idle => {}
+                Step::Probe(what) => probe(what, window, cx),
                 Step::Move(position) => {
                     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }), cx);
                 }
@@ -276,6 +333,9 @@ fn shoot(window: AnyWindowHandle, path: String, wait: u64, script: String, cx: &
             }
             Ok(Err(error)) => eprintln!("bobby: couldn't draw the window: {error}"),
             Err(error) => eprintln!("bobby: the window is gone: {error}"),
+        }
+        if FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+            std::process::exit(1);
         }
         cx.update(|cx| cx.quit());
     })

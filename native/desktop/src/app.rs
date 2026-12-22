@@ -35,6 +35,15 @@ pub struct Bobby {
 }
 
 impl Bobby {
+    /// The review on screen, if one is: what a screenshot run's checks look at.
+    #[cfg(feature = "shots")]
+    pub fn review_view(&self) -> Option<Entity<ReviewView>> {
+        match &self.screen {
+            Screen::Review(view) => Some(view.clone()),
+            _ => None,
+        }
+    }
+
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let client = Client::new(&launch.server);
         let home = Self::home_view(&client, window, cx);

@@ -134,7 +134,35 @@ pub struct ReviewView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// How the review stands, for a screenshot run's checks (`expect:` steps).
+#[cfg(feature = "shots")]
+pub struct Probe {
+    pub view: String,
+    pub level: u8,
+    /// The review's keys reach it: it, or something drawn inside it, holds the keyboard, and no dialog is open.
+    pub keys: bool,
+    /// A dialog or sheet is open.
+    pub dialog: bool,
+}
+
 impl ReviewView {
+    /// For a screenshot run's checks.
+    #[cfg(feature = "shots")]
+    pub fn probe(&self, window: &mut Window, cx: &mut App) -> Probe {
+        let dialog = gpui_kit::component::WindowExt::has_active_dialog(window, cx) || gpui_kit::component::WindowExt::has_active_sheet(window, cx);
+        let review = self.review.read(cx);
+        Probe { view: review.view.clone(), level: review.level, keys: !dialog && self.focus_handle.contains_focused(window, cx), dialog }
+    }
+
+    /// For a screenshot run: gives the keyboard to the code you're reading, as a click into it does.
+    #[cfg(feature = "shots")]
+    pub fn focus_code(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(pane) = self.pane(cx) else { return false };
+        let handle = pane.read(cx).diff.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
+        true
+    }
+
     pub fn new(review: Entity<Review>, bobby: WeakEntity<Bobby>, act: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffView::new(review.clone(), cx));
         let outline = cx.new(|cx| OutlineView::new(review.clone(), cx));
