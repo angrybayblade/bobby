@@ -3,7 +3,7 @@
 //!   bobby-desktop [--server URL] [REVIEW]
 //!
 //! REVIEW is a review's id (owner/repo/number), opened at launch. Without --server, $BOBBY_URL, then Bobby's own
-//! default address. For checking the UI without a screen: --shot FILE.png draws the window to an image and quits
+//! default address; the released app starts the server it carries when nothing answers there (local.rs). For checking the UI without a screen: --shot FILE.png draws the window to an image and quits
 //! (--size WxH, --theme dark|light, --view ID, --level N, --do DIALOG, --wait MS choose what it shows).
 mod api;
 mod app;
@@ -11,6 +11,7 @@ mod claude;
 mod frames;
 mod gh;
 mod home;
+mod local;
 mod model;
 mod palettes;
 mod review;
@@ -27,6 +28,8 @@ actions!(bobby, [Quit]);
 #[derive(Clone, Default)]
 pub struct Launch {
     pub server: String,
+    /// Whether --server or $BOBBY_URL named the server: then the app never starts one of its own.
+    pub named: bool,
     pub review: Option<String>,
     pub shot: Option<String>,
     pub size: (f32, f32),
@@ -44,11 +47,12 @@ pub struct Launch {
 
 fn launch() -> Launch {
     let mut args = std::env::args().skip(1);
-    let mut launch = Launch { server: std::env::var("BOBBY_URL").unwrap_or_else(|_| DEFAULT_SERVER.into()), size: (1360., 860.), wait: 1500, ..Default::default() };
+    let named = std::env::var("BOBBY_URL").ok();
+    let mut launch = Launch { named: named.is_some(), server: named.unwrap_or_else(|| DEFAULT_SERVER.into()), size: (1360., 860.), wait: 1500, ..Default::default() };
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_default();
         match arg.as_str() {
-            "--server" => launch.server = value(),
+            "--server" => (launch.server, launch.named) = (value(), true),
             "--shot" => launch.shot = Some(value()),
             "--theme" => launch.theme = Some(value()),
             "--view" => launch.view = Some(value()),
@@ -70,7 +74,14 @@ fn launch() -> Launch {
 }
 
 fn main() {
-    let launch = launch();
+    let mut launch = launch();
+    // The released app with no server named: the Bobby running here, or the one it carries, started now.
+    let mut started = None;
+    if !launch.named && launch.shot.is_none() {
+        if let Some((url, ours)) = local::ensure(DEFAULT_SERVER) {
+            (launch.server, started) = (url, ours);
+        }
+    }
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::install(cx);
@@ -80,6 +91,14 @@ fn main() {
         }
         theme::look(&serde_json::Value::Null, launch.theme.as_deref(), None, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        // A server this app started goes with it.
+        if let Some(started) = started.take() {
+            cx.on_app_quit(move |_| {
+                started.stop();
+                async {}
+            })
+            .detach();
+        }
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         review::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
