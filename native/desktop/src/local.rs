@@ -2,7 +2,7 @@
 //! there). When no server was named, the app uses the Bobby already running here, or starts that one in the
 //! background and stops it again on quit: one download, nothing to start first. A build run from cargo has no bundle,
 //! so it keeps to the default address, as before.
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -21,14 +21,17 @@ impl Started {
 }
 
 /// The server to use when none was named: its address, and whether this app started it. None leaves the default
-/// address alone: something answers there already, or this app carries no server, or it couldn't start.
+/// address alone: a Bobby answers there already, or this app carries no server, or it couldn't start.
 pub fn ensure(default: &str) -> Option<(String, Option<Started>)> {
-    if answers(default) {
+    let addr: SocketAddr = default.trim_start_matches("http://").trim_end_matches('/').parse().ok()?;
+    if is_bobby(addr) {
         return None;
     }
     let bobby = bundled()?;
-    // `bobby start` returns the Bobby running here (on any port), or starts one in the background and waits for it.
-    let out = Command::new(&bobby).arg("start").env("PATH", login_path()).stdin(Stdio::null()).output();
+    // `bobby start` returns the Bobby running here (on any port), or starts one in the background and waits for it: on
+    // the default port, or on a free one when something else holds that (4173 is also Vite's preview port).
+    let port = if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() { 0 } else { addr.port() };
+    let out = Command::new(&bobby).args(["start", "--port", &port.to_string()]).env("PATH", login_path()).stdin(Stdio::null()).output();
     let out = match out {
         Ok(out) if out.status.success() => out,
         Ok(out) => {
@@ -46,10 +49,18 @@ pub fn ensure(default: &str) -> Option<(String, Option<Started>)> {
     Some((url, started.then_some(Started { bobby })))
 }
 
-/// Whether a server answers at this address (`http://host:port`) within a moment.
-fn answers(url: &str) -> bool {
-    let addr = url.trim_start_matches("http://").trim_end_matches('/');
-    addr.parse::<SocketAddr>().is_ok_and(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok())
+/// Whether a Bobby answers at this address within a moment: its home's answer, `{"settings":…`, not just anything.
+fn is_bobby(addr: SocketAddr) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else { return false };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    if write!(stream, "GET /api/home HTTP/1.0\r\nHost: {addr}\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut answer = Vec::new();
+    let _ = stream.take(64 * 1024).read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer);
+    answer.lines().next().is_some_and(|status| status.contains(" 200 "))
+        && answer.split_once("\r\n\r\n").is_some_and(|(_, body)| body.starts_with("{\"settings\""))
 }
 
 /// The server inside this app's bundle, if it is one.
