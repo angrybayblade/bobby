@@ -36,6 +36,8 @@ bun add -g github:angrybayblade/bobby  # or, once published: bun add -g focus-bo
 bun install && bun link                # `bobby` now runs this checkout
 ```
 
+**The desktop app** (macOS 11 or later): download `Bobby-<version>-macos-universal.zip` from the [releases](https://github.com/angrybayblade/bobby/releases), unzip it and move `Bobby.app` to Applications. It's a native window onto the same server, and carries one: opened with no Bobby running, it starts its own (on port 4173, or a free one if something else holds that) and stops it when you quit. With a Bobby already running, from `bobby` or `bobby start`, it uses that one. `--server <url>` or `$BOBBY_URL` points it at another, as on a VM. It isn't signed with an Apple Developer ID yet, so macOS stops it the first time: click **Open Anyway** in System Settings › Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Bobby.app`. To build it yourself: `sh native/tools/bundle.sh` (→ `dist/Bobby.app`).
+
 Either way you still need `git` on your PATH, `gh` for PRs and `claude` for the smarter tree; Bobby can set up the last two from its page. `bobby -v` prints the version. The examples below use `bobby`; `bun run src/cli.ts` works the same from a clone.
 
 The install script picks the build for your OS and CPU, checks it against the release's `SHA256SUMS`, and tells you if the install folder isn't on your `PATH`, if `git` is missing, or if `gh` is (Bobby sets that one up when it first runs). With no `BOBBY_VERSION`, it takes the latest release, or the newest pre-release while there's no stable one.

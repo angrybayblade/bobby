@@ -15,6 +15,8 @@ curl -fsSL https://raw.githubusercontent.com/angrybayblade/bobby/main/install.sh
 
 Update it with `bobby update`.
 
+Or the **desktop app** for macOS (Apple Silicon and Intel): `Bobby-<version>-macos-universal.zip` from the [latest release](https://github.com/angrybayblade/bobby/releases). It carries its own server, so it needs nothing else installed. It isn't signed with an Apple Developer ID yet: allow it once in System Settings › Privacy & Security (**Open Anyway**), or run `xattr -dr com.apple.quarantine /Applications/Bobby.app`.
+
 ## Quick start
 
 ```sh
