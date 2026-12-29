@@ -1,5 +1,7 @@
 # Release: pushing a version tag (1.2.3; a hyphen, as in 1.2.3-rc0, makes a pre-release) builds standalone bobby
-# binaries for every platform and publishes them, with checksums, as a GitHub release.
+# binaries for every platform and the desktop app (Bobby.app, Apple Silicon and Intel, with the server inside), and
+# publishes them all, with checksums, as one GitHub release. Run by hand (Actions › release › Run workflow), it only
+# builds the desktop app and keeps it as the run's artifact: a dry run, publishing nothing.
 #
 #   git tag 0.2.0 && git push origin 0.2.0
 #
@@ -11,6 +13,7 @@ name: release
 on:
   push:
     tags: ["v[0-9]*", "[0-9]*"]
+  workflow_dispatch:
 
 # Actions are pinned to a commit, not a tag a compromised action could move. Nothing may write but the release job.
 permissions: {}
@@ -20,7 +23,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The desktop app, on a Mac: both architectures' builds, joined. Signed ad hoc until there's an Apple Developer ID.
+  desktop:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no later step needs git to push
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Check the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(bun -e 'console.log(require("./package.json").version)')"
+          if [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME isn't package.json's version, $version: tag it exactly $version, with no leading v"
+            exit 1
+          fi
+
+      - name: Rust for both architectures
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      # The crates build once per architecture; a cache keyed on Cargo.lock keeps a release from rebuilding them all.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+
+      - name: Unit tests
+        run: cd native && cargo test --release -p bobby-desktop --target aarch64-apple-darwin # the build below reuses its crates
+
+      - name: Bundle Bobby.app
+        run: sh native/tools/bundle.sh --universal
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop
+          path: dist/Bobby-*-macos-universal.zip
+          if-no-files-found: error
+
   release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: desktop
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release and upload its assets
@@ -79,6 +130,15 @@ jobs:
                 ;;
             esac
           done
+
+      # The desktop app the Mac job built joins them, before the checksums.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop
+          path: release
+
+      - name: Checksums
+        run: |
           (cd release && sha256sum * > SHA256SUMS)
           ls -lh release
 
@@ -87,7 +147,9 @@ jobs:
       - name: Attest the build
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: "release/bobby-*"
+          subject-path: |
+            release/bobby-*
+            release/Bobby-*
 
       - name: Publish the release
         env:
@@ -97,6 +159,7 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" release/* \
             --title "Bobby $GITHUB_REF_NAME" \
+            --notes-file .github/release-notes.md \
             --generate-notes \
             --verify-tag \
             $flags
