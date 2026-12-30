@@ -2,7 +2,9 @@
 
 What changed in each release, newest first. Each release's full notes, with install commands, are on [GitHub releases](https://github.com/angrybayblade/bobby/releases).
 
-## Unreleased
+## 0.1.0 (2026-12-30)
+
+Bobby's first stable release, with a desktop app for macOS.
 
 - **A desktop app for macOS:** `Bobby.app`, a native window onto Bobby with everything the web app has, ships with each release (Apple Silicon and Intel in one). It carries its own server: opened with no Bobby running, it starts one and stops it when you quit; with one running, it uses that. It isn't signed with an Apple Developer ID yet, so macOS asks once before opening it ([how](docs/getting-started.md#install)).
 
